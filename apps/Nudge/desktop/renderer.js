@@ -33,13 +33,14 @@ const state = {
   workBusy: false,
   workError: "",
   workMode: "mine",
+  unreadOnly: true,
   expandedWork: new Set(),
 };
 const snapshot = () => state.demo || state.live;
 const selection = () =>
   visibleNotifications(snapshot().notifications, {
     query: state.query,
-    unreadOnly: snapshot().settings.unreadOnly,
+    unreadOnly: state.unreadOnly,
     products: state.products,
   });
 let toastTimer;
@@ -200,7 +201,7 @@ function render() {
   $("#exitDemoButton").hidden = !state.demo;
   $("#inboxModes").hidden = state.view !== "inbox" || !current.accounts.length;
   for (const [id, unreadOnly] of [["allNotificationsButton", false], ["unreadButton", true]]) {
-    $(`#${id}`).setAttribute("aria-pressed", String(state.view === "inbox" && current.settings.unreadOnly === unreadOnly));
+    $(`#${id}`).setAttribute("aria-pressed", String(state.view === "inbox" && state.unreadOnly === unreadOnly));
     $(`#${id}`).disabled = state.view !== "inbox";
   }
   $("#refreshButton").classList.toggle(
@@ -359,6 +360,7 @@ $("#content").addEventListener("click", async (event) => {
     const action = button.dataset.action;
     if (action === "connect") openAccountDialog();
     if (action === "demo") {
+      state.unreadOnly = true;
       state.demo = demoSnapshot(state.live.settings);
       state.view = "inbox";
       render();
@@ -396,19 +398,11 @@ $("#content").addEventListener("change", async (event) => {
   }
 });
 for (const [id, unreadOnly] of [["allNotificationsButton", false], ["unreadButton", true]])
-$(`#${id}`).addEventListener("click", async () => {
-  if (state.view !== "inbox" || snapshot().settings.unreadOnly === unreadOnly) return;
-  if (state.demo) {
-    state.demo.settings.unreadOnly = unreadOnly;
+  $(`#${id}`).addEventListener("click", () => {
+    if (state.view !== "inbox") return;
+    state.unreadOnly = unreadOnly;
     render();
-  } else {
-    try {
-      applyState(await api.updateSettings({ unreadOnly }));
-    } catch (cause) {
-      toast(cause.message);
-    }
-  }
-});
+  });
 $("#refreshButton").addEventListener("click", async () => {
   if (state.demo) return toast("데모에서는 자동으로 샘플을 갱신하지 않아요.");
   if (state.view === "work") return loadWork(true);
@@ -434,6 +428,7 @@ $("#markAllButton").addEventListener("click", async () => {
 });
 $("#exitDemoButton").addEventListener("click", () => {
   state.demo = null;
+  state.unreadOnly = true;
   state.query = "";
   state.products = [];
   $("#searchInput").value = "";
@@ -490,6 +485,7 @@ $("#accountForm").addEventListener("submit", async (event) => {
   try {
     const next = await api.addAccount(input);
     state.demo = null;
+    state.unreadOnly = true;
     state.view = "inbox";
     state.products = [];
     state.query = "";
@@ -561,6 +557,7 @@ window.addEventListener("online", () => api?.setOnline(true));
 window.addEventListener("offline", () => api?.setOnline(false));
 render();
 if (api) {
+  api.onShow(() => { state.unreadOnly = true; render(); });
   api.onChange(applyState);
   api.onWorkChange(next => {
     if (!state.workRequested) return;

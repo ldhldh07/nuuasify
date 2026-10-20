@@ -191,6 +191,13 @@ try {
   assert.equal(await page.locator(".notification").count(), 4);
   await page.locator("#allNotificationsButton").click();
   assert.equal(await page.locator(".notification").count(), 5);
+  await page.evaluate(() => window.nudge.updateSettings({unreadOnly:false}));
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
+  await waitFor(()=>app.evaluate(({BrowserWindow})=>!BrowserWindow.getAllWindows()[0].isVisible()),"native hidden before unread reopen");
+  await app.evaluate(({app})=>app.emit("second-instance",{},[],process.cwd()));
+  await waitFor(()=>page.locator("#unreadButton").getAttribute("aria-pressed").then(value=>value==="true"),"unread default on native reopen");
+  assert.equal(await page.locator(".notification").count(),4);
+  await page.locator("#allNotificationsButton").click();
   await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
     .getByRole("button", { name: "보이는 알림 모두 읽기", exact: true })
@@ -408,27 +415,36 @@ try {
   await app.evaluate(() => globalThis.finishWorkFeed());
   await waitFor(() => app.evaluate(() => typeof globalThis.finishWork === "function"), "work starts after initial feed");
   await app.evaluate(() => globalThis.finishWork());
-  await waitFor(() => page.locator(".work-card").count().then(n => n === 2), "my turn work cards");
+  await waitFor(() => page.locator(".work-card").count().then(n => n === 1), "my work excludes review-only cards");
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
+  assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  await page.locator('[data-work-mode="reviews"]').click();
+  assert.equal(await page.locator(".work-card").count(),2);
   assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  assert.doesNotMatch(await page.locator(".workboard").innerText(), /Historical MR/);
+  await page.screenshot({path:path.join(output,"15-review-requests.png")});
+  await page.locator('[data-work-mode="mine"]').click();
   assert.match(await page.locator(".workboard").innerText(), /빌드 성공/);
-  assert.match(await page.locator(".work-tabs").innerText(), /내 업무·리뷰/);
+  assert.match(await page.locator(".work-tabs").innerText(), /내 업무/);
   assert.doesNotMatch(await page.locator(".work-tabs").innerText(), /내 차례/);
   await page.screenshot({ path: path.join(output, "10-work-my-turn.png") });
   await page.locator('[data-work-mode="tickets"]').click();
   assert.equal(await page.locator(".work-card").count(), 3);
-  assert.match(await page.locator(".workboard").innerText(), /내 관계 · 보고자/);
-  assert.match(await page.locator(".workboard").innerText(), /참조자/);
+  assert.equal(await page.locator(".work-card-heading [data-role=reporter]").count(), 1);
+  assert.equal(await page.locator(".work-card-heading [data-role=reference]").count(), 1);
+  assert.equal(await page.locator(".work-card-heading [data-role=assignee]").count(), 1);
   const workCard = page.locator('[data-work-card="https://team.example.invalid:DEMO-2424"]');
   await workCard.getByRole("button", { name: "티켓 열기", exact: true }).click();
-  assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-2424"]);
+  await workCard.locator("button.work-key").click();
+  await workCard.locator(".work-title-link").click();
+  assert.deepEqual(await app.evaluate(() => globalThis.workOpened), Array(3).fill("https://team.example.invalid/browse/DEMO-2424"));
   assert.equal(await workCard.locator(".work-mr").count(), 2);
   assert.match(await workCard.innerText(), /댓글에서 연결/);
   assert.match(await workCard.innerText(), /병합됨/);
   await workCard.getByRole("button", { name:"Linked MR", exact:true }).click();
   await workCard.getByRole("button", { name:"연결 댓글", exact:true }).click();
-  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(1), ["https://git.example.invalid/team/web/-/merge_requests/1","https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"]);
+  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(3), ["https://git.example.invalid/team/web/-/merge_requests/1","https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
   await workCard.locator("[data-work-expand]").click();
   assert.equal(await workCard.locator(".work-events > div").count(), 4);
@@ -441,10 +457,14 @@ try {
   await page.locator("#searchInput").fill("");
   await page.locator("#searchButton").click();
   await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[1].mergeRequests[0].state="merged";
     globalThis.workFixture.accounts[1].error = "업무 조회 권한을 확인해 주세요.";
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed", globalThis.workFixture);
   });
   await page.getByText(/GitLab 업무 · 업무 조회 권한/).waitFor();
+  await workCard.getByRole("button",{name:"Jira 상태 확인",exact:true}).click();
+  assert.equal((await app.evaluate(()=>globalThis.workOpened)).at(-1),"https://team.example.invalid/browse/DEMO-2424");
+  assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
   await app.evaluate(({ app, shell, BrowserWindow }) => {
@@ -586,6 +606,9 @@ try {
           "reporter and cc reference relationships are distinct from assignee actions",
           "MR source, title, state, deduplication and original MR/comment links",
           "bottom collapse closes ticket notifications without remote writes",
+          "work and pending reviews have separate tabs",
+          "native reopen defaults to unread even when legacy setting is all",
+          "role badges, Jira title/key links and conditional post-merge guidance",
           "offline/error state",
           "XSS escaping",
           "settings persistence",

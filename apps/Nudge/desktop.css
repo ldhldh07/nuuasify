@@ -528,8 +528,15 @@ h2 {
 .work-tabs span { padding-left: 3px; font-size: 10px; }
 .work-warning { background: var(--color-warning-soft); color: var(--color-warning-label); padding: 8px; border-radius: 4px; font-size: 10px; line-height: 1.5; }
 .work-card { margin-top: 9px; border: 1px solid var(--color-line); border-radius: 7px; padding: 11px; background: var(--color-canvas); }
-.work-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.work-key { font-size: 10px; color: var(--color-text-muted); }
+.work-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.work-card-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.work-roles { display: flex; flex-wrap: wrap; gap: 4px; }
+.work-role { display: inline-flex; align-items: center; min-height: 23px; padding: 3px 7px; border: 1px solid var(--color-line-strong); border-radius: 5px; font-size: 11px; font-weight: 700; line-height: 1.3; white-space: nowrap; color: var(--color-brand-label); }
+.work-role--assignee { background: var(--color-brand); color: var(--color-canvas); border-color: var(--color-brand); }
+.work-role--reporter { background: var(--color-canvas); border-color: var(--color-brand); }
+.work-role--reference { background: var(--color-brand-soft); border-color: var(--color-line-strong); }
+.work-role--watcher { min-height: 21px; font-size: 10px; font-weight: 500; color: var(--color-text-muted); background: var(--color-surface); }
+.work-key { padding: 0; text-align: left; font-weight: 650; flex-shrink: 0; font-size: 10px; color: var(--color-text-muted); }
 .work-status { padding: 3px 5px; border-radius: 4px; background: var(--color-surface); font-size: 9px; }
 .work-status.completed { background: #ecfaec; color: var(--color-secondary); }
 .work-title { font-size: 12px; font-weight: 600; letter-spacing: 0; line-height: 1.5; margin: 7px 0 3px; overflow-wrap: anywhere; }
@@ -771,3 +778,10 @@ form select {
 .work-mr-title { display: block; text-align: left; padding: 3px 0; font-size: 10px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .work-mr-title:hover { text-decoration: underline; }
 .work-mr-details { color: var(--color-text-muted); font-size: 9px; }
+
+.work-title-link { padding: 0; text-align: left; font: inherit; line-height: inherit; overflow-wrap: anywhere; }
+button.work-key:hover, .work-title-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+.work-followup { margin: 9px 0; padding: 9px; border: 1px solid var(--color-line); border-radius: 5px; background: var(--color-brand-tint); font-size: 10px; }
+.work-followup strong { color: var(--color-brand-label); }
+.work-followup p { margin: 4px 0 7px; line-height: 1.5; color: var(--color-text-muted); }

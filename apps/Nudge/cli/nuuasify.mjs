@@ -11,7 +11,7 @@ nuuasify status
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200]
 nuuasify refresh
-nuuasify work [--all] [--query TEXT] [--limit 1..200] [--refresh]
+nuuasify work [--all|--reviews] [--query TEXT] [--limit 1..200] [--refresh]
 nuuasify context ISSUE_KEY [--site HOST] [--refresh]
 nuuasify open NOTIFICATION_ID [--account ID]
 nuuasify read|unread NOTIFICATION_ID... --account ID
@@ -20,7 +20,8 @@ nuuasify show|hide
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
 The desktop app must be running. List/status return the current cache.
-work returns my work and reviews by default; --all includes all collected ticket/MR cards.
+work returns my assigned work and unread mentions; --reviews selects review requests.
+--all includes all collected ticket/MR cards.
 context reads an existing ticket card. --site selects a Jira host for duplicate keys.
 Work/context are read-only and share the app cache. --refresh respects cooldowns.
 Use --help for this message. All commands emit JSON; errors exit with code 1.
@@ -57,8 +58,8 @@ export function parseArguments(argv) {
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (value === "--json") continue;
-    if (value === "--all" && command === "work") {
-      params.all = true;
+    if (["--all", "--reviews"].includes(value) && command === "work") {
+      params[value === "--all" ? "all" : "reviews"] = true;
       continue;
     }
     if (value === "--refresh" && ["work", "context"].includes(command)) {
@@ -109,6 +110,7 @@ export function parseArguments(argv) {
     (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200)
   )
     throw new Error("--limit must be 1..200.");
+  if (params.all && params.reviews) throw new Error("--all and --reviews cannot be combined.");
   return { command, params };
 }
 

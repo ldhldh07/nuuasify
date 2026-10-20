@@ -12,6 +12,7 @@ function publicWorkCard(card, details = false) {
     ...pick(card, ["id", "key", "title", "url", "updatedAt", "unread"]),
     issue: card.issue ? pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "reportedByMe", "referencedByMe", "watching", "referenceKnown", "priority", "updatedAt"]) : null,
     relationships: card.relationships,
+    followUp: card.followUp ? pick(card.followUp, ["kind", "label", "url"]) : null,
     links: (card.issue?.links || []).map(link => pick(link, ["kind", "url"])),
     actions: card.actions.map(action => pick(action, ["kind", "label"])),
     mergeRequests: card.mergeRequests.slice(0, 100).map(mr => pick(mr, ["id", "iid", "accountId", "project", "title", "url", "state", "source", "commentUrl", "metadataKnown", "draft", "reviewerAssigned", "reviewState", "pipelineStatus", "pipelineUrl"])),
@@ -67,6 +68,8 @@ function createControlHandler({ service, getWork, openExternal, show, hide, vers
         if (!getWork) throw new Error("업무 조회를 지원하는 앱으로 업데이트해 주세요.");
         if (params.refresh !== undefined && typeof params.refresh !== "boolean") throw new Error("refresh는 boolean이어야 해요.");
         if (params.all !== undefined && typeof params.all !== "boolean") throw new Error("all은 boolean이어야 해요.");
+        if (params.reviews !== undefined && typeof params.reviews !== "boolean") throw new Error("reviews는 boolean이어야 해요.");
+        if (params.all && params.reviews) throw new Error("all과 reviews는 함께 사용할 수 없어요.");
         const limit = params.limit ?? 20;
         if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("limit은 1~200이어야 해요.");
         if (params.query !== undefined && (typeof params.query !== "string" || params.query.length > 500)) throw new Error("검색어는 500자 이내여야 해요.");
@@ -81,7 +84,7 @@ function createControlHandler({ service, getWork, openExternal, show, hide, vers
         }
         const state = await getWork(params.refresh === true);
         const { buildWorkboard } = await import("../desktop/work-model.js");
-        const board = buildWorkboard(state, service.snapshot().notifications, { mode: command === "context" || params.all ? "tickets" : "mine", query: command === "work" ? params.query : "" });
+        const board = buildWorkboard(state, service.snapshot().notifications, { mode: command === "context" || params.all ? "tickets" : params.reviews ? "reviews" : "mine", query: command === "work" ? params.query : "" });
         const metadata = { readOnly: true, online: state.online, sources: state.accounts.map(account => pick(account, ["accountId", "provider", "name", "loading", "lastSyncAt", "error", "nextRetryAt", "truncated", "detailLimited", "commentsLimited", "commentsUnavailable", "linksUnavailable"])) };
         if (command === "context") {
           const matches = board.cards.filter(card => card.key === key && (!site || new URL(card.url).hostname === site));
@@ -89,7 +92,7 @@ function createControlHandler({ service, getWork, openExternal, show, hide, vers
           if (!matches.length) throw new Error("현재 업무 목록에서 티켓을 찾지 못했어요. work --all로 목록과 연결 상태를 확인해 주세요.");
           return { ...metadata, card: publicWorkCard(matches[0], true) };
         }
-        return { ...metadata, view: params.all ? "tickets" : "mine", total: board.cards.length, totalTickets: board.total, totalMine: board.mine, items: board.cards.slice(0, limit).map(card => publicWorkCard(card)) };
+        return { ...metadata, view: params.all ? "tickets" : params.reviews ? "reviews" : "mine", total: board.cards.length, totalTickets: board.total, totalMine: board.mine, totalReviews: board.reviews, items: board.cards.slice(0, limit).map(card => publicWorkCard(card)) };
       }
       case "list": {
         const limit = params.limit ?? 20;

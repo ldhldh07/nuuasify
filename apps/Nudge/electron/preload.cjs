@@ -27,6 +27,11 @@ contextBridge.exposeInMainWorld("nudge", {
   ready: () => ipcRenderer.send("nudge:ready"),
   setOnline: (online) => ipcRenderer.send("nudge:online", online),
   setDialogOpen: (open) => ipcRenderer.send("nudge:dialog", open),
+  onShow: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on("nudge:shown", listener);
+    return () => ipcRenderer.removeListener("nudge:shown", listener);
+  },
   onChange: (callback) => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on("nudge:changed", listener);

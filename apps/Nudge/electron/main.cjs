@@ -98,6 +98,7 @@ function showWindow() {
   clearTimeout(blurTimer);
   focusGraceUntil = Date.now() + 250;
   positionWindow();
+  window.webContents.send("nudge:shown");
   window.show();
   window.focus();
   if (syncStarted) void service.refreshOnOpen();

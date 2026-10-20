@@ -63,12 +63,19 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
     }
   }
   const all = [...cards.values()].map(card => ({ ...card,
+    followUp: card.issue?.assignedToMe && ["new", "indeterminate"].includes(card.issue.statusCategory) && card.mergeRequests.length
+      && card.mergeRequests.every(mr => mr.state === "merged")
+      ? { kind: "jira-status-check", label: "병합 후 Jira 상태 확인", url: card.url } : null,
     unread: card.notifications.filter(item => !item.read).length,
     notifications: [...card.notifications].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)),
   })).sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
   const normalized = query.trim().toLowerCase();
-  return { total: all.length, mine: all.filter(card => card.actions.length).length,
-    cards: all.filter(card => (mode !== "mine" || card.actions.length) && (!normalized ||
-      [card.key, card.title, card.issue?.assignee, ...card.relationships.map(kind => RELATIONSHIP_LABELS[kind]), ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized))),
+  const hasWork = card => card.actions.some(action => action.kind !== "review");
+  const hasReview = card => card.actions.some(action => action.kind === "review");
+  const visible = all.filter(card => mode === "mine" ? hasWork(card) : mode === "reviews" ? hasReview(card) : true)
+    .map(card => mode === "reviews" ? { ...card, mergeRequests: card.mergeRequests.filter(reviewAction), actions: card.actions.filter(action => action.kind === "review") } : card);
+  return { total: all.length, mine: all.filter(hasWork).length, reviews: all.filter(hasReview).length,
+    cards: visible.filter(card => !normalized ||
+      [card.key, card.title, card.issue?.assignee, ...card.relationships.map(kind => RELATIONSHIP_LABELS[kind]), ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized)),
   };
 }

@@ -33,6 +33,8 @@ test("CLI parses explicit read actions and rejects ambiguous or invalid argument
   assert.throws(() => parseArguments(["list", "--query"]), /Missing value/);
   assert.throws(() => parseArguments(["delete-all"]), /Unknown command/);
   assert.deepEqual(parseArguments(["work", "--all", "--query", "예약", "--limit", "5", "--refresh"]), { command: "work", params: { all: true, query: "예약", limit: 5, refresh: true } });
+  assert.deepEqual(parseArguments(["work", "--reviews"]), {command:"work",params:{reviews:true}});
+  assert.throws(()=>parseArguments(["work","--reviews","--all"]),/cannot be combined/);
   assert.deepEqual(parseArguments(["context", "demo-1", "--site", "team.atlassian.net"]), { command: "context", params: { key: "DEMO-1", site: "team.atlassian.net" } });
   assert.throws(() => parseArguments(["context", "1 OR key in ()"]), /issue key/);
   assert.throws(() => parseArguments(["work", "--account", "a"]), /not supported/);

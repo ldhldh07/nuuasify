@@ -18,14 +18,14 @@ test("read notifications do not complete assigned work; exact ticket keys combin
 test("completed tickets and completed reviews leave my turn; draft and unknown review states are handled honestly", () => {
   assert.equal(buildWorkboard(work([issue("DEMO-1", { statusCategory: "done" })], [mr({ reviewState: "reviewed" })])).mine, 0);
   assert.equal(buildWorkboard(work([], [mr({ draft: true })])).mine, 0);
-  const unknown = buildWorkboard(work([], [mr({ reviewState: "unknown" })]));
+  const unknown = buildWorkboard(work([], [mr({ reviewState: "unknown" })]), [], {mode:"reviews"});
   assert.match(unknown.cards[0].actions[0].label, /미확인/);
 });
 test("only explicit unread mention events become actions; hosts are separate and cross-site MR linking is withheld", () => {
   const events = [{ product: "jira", eventType: "comment", title: "mention-like text", url: "https://team.atlassian.net/browse/DEMO-1", read: false },
     { product: "jira", eventType: "jira-mention", url: "https://other.atlassian.net/browse/DEMO-1", read: false }];
   const result = buildWorkboard(work([], [mr()]), events, { mode: "tickets" });
-  assert.equal(result.total, 3);assert.equal(result.mine, 2);
+  assert.equal(result.total, 3);assert.equal(result.mine, 1);assert.equal(result.reviews, 1);
   assert.equal(result.cards.filter(card => card.key).flatMap(card => card.mergeRequests).length, 0);
   assert.equal(buildWorkboard(work(), events.map(item => ({ ...item, read: true }))).mine, 0);
 });
@@ -44,7 +44,7 @@ test("reporter, cc reference and watching are distinct from assigned action and 
   assert.equal(board.mine, 0);assert.deepEqual(board.cards[0].relationships, ["reporter", "watcher"]);assert.deepEqual(board.cards[1].relationships, ["reference"]);
   assert.equal(buildWorkboard(data, [], { mode: "tickets", query: "참조자" }).cards[0].key, "DEMO-2");
   const view = renderWorkboard(data, [], { mode: "tickets", expanded: new Set() });
-  assert.match(view, /내 관계 · 보고자/);assert.match(view, /내 관계 · 참조자/);assert.match(view, /담당자 Other/);
+  assert.match(view, /data-role="reporter">보고자/);assert.match(view, /data-role="reference">참조자/);assert.match(view, /담당자 Other/);
 });
 
 test("explicit MR links join the right Jira site, deduplicate key matches and do not turn merged reviews into actions", () => {
@@ -55,7 +55,7 @@ test("explicit MR links join the right Jira site, deduplicate key matches and do
   assert.equal(board.cards[0].mergeRequests[0].source,'comment');
   assert.equal(board.cards[0].mergeRequests[0].title,'Historical fix');
   const view=renderWorkboard(data,[],{mode:'tickets',expanded:new Set()});
-  assert.match(view,/내 업무·리뷰/);assert.match(view,/댓글에서 연결/);assert.match(view,/병합됨/);assert.match(view,/연결 댓글/);
+  assert.match(view,/내 업무/);assert.match(view,/리뷰 요청/);assert.match(view,/댓글에서 연결/);assert.match(view,/병합됨/);assert.match(view,/연결 댓글/);
 });
 test("a directly linked MR stays available with unknown state if GitLab details are inaccessible",()=>{
   const data=work([issue('DEMO-1',{mergeRequestLinks:[{url:'https://git.example.com/a/b/-/merge_requests/7',iid:7,source:'comment'}]})]);
@@ -63,4 +63,19 @@ test("a directly linked MR stays available with unknown state if GitLab details 
   assert.equal(board.cards[0].mergeRequests[0].metadataKnown,false);
   const view=renderWorkboard(data,[],{mode:'mine',expanded:new Set()});
   assert.match(view,/상태 미확인/);assert.doesNotMatch(view,/리뷰 대기/);
+});
+
+test("work and reviews are separate and review view only shows pending MRs", () => {
+  const data = work([issue("DEMO-1")], [mr(), mr({id:"merged",state:"merged"}), mr({id:"standalone",linkedKeys:[],url:"https://git.example.com/a/b/-/merge_requests/2"})]);
+  const own=buildWorkboard(data), reviews=buildWorkboard(data,[],{mode:"reviews"});
+  assert.equal(own.mine,1);assert.equal(own.reviews,2);assert.equal(own.cards.length,1);
+  assert.equal(reviews.cards.length,2);assert.equal(reviews.cards[0].mergeRequests.length,1);
+  assert.ok(reviews.cards.every(card=>card.actions.every(action=>action.kind==="review")));
+});
+test("post-merge guidance is limited to my unfinished work when all connected MRs are merged", () => {
+  const data=work([issue("DEMO-1")],[mr({state:"merged"})]);
+  assert.equal(buildWorkboard(data).cards[0].followUp.kind,"jira-status-check");
+  for(const state of ["opened","closed","unknown"]) assert.equal(buildWorkboard(work([issue("DEMO-1")],[mr({state:"merged"}),mr({id:"other",url:"https://git.example.com/a/b/-/merge_requests/2",state})])).cards[0].followUp,null);
+  assert.equal(buildWorkboard(work([issue("DEMO-1",{statusCategory:"done"})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
+  assert.equal(buildWorkboard(work([issue("DEMO-1",{assignedToMe:false,reportedByMe:true})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
 });

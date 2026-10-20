@@ -212,3 +212,12 @@ test("Unix socket does not overwrite regular files or use public directories", a
     await fs.rm(directory, { recursive: true, force: true });
   }
 });
+
+test("work CLI review mode is separate and rejects conflicting options", async () => {
+  const {state}=fixture();
+  const handler=createControlHandler({service:{snapshot:()=>state}, getWork:async()=>({accounts:[{provider:"gitlab",mergeRequests:[{id:"review",accountId:"g",iid:1,reviewerAssigned:true,reviewState:"unreviewed",state:"opened",title:"Review",url:"https://git.example.com/a/b/-/merge_requests/1"}]}]})});
+  assert.equal((await handler({command:"work"})).total,0);
+  const result=await handler({command:"work",params:{reviews:true}});
+  assert.equal(result.view,"reviews");assert.equal(result.total,1);assert.equal(result.totalReviews,1);
+  await assert.rejects(handler({command:"work",params:{all:true,reviews:true}}),/함께/);
+});
