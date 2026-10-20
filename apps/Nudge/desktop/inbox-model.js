@@ -134,3 +134,9 @@ export function syncLabel(snapshot, demo = false) {
   if (times.length !== snapshot.accounts.length) return "첫 동기화 대기 중";
   return `${timeAgo(Math.min(...times))} 동기화`;
 }
+
+export function isInitialInboxLoading(snapshot, { hydrated = true, demo = false } = {}) {
+  if (demo) return false;
+  if (!hydrated) return true;
+  return snapshot.online !== false && snapshot.accounts.some(account => !account.lastSyncAt && !account.error);
+}

@@ -8,9 +8,11 @@ import {
   escapeHtml as html,
   timeAgo,
   syncLabel,
+  isInitialInboxLoading,
 } from "./inbox-model.js";
 import { demoSnapshot } from "./demo.js";
 import { renderWorkboard } from "./work-view.js";
+import { skeletonList } from "./loading-view.js";
 
 const api = window.nudge;
 const $ = (selector) => document.querySelector(selector);
@@ -22,6 +24,7 @@ const state = {
     online: navigator.onLine,
   },
   demo: null,
+  hydrated: !api,
   view: "inbox",
   query: "",
   products: [],
@@ -61,6 +64,7 @@ function productIcon(product) {
 }
 function applyState(next) {
   state.live = { ...state.live, ...next };
+  state.hydrated = true;
   render();
 }
 async function loadWork(manual = false) {
@@ -118,9 +122,12 @@ function visibleRows(group) {
     ? [item, ...(state.expandedBundles.has(bundleKey(item)) ? item.items : [])]
     : [item]);
 }
+function inboxLoading() {
+  return isInitialInboxLoading(snapshot(), { hydrated: state.hydrated, demo: Boolean(state.demo) });
+}
 function inbox() {
   const current = snapshot();
-  if (!current.accounts.length) return welcome();
+  if (!current.accounts.length) return inboxLoading() ? skeletonList("inbox", "알림을 가져오고 있어요") : welcome();
   const items = selection();
   const groups = groupNotifications(current.accounts, items);
   let result = state.demo
@@ -130,7 +137,7 @@ function inbox() {
     .map(
       (
         account,
-      ) => `<section class="account-group"><div class="account-header"><span class="avatar">${html(account.name?.slice(0, 1).toUpperCase() || "N")}</span><span class="account-name">${html(account.name)}</span><span class="count">${account.unread}</span>${account.syncing ? '<span class="account-status">동기화 중</span>' : ""}</div>
+      ) => `<section class="account-group"><div class="account-header"><span class="avatar">${html(account.name?.slice(0, 1).toUpperCase() || "N")}</span><span class="account-name">${html(account.name)}</span><span class="count">${!account.lastSyncAt && !state.demo ? "—" : account.unread}</span>${account.syncing ? '<span class="account-status">동기화 중</span>' : ""}</div>
     ${account.error ? `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${html(account.error)}</p>` : ""}
     ${account.truncated ? '<div class="demo-notice">최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>' : ""}
     ${account.groups
@@ -144,8 +151,8 @@ function inbox() {
     )
     .join("");
   if (!items.length && !current.accounts.some((account) => account.error)) {
-    result += current.accounts.some((account) => account.syncing && !account.lastSyncAt)
-      ? emptyState("알림을 가져오고 있어요", "첫 동기화는 잠시 걸릴 수 있어요.")
+    result += inboxLoading()
+      ? skeletonList("inbox", "알림을 가져오고 있어요")
       : emptyState(
           state.query || state.products.length
             ? "일치하는 알림이 없어요"
@@ -193,10 +200,13 @@ function render() {
     accounts: "계정",
     filters: "필터",
   }[state.view];
-  $("#totalCount").textContent = current.notifications.filter(
-    (item) => !item.read,
-  ).length;
-  $("#totalCount").hidden = !current.accounts.length || state.view !== "inbox";
+  const loadingCount = inboxLoading();
+  const totalUnread = current.notifications.filter(item => !item.read).length;
+  $("#totalCount").textContent = loadingCount ? "" : totalUnread;
+  $("#totalCount").classList.toggle("skeleton", loadingCount);
+  $("#totalCount").classList.toggle("skeleton-count", loadingCount);
+  $("#totalCount").setAttribute("aria-label", loadingCount ? "알림 개수 불러오는 중" : `읽지 않은 알림 ${totalUnread}개`);
+  $("#totalCount").hidden = (!current.accounts.length && !loadingCount) || state.view !== "inbox";
   $("#demoBadge").hidden = !state.demo;
   $("#exitDemoButton").hidden = !state.demo;
   $("#inboxModes").hidden = state.view !== "inbox" || !current.accounts.length;
@@ -567,7 +577,7 @@ if (api) {
   api
     .getState()
     .then(applyState)
-    .catch((cause) => toast(cause.message));
+    .catch((cause) => { state.hydrated = true; toast(cause.message); render(); });
   api.setOnline(navigator.onLine);
   requestAnimationFrame(() => requestAnimationFrame(() => api.ready()));
 }

@@ -79,3 +79,20 @@ test("post-merge guidance is limited to my unfinished work when all connected MR
   assert.equal(buildWorkboard(work([issue("DEMO-1",{statusCategory:"done"})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
   assert.equal(buildWorkboard(work([issue("DEMO-1",{assignedToMe:false,reportedByMe:true})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
 });
+
+test("cold and partially loaded work counts use placeholders but cached refresh and known zero stay resolved", () => {
+  const options={mode:"mine",busy:true,expanded:new Set()};
+  const cold=renderWorkboard({accounts:[],loaded:false},[],options);
+  assert.equal((cold.match(/class="skeleton skeleton-count"/g)||[]).length,3);
+  assert.ok(cold.includes('loading-skeleton--work'));assert.ok(!cold.includes('<span>0</span>'));
+  const cached={accounts:[{provider:"atlassian",lastSyncAt:1234,issues:[issue("DEMO-1")]}],loaded:true};
+  const partial=renderWorkboard({accounts:[...cached.accounts,{provider:"gitlab",lastSyncAt:null,loading:true}]},[],options);
+  assert.equal((partial.match(/class="skeleton skeleton-count"/g)||[]).length,3);
+  assert.ok(partial.includes('data-work-card='));assert.ok(!partial.includes('loading-skeleton--work'));
+  const refresh=renderWorkboard(cached,[],options);
+  assert.ok(!refresh.includes('skeleton-count'));assert.ok(refresh.includes('data-work-card='));
+  const empty=renderWorkboard({loaded:true,accounts:[{lastSyncAt:1234}]},[],options);
+  assert.ok(empty.includes('<span>0</span>'));assert.ok(!empty.includes('loading-skeleton'));
+  const error=renderWorkboard({loaded:false,accounts:[]},[],{...options,error:"Failed",busy:false});
+  assert.ok(!error.includes('loading-skeleton'));assert.ok(error.includes('Failed'));
+});

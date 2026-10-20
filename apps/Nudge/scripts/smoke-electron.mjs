@@ -292,6 +292,10 @@ try {
   await waitFor(() => page.locator("#content").innerText()
     .then(text => text.includes("알림을 가져오고 있어요")), "initial sync loading");
   assert.equal(await page.locator(".account-header").count(), 0);
+  assert.equal(await page.locator("#totalCount").innerText(),"");
+  assert.equal(await page.locator("#totalCount.skeleton-count").count(),1);
+  assert.equal(await page.locator(".skeleton-notification").count(),3);
+  await page.screenshot({path:path.join(output,"17-inbox-loading-skeleton.png")});
   // These writes and external links stay inside the temporary synthetic profile.
   await page.locator("#allNotificationsButton").click();
   await page.evaluate(() => window.nudge.updateSettings({ markAsReadOnOpen: false }));
@@ -409,13 +413,28 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { ...globalThis.bundleFixture, notifications: globalThis.bundleFixture.notifications.map(item => ({ ...item, read: true })) });
   });
   await page.getByRole("button", { name: "업무", exact: true }).click();
-  await page.getByText("담당 업무와 리뷰 요청을 가져오고 있어요.", { exact: true }).waitFor();
+  await page.getByRole("status", { name:"담당 업무와 리뷰 요청을 가져오고 있어요.", exact:true }).waitFor();
+  assert.equal(await page.locator(".work-tabs .skeleton-count").count(),3);
+  assert.equal(await page.locator(".skeleton-card").count(),2);
+  await page.screenshot({path:path.join(output,"16-work-loading-skeleton.png")});
+  assert.equal(await page.locator(".work-tabs .skeleton-count").first().evaluate(el=>getComputedStyle(el).animationName),"skeleton-pulse");
+  await page.emulateMedia({reducedMotion:"reduce"});
+  assert.equal(await page.locator(".work-tabs .skeleton-count").first().evaluate(el=>getComputedStyle(el).animationName),"none");
+  await page.emulateMedia({reducedMotion:"no-preference"});
   await waitFor(() => app.evaluate(() => typeof globalThis.finishWorkFeed === "function"), "work waits for initial feed");
   assert.equal(await app.evaluate(() => typeof globalThis.finishWork), "undefined");
   await app.evaluate(() => globalThis.finishWorkFeed());
   await waitFor(() => app.evaluate(() => typeof globalThis.finishWork === "function"), "work starts after initial feed");
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed",{...globalThis.workFixture,accounts:[globalThis.workFixture.accounts[0],{provider:"gitlab",lastSyncAt:null,loading:true,mergeRequests:[]}]}));
+  await waitFor(()=>page.locator(".work-card").count().then(n=>n===1),"partial Jira work stays visible while GitLab loads");
+  assert.equal(await page.locator(".work-tabs .skeleton-count").count(),3);
+  assert.equal(await page.locator(".skeleton-card").count(),0);
   await app.evaluate(() => globalThis.finishWork());
   await waitFor(() => page.locator(".work-card").count().then(n => n === 1), "my work excludes review-only cards");
+  assert.equal(await page.locator(".work-tabs .skeleton-count").count(),0);
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed",{...globalThis.workFixture,accounts:globalThis.workFixture.accounts.map(account=>({...account,loading:true}))}));
+  assert.equal(await page.locator(".work-card").count(),1);
+  assert.equal(await page.locator(".work-tabs .skeleton-count").count(),0);
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
@@ -609,6 +628,7 @@ try {
           "work and pending reviews have separate tabs",
           "native reopen defaults to unread even when legacy setting is all",
           "role badges, Jira title/key links and conditional post-merge guidance",
+          "cold count/list skeletons, partial work loading, cached refresh and reduced motion",
           "offline/error state",
           "XSS escaping",
           "settings persistence",

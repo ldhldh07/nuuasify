@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  isInitialInboxLoading,
   visibleNotifications,
   groupNotifications,
   syncLabel,
@@ -120,4 +121,15 @@ test("Confluence separates actors, spaces, sites, accounts, event kinds and miss
   for (const patch of [{ accountId: "other" }, { actorName: "다른 발신자" }, { actorName: "" }, { eventType: "mention" }, { category: "personal" }, { title: "페이지에서 언급했습니다" }, { url: "https://team.example.invalid/wiki/spaces/OTHER/pages/102" }, { url: "https://other.example.invalid/wiki/spaces/DEMO/pages/102" }, { timestamp: "unknown" }]) {
     assert.equal(bundleNotifications([pageUpdate("1", 0), pageUpdate("2", 1, patch)]).length, 2);
   }
+});
+
+test("initial notification loading is distinct from cached empty polling, demo, offline and failures", () => {
+  const snapshot={accounts:[{id:"a",lastSyncAt:null,syncing:false}],online:true};
+  assert.equal(isInitialInboxLoading(snapshot),true);
+  assert.equal(isInitialInboxLoading({...snapshot,accounts:[{lastSyncAt:1234,syncing:true}]}),false);
+  assert.equal(isInitialInboxLoading({...snapshot,accounts:[{error:"Denied"}]}),false);
+  assert.equal(isInitialInboxLoading({...snapshot,online:false}),false);
+  assert.equal(isInitialInboxLoading(snapshot,{demo:true}),false);
+  assert.equal(isInitialInboxLoading({accounts:[]},{hydrated:false}),true);
+  assert.equal(isInitialInboxLoading({accounts:[]}),false);
 });

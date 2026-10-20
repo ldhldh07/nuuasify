@@ -1,5 +1,6 @@
 import { escapeHtml as html, timeAgo } from "./inbox-model.js";
 import { buildWorkboard, RELATIONSHIP_LABELS } from "./work-model.js";
+import { skeletonCount, skeletonList } from "./loading-view.js";
 
 const pipelineLabels = { success: "빌드 성공", failed: "빌드 실패", running: "빌드 중", pending: "빌드 대기", canceled: "빌드 취소", skipped: "빌드 생략", manual: "수동 작업 대기" };
 function link(label, url, className = "work-link") {
@@ -27,10 +28,14 @@ function cardView(card, expanded) {
 export function renderWorkboard(work, notifications, { mode, query, busy, error, expanded }) {
   const board = buildWorkboard(work, notifications, { mode, query });
   const accounts = work.accounts || [];
-  const firstLoading = busy && !accounts.some(account => account.lastSyncAt);
+  const hasCache = accounts.some(account => account.lastSyncAt);
+  const pendingCounts = !error && work.online !== false && ((!work.loaded && !accounts.length)
+    || ((busy || accounts.some(account => account.loading)) && (!accounts.length || accounts.some(account => !account.lastSyncAt && !account.error))));
+  const firstLoading = pendingCounts && !hasCache;
+  const count = value => pendingCounts ? skeletonCount() : `<span>${error && !hasCache ? "—" : value}</span>`;
   const errors = accounts.filter(account => account.error);
   return `<section class="workboard">
-    <div class="work-tabs" role="group" aria-label="업무 보기"><button data-work-mode="mine" aria-pressed="${mode === "mine"}">내 업무 <span>${board.mine}</span></button><button data-work-mode="reviews" aria-pressed="${mode === "reviews"}">리뷰 요청 <span>${board.reviews}</span></button><button data-work-mode="tickets" aria-pressed="${mode === "tickets"}">전체 티켓 <span>${board.total}</span></button></div>
+    <div class="work-tabs" role="group" aria-label="업무 보기" aria-busy="${pendingCounts}"><button data-work-mode="mine" aria-pressed="${mode === "mine"}">내 업무 ${count(board.mine)}</button><button data-work-mode="reviews" aria-pressed="${mode === "reviews"}">리뷰 요청 ${count(board.reviews)}</button><button data-work-mode="tickets" aria-pressed="${mode === "tickets"}">전체 티켓 ${count(board.total)}</button></div>
     ${work.online === false ? '<p class="work-warning">오프라인이에요. 마지막으로 가져온 업무를 표시합니다.</p>' : ""}
     ${error ? `<p class="error-message">${html(error)}</p>` : ""}
     ${errors.map(account => `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Jira"} 업무 · ${html(account.error)}${account.nextRetryAt ? " 잠시 후 자동으로 다시 확인해요." : ""}</p>`).join("")}
@@ -38,6 +43,6 @@ export function renderWorkboard(work, notifications, { mode, query, busy, error,
     ${accounts.some(account => account.commentsLimited) ? '<p class="work-warning">댓글 연결은 최근 티켓 20개와 티켓별 최신 댓글 200개까지 확인했어요.</p>' : ""}
     ${accounts.some(account => account.commentsUnavailable) ? '<p class="work-warning">일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.</p>' : ""}
     ${accounts.some(account => account.linksUnavailable) ? '<p class="work-warning">일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.</p>' : ""}
-    ${firstLoading ? '<div class="work-empty">담당 업무와 리뷰 요청을 가져오고 있어요.</div>' : board.cards.length ? board.cards.map(card => cardView(card, expanded.has(card.id))).join("") : `<div class="work-empty"><strong>${query ? "일치하는 업무가 없어요" : errors.length || error ? "업무를 확인하지 못했어요" : mode === "mine" ? "표시할 내 업무가 없어요" : mode === "reviews" ? "대기 중인 리뷰 요청이 없어요" : "표시할 티켓이 없어요"}</strong><p>${errors.length || error ? "위의 연결 안내를 확인해 주세요." : mode === "mine" ? "내 담당 업무와 미읽은 멘션이 여기에 모여요." : mode === "reviews" ? "나에게 검토가 요청된 MR이 여기에 모여요." : "Jira 업무와 알림의 티켓을 모아 보여드려요."}</p></div>`}
+    ${firstLoading ? skeletonList("work", "담당 업무와 리뷰 요청을 가져오고 있어요.") : board.cards.length ? board.cards.map(card => cardView(card, expanded.has(card.id))).join("") : `<div class="work-empty"><strong>${query ? "일치하는 업무가 없어요" : errors.length || error ? "업무를 확인하지 못했어요" : mode === "mine" ? "표시할 내 업무가 없어요" : mode === "reviews" ? "대기 중인 리뷰 요청이 없어요" : "표시할 티켓이 없어요"}</strong><p>${errors.length || error ? "위의 연결 안내를 확인해 주세요." : mode === "mine" ? "내 담당 업무와 미읽은 멘션이 여기에 모여요." : mode === "reviews" ? "나에게 검토가 요청된 MR이 여기에 모여요." : "Jira 업무와 알림의 티켓을 모아 보여드려요."}</p></div>`}
   </section>`;
 }

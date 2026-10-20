@@ -45,7 +45,7 @@ npm run smoke
 npm run dist -- --mac zip --arm64 -c.mac.identity=-
 ```
 
-마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.6.5-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
+마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.6.6-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
 
 ## 구조
 
@@ -63,6 +63,8 @@ npm run dist -- --mac zip --arm64 -c.mac.identity=-
 계정 API는 main에서만 호출합니다. 요청 리디렉션을 따르지 않고, HTTPS 서버만 연결하며, renderer 탐색·새 창·임의 권한 요청은 차단합니다. 원격 제목과 설명은 이스케이프해서 텍스트로 표시합니다.
 
 ## 검증 범위
+
+첫 알림/업무 조회 중에는 임시 0 대신 개수·목록 스켈레톤을 표시합니다. 캐시가 있는 재조회에서는 기존 숫자/카드를 유지하고 모션 줄이기 설정에서는 애니메이션을 끕니다.
 
 표시할 알림이나 오류가 없는 계정은 백그라운드 동기화 중에도 계정 바를 추가하지 않습니다. 캐시된 빈 목록은 갱신 전·중·후 같은 안내를 유지하며, 최초 조회에서만 로딩 안내를 표시합니다.
 
