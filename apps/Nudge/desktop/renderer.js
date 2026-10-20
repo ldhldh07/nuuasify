@@ -9,6 +9,7 @@ import {
   syncLabel,
 } from "./inbox-model.js";
 import { demoSnapshot } from "./demo.js";
+import { renderWorkboard } from "./work-view.js";
 
 const api = window.nudge;
 const $ = (selector) => document.querySelector(selector);
@@ -26,6 +27,12 @@ const state = {
   collapsed: new Set(),
   expandedBundles: new Set(),
   focusedKey: null,
+  work: { accounts: [], loaded: false, online: true },
+  workRequested: false,
+  workBusy: false,
+  workError: "",
+  workMode: "mine",
+  expandedWork: new Set(),
 };
 const snapshot = () => state.demo || state.live;
 const selection = () =>
@@ -53,6 +60,22 @@ function productIcon(product) {
 function applyState(next) {
   state.live = { ...state.live, ...next };
   render();
+}
+async function loadWork(manual = false) {
+  if (state.workBusy || state.demo) return;
+  state.workRequested = true;
+  state.workBusy = true;
+  state.workError = "";
+  render();
+  try { state.work = await api.getWork(manual); }
+  catch (cause) { state.workError = cause.message; }
+  finally { state.workBusy = false; render(); }
+}
+function work() {
+  return renderWorkboard(state.demo?.work || state.work, snapshot().notifications, {
+    mode: state.workMode, query: state.query, busy: state.workBusy,
+    error: state.workError, expanded: state.expandedWork,
+  });
 }
 function emptyState(title, description) {
   return `<div class="empty"><div>${icon("check")}<strong>${html(title)}</strong><p>${html(description)}</p></div></div>`;
@@ -157,6 +180,7 @@ function render() {
   const current = snapshot();
   $("#viewTitle").textContent = {
     inbox: "알림",
+    work: "업무",
     settings: "설정",
     accounts: "계정",
     filters: "필터",
@@ -177,25 +201,26 @@ function render() {
     : "알림 화면에서 사용할 수 있어요";
   $("#refreshButton").classList.toggle(
     "spin",
-    state.live.accounts.some((account) => account.syncing),
+    state.live.accounts.some((account) => account.syncing) || (state.view === "work" && state.workBusy),
   );
   $("#refreshButton").setAttribute("aria-busy",
-    String(state.live.accounts.some(account => account.syncing)));
+    String(state.live.accounts.some(account => account.syncing) || (state.view === "work" && state.workBusy)));
   $("#syncStatus").textContent = syncLabel(current, Boolean(state.demo));
   $("#statusDot").className =
     `status-dot ${!state.demo && current.accounts.length && current.accounts.every((account) => account.lastSyncAt && !account.error) && current.online ? "connected" : current.accounts.some((account) => account.error) || !current.online ? "error" : ""}`;
-  $("#searchButton").hidden = state.view !== "inbox";
+  $("#searchButton").hidden = !["inbox", "work"].includes(state.view);
   $("#markAllButton").hidden =
     state.view !== "inbox" || !selection().some((item) => !item.read);
   $("#searchRow").hidden =
-    state.view !== "inbox" || !$("#searchButton").classList.contains("active");
+    !["inbox", "work"].includes(state.view) || !$("#searchButton").classList.contains("active");
+  $("#searchInput").placeholder = state.view === "work" ? "티켓, 담당자, MR 검색" : "알림, 문서, 프로젝트 검색";
   document
     .querySelectorAll("[data-view]")
     .forEach((button) =>
       button.classList.toggle("active", button.dataset.view === state.view),
     );
   const scrollTop = $("#content").scrollTop;
-  $("#content").innerHTML = { inbox, settings, accounts, filters }[
+  $("#content").innerHTML = { inbox, work, settings, accounts, filters }[
     state.view
   ]();
   $("#content").scrollTop = scrollTop;
@@ -253,6 +278,7 @@ async function openNotification(accountId, id) {
 
 const navIcons = {
   inbox: "bell",
+  work: "work",
   filters: "filter",
   accounts: "accounts",
   settings: "settings",
@@ -272,10 +298,28 @@ for (const button of document.querySelectorAll("[data-view]"))
     state.view = button.dataset.view;
     state.focusedKey = null;
     render();
+    if (state.view === "work" && !state.demo) void loadWork();
   });
 $("#content").addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.dataset.workMode) {
+    state.workMode = button.dataset.workMode;
+    render();
+    return;
+  }
+  if (button.dataset.workExpand) {
+    const key = button.dataset.workExpand;
+    state.expandedWork.has(key) ? state.expandedWork.delete(key) : state.expandedWork.add(key);
+    render();
+    return;
+  }
+  if (button.dataset.workUrl) {
+    if (state.demo) return toast("샘플 업무예요. 연결한 계정에서는 원본을 열 수 있어요.");
+    try { await api.openExternal(button.dataset.workUrl); }
+    catch (cause) { toast(cause.message); }
+    return;
+  }
   if (button.dataset.group) {
     state.collapsed.has(button.dataset.group)
       ? state.collapsed.delete(button.dataset.group)
@@ -364,6 +408,7 @@ $("#unreadButton").addEventListener("click", async () => {
 });
 $("#refreshButton").addEventListener("click", async () => {
   if (state.demo) return toast("데모에서는 자동으로 샘플을 갱신하지 않아요.");
+  if (state.view === "work") return loadWork(true);
   if (!state.live.accounts.length) return openAccountDialog();
   try {
     applyState(await api.refresh());
@@ -514,6 +559,11 @@ window.addEventListener("offline", () => api?.setOnline(false));
 render();
 if (api) {
   api.onChange(applyState);
+  api.onWorkChange(next => {
+    if (!state.workRequested) return;
+    state.work = next;
+    if (state.view === "work") render();
+  });
   api
     .getState()
     .then(applyState)

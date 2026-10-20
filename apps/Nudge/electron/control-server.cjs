@@ -4,7 +4,22 @@ const net = require("node:net");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 
-function createControlHandler({ service, openExternal, show, hide, version }) {
+function pick(value, keys) {
+  return Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key, value[key]]));
+}
+function publicWorkCard(card, details = false) {
+  return {
+    ...pick(card, ["id", "key", "title", "url", "updatedAt", "unread"]),
+    issue: card.issue ? pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "priority", "updatedAt"]) : null,
+    links: (card.issue?.links || []).map(link => pick(link, ["kind", "url"])),
+    actions: card.actions.map(action => pick(action, ["kind", "label"])),
+    mergeRequests: card.mergeRequests.slice(0, 100).map(mr => pick(mr, ["id", "iid", "accountId", "project", "title", "url", "draft", "reviewerAssigned", "reviewState", "pipelineStatus", "pipelineUrl"])),
+    mergeRequestsTruncated: card.mergeRequests.length > 100,
+    notificationCount: card.notifications.length,
+    ...(details ? { notifications: card.notifications.slice(0, 50).map(item => pick(item, ["id", "accountId", "product", "title", "description", "url", "timestamp", "read", "actorName", "eventType"])), notificationsTruncated: card.notifications.length > 50 } : {}),
+  };
+}
+function createControlHandler({ service, getWork, openExternal, show, hide, version }) {
   function status() {
     const state = service.snapshot();
     return {
@@ -46,6 +61,35 @@ function createControlHandler({ service, openExternal, show, hide, version }) {
     switch (command) {
       case "status":
         return status();
+      case "work":
+      case "context": {
+        if (!getWork) throw new Error("업무 조회를 지원하는 앱으로 업데이트해 주세요.");
+        if (params.refresh !== undefined && typeof params.refresh !== "boolean") throw new Error("refresh는 boolean이어야 해요.");
+        if (params.all !== undefined && typeof params.all !== "boolean") throw new Error("all은 boolean이어야 해요.");
+        const limit = params.limit ?? 20;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("limit은 1~200이어야 해요.");
+        if (params.query !== undefined && (typeof params.query !== "string" || params.query.length > 500)) throw new Error("검색어는 500자 이내여야 해요.");
+        let key, site;
+        if (command === "context") {
+          key = typeof params.key === "string" ? params.key.toUpperCase() : "";
+          if (!/^[A-Z][A-Z0-9_]{0,49}-\d{1,15}$/.test(key)) throw new Error("올바른 티켓 키를 지정해 주세요.");
+          if (params.site !== undefined) {
+            if (typeof params.site !== "string" || !/^[a-z0-9.-]+$/i.test(params.site) || params.site.length > 253) throw new Error("site에는 Jira 호스트 이름을 지정해 주세요.");
+            site = params.site.toLowerCase();
+          }
+        }
+        const state = await getWork(params.refresh === true);
+        const { buildWorkboard } = await import("../desktop/work-model.js");
+        const board = buildWorkboard(state, service.snapshot().notifications, { mode: command === "context" || params.all ? "tickets" : "mine", query: command === "work" ? params.query : "" });
+        const metadata = { readOnly: true, online: state.online, sources: state.accounts.map(account => pick(account, ["accountId", "provider", "name", "loading", "lastSyncAt", "error", "nextRetryAt", "truncated", "detailLimited"])) };
+        if (command === "context") {
+          const matches = board.cards.filter(card => card.key === key && (!site || new URL(card.url).hostname === site));
+          if (matches.length > 1) throw new Error("같은 티켓 키가 여러 사이트에 있어요. --site HOST로 지정해 주세요.");
+          if (!matches.length) throw new Error("현재 업무 목록에서 티켓을 찾지 못했어요. work --all로 목록과 연결 상태를 확인해 주세요.");
+          return { ...metadata, card: publicWorkCard(matches[0], true) };
+        }
+        return { ...metadata, view: params.all ? "tickets" : "mine", total: board.cards.length, totalTickets: board.total, totalMine: board.mine, items: board.cards.slice(0, limit).map(card => publicWorkCard(card)) };
+      }
       case "list": {
         const limit = params.limit ?? 20;
         if (!Number.isInteger(limit) || limit < 1 || limit > 200)

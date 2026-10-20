@@ -50,9 +50,18 @@ export function demoSnapshot(settings) {
         description,
         timestamp: new Date(now - minutes * 60000).toISOString(),
         read: false,
-        url: "",
+        url: product === "jira" ? `https://team.example.invalid/browse/${title.match(/DEMO-\d+/)?.[0]}` : "",
       }),
     ),
+    work: {
+      loaded: true, online: true,
+      accounts: [{ accountId: "demo-atlassian", provider: "atlassian", lastSyncAt: now, issues: [
+        { key: "DEMO-284", title: "결제 내역 화면 확인", url: "https://team.example.invalid/browse/DEMO-284", status: "진행 중", statusCategory: "indeterminate", assignee: "Demo", assignedToMe: true, updatedAt: new Date(now).toISOString(), links: [] },
+        { key: "DEMO-276", title: "디자인 QA 반영", url: "https://team.example.invalid/browse/DEMO-276", status: "검토 중", statusCategory: "indeterminate", assignee: "샘플 디자이너", assignedToMe: false, updatedAt: new Date(now).toISOString(), links: [] },
+      ] }, { accountId: "demo-gitlab", provider: "gitlab", lastSyncAt: now, mergeRequests: [
+        { id: "demo-mr", accountId: "demo-gitlab", iid: 42, project: "example-web", title: "[DEMO-276] 디자인 QA", linkedKeys: ["DEMO-276"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success", url: "https://git.example.invalid/team/web/-/merge_requests/42" },
+      ] }],
+    },
     settings: { ...settings },
     online: true,
   };

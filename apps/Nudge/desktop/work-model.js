@@ -1,0 +1,62 @@
+function jiraReference(value) {
+  try {
+    const url = new URL(value);
+    const key = url.pathname.match(/^\/browse\/([A-Z][A-Z0-9_]*-\d+)\/?$/i)?.[1]?.toUpperCase();
+    return url.protocol === "https:" && !url.username && !url.password && key
+      ? { id: `${url.origin}:${key}`, key, url: `${url.origin}/browse/${key}`, origin: url.origin } : null;
+  } catch { return null; }
+}
+export function reviewAction(mr) {
+  if (!mr.reviewerAssigned || mr.draft || ["reviewed", "approved", "requested_changes"].includes(mr.reviewState)) return null;
+  return { kind: "review", label: mr.reviewState === "unreviewed" ? "리뷰 대기" : "리뷰 지정 · 상태 미확인" };
+}
+export function buildWorkboard(work, notifications = [], { mode = "mine", query = "" } = {}) {
+  const cards = new Map();
+  const ensure = reference => {
+    if (!cards.has(reference.id)) cards.set(reference.id, { ...reference, title: reference.key,
+      issue: null, notifications: [], mergeRequests: [], actions: [], updatedAt: "" });
+    return cards.get(reference.id);
+  };
+  for (const account of work.accounts || []) for (const issue of account.issues || []) {
+    const reference = jiraReference(issue.url);
+    if (!reference) continue;
+    const card = ensure(reference);
+    card.issue = issue; card.title = issue.title; card.updatedAt = issue.updatedAt;
+    if (issue.assignedToMe && issue.statusCategory !== "done" && !card.actions.some(a => a.kind === "assigned")) {
+      card.actions.push({ kind: "assigned", label: "내 담당 업무" });
+    }
+  }
+  for (const item of notifications) {
+    if (item.product !== "jira") continue;
+    const reference = jiraReference(item.url);
+    if (!reference) continue;
+    const card = ensure(reference);
+    card.notifications.push(item);
+    if (!card.issue) card.title = item.subjectTitle || item.title || reference.key;
+    if (!item.read && /mention/i.test(`${item.eventType || ""} ${item.category || ""}`)
+      && !card.actions.some(a => a.kind === "mention")) card.actions.push({ kind: "mention", label: "미읽은 멘션" });
+    if ((Date.parse(item.timestamp) || 0) > (Date.parse(card.updatedAt) || 0)) card.updatedAt = item.timestamp;
+  }
+  const origins = new Set([...cards.values()].map(card => card.origin));
+  for (const account of work.accounts || []) for (const mr of account.mergeRequests || []) {
+    const matches = origins.size === 1 ? [...cards.values()].filter(card => mr.linkedKeys?.includes(card.key)) : [];
+    const action = reviewAction(mr);
+    if (!matches.length) {
+      const id = `mr:${mr.accountId}:${mr.id}`;
+      cards.set(id, { id, key: "", title: mr.title, issue: null, notifications: [], mergeRequests: [mr], actions: action ? [action] : [], updatedAt: mr.updatedAt });
+    } else for (const card of matches) {
+      card.mergeRequests.push(mr);
+      if (action && !card.actions.some(a => a.kind === "review")) card.actions.push(action);
+      if ((Date.parse(mr.updatedAt) || 0) > (Date.parse(card.updatedAt) || 0)) card.updatedAt = mr.updatedAt;
+    }
+  }
+  const all = [...cards.values()].map(card => ({ ...card,
+    unread: card.notifications.filter(item => !item.read).length,
+    notifications: [...card.notifications].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)),
+  })).sort((a, b) => Number(Boolean(b.actions.length)) - Number(Boolean(a.actions.length)) || (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+  const normalized = query.trim().toLowerCase();
+  return { total: all.length, mine: all.filter(card => card.actions.length).length,
+    cards: all.filter(card => (mode !== "mine" || card.actions.length) && (!normalized ||
+      [card.key, card.title, card.issue?.assignee, ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized))),
+  };
+}

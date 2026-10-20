@@ -1,0 +1,57 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createProviders } = require("./providers.cjs");
+const { documentLinks, issueKeys } = require("./work-providers.cjs");
+const jira = { id: "a", provider: "atlassian", baseUrl: "https://home.atlassian.com", siteCloudId: "cloud", siteHostname: "team.atlassian.net", userId: "me", username: "person@example.com", token: "synthetic-secret" };
+
+test("Jira uses scoped-token gateway, constrained keys and cursor pagination without requesting extra user scopes", async () => {
+  const calls = [];
+  const providers = createProviders(async (url, options) => {
+    calls.push({ url, options });
+    assert.equal(url.origin, "https://api.atlassian.com");
+    assert.match(url.pathname, /^\/ex\/jira\/cloud\/rest\/api\/3\/search\/jql$/);
+    assert.ok(!url.searchParams.get("jql").includes("injection"));
+    return new Response(JSON.stringify({ issues: [{ id: calls.length, key: `DEMO-${calls.length}`, fields: { summary: "Task", assignee: { accountId: "me" }, status: { name: "In progress", statusCategory: { key: "indeterminate" } } } }], isLast: calls.length === 2, nextPageToken: calls.length === 1 ? "next" : undefined }));
+  });
+  const result = await providers.work(jira, ["DEMO-42", "DEMO-42", "injection) OR text ~ secret"]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url.searchParams.get("nextPageToken"), "next");
+  assert.equal(calls[0].options.redirect, "error");
+  assert.equal(result.issues.length, 2);
+  assert.equal(result.issues[0].assignedToMe, true);
+  assert.equal(result.issues[0].url, "https://team.atlassian.net/browse/DEMO-1");
+  assert.ok(!JSON.stringify(result).includes(jira.token));
+});
+test("ADF links accept only real HTTPS Figma/Confluence hosts and exact issue keys", () => {
+  const link = url => ({ type: "inlineCard", attrs: { url } });
+  assert.deepEqual(documentLinks({ content: [link("javascript:alert(1)"), link("https://figma.com.evil.invalid/design/x"), link("https://user:pass@figma.com/design/x"), link("https://www.figma.com/design/a"), link("https://team.atlassian.net/wiki/a"), link("https://team.atlassian.net/browse/DEMO-1")] }).map(item => item.kind), ["document", "design"]);
+  assert.deepEqual(issueKeys("[demo-12] feature/DEMO-123 xDEMO-2 DEMO-12"), ["DEMO-12", "DEMO-123", "XDEMO-2"]);
+});
+test("GitLab reviewer account state is never mistaken for review state, and review queries supplement capped global lists", async () => {
+  const mr = { id: 1, iid: 7, project_id: 9, title: "[DEMO-42] Task", source_branch: "feature/DEMO-42", web_url: "https://git.example.com/team/app/-/merge_requests/7", reviewers: [{ id: 10, state: "active" }], author: { id: 20 } };
+  const paths = [];
+  const providers = createProviders(async url => {
+    paths.push(url.pathname + url.search);
+    const result = url.pathname.endsWith("/reviewers") ? [{ user: { id: 10 }, state: "reviewed" }]
+      : url.pathname.endsWith("/7") ? { ...mr, head_pipeline: { status: "success", web_url: "https://git.example.com/pipelines/1" } } : [mr];
+    return new Response(JSON.stringify(result));
+  });
+  const result = await providers.work({ id: "g", provider: "gitlab", baseUrl: "https://git.example.com", userId: "10", token: "synthetic" }, ["DEMO-42"]);
+  assert.equal(result.mergeRequests.length, 1);
+  assert.equal(result.mergeRequests[0].reviewState, "reviewed");
+  assert.equal(result.mergeRequests[0].pipelineStatus, "success");
+  assert.deepEqual(result.mergeRequests[0].linkedKeys, ["DEMO-42"]);
+  assert.ok(paths.some(path => path.includes("reviewer_id=10")));
+});
+test("unsupported review details remain unknown while throttling is propagated", async () => {
+  let throttled = false;
+  const mr = { id: 1, iid: 1, project_id: 1, reviewers: [{ id: 10 }] };
+  const providers = createProviders(async url => url.pathname.endsWith("/reviewers")
+    ? new Response("{}", { status: throttled ? 429 : 404, headers: { "Retry-After": "45" } })
+    : new Response(JSON.stringify(url.pathname.endsWith("/1") ? mr : [mr])));
+  const account = { id: "g", provider: "gitlab", baseUrl: "https://git.example.com", userId: "10", token: "synthetic" };
+  assert.equal((await providers.work(account)).mergeRequests[0].reviewState, "unknown");
+  throttled = true;
+  await assert.rejects(providers.work(account), error => error.status === 429 && error.retryAfterMs === 45000);
+});

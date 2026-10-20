@@ -18,6 +18,7 @@ const {
 } = require("electron");
 const { getPopoverPosition } = require("./window-position.cjs");
 const { AccountStore } = require("./account-store.cjs");
+const { WorkService } = require("./work-service.cjs");
 const { createTrayIconSelector } = require("./tray-icon.cjs");
 const { createProviders } = require("./providers.cjs");
 const { NotificationService } = require("./notification-service.cjs");
@@ -43,6 +44,7 @@ let tray;
 let selectTrayIcon;
 let currentTrayIcon;
 let service;
+let workService;
 let isQuitting = false;
 let blurTimer;
 let focusGraceUntil = 0;
@@ -190,6 +192,12 @@ function handle(channel, callback) {
   });
 }
 
+async function loadWork(manual = false) {
+  workService.start();
+  // Cold starts need the initial feed's ticket keys before enriching cards.
+  await service.refreshOnOpen();
+  return workService.refresh({ minAgeMs: manual === true ? 10000 : 120000 });
+}
 function registerBridge() {
   handle("nudge:state", () => ({
     ...service.snapshot(),
@@ -198,6 +206,7 @@ function registerBridge() {
   handle("nudge:account-add", (input) => service.addAccount(input));
   handle("nudge:account-remove", (id) => service.removeAccount(String(id)));
   handle("nudge:refresh", () => service.refresh());
+  handle("nudge:work", loadWork);
   handle("nudge:settings", (patch) => service.updateSettings(patch || {}));
   handle("nudge:read", ({ accountId, ids, read }) =>
     service.markRead(accountId, ids, read),
@@ -345,7 +354,15 @@ else {
     .then(() => {
       if (process.platform === "darwin") app.dock.hide();
       const store = new AccountStore(app.getPath("userData"), safeStorage);
-      service = new NotificationService(store, createProviders());
+      const providers = createProviders();
+      service = new NotificationService(store, providers);
+      workService = new WorkService(store, providers, {
+        notifications: () => service.snapshot().notifications,
+        isOnline: () => service.online,
+      });
+      workService.on("change", state => {
+        if (window && !window.isDestroyed()) window.webContents.send("nudge:work-changed", state);
+      });
       selectTrayIcon = createTrayIconSelector(nativeImage, path.join(__dirname, "../assets"));
       currentTrayIcon = selectTrayIcon(0);
       tray = new Tray(currentTrayIcon);
@@ -359,6 +376,7 @@ else {
         path.join(app.getPath("userData"), "agent/control.sock"),
         createControlHandler({
           service,
+          getWork: loadWork,
           openExternal,
           show: showWindow,
           hide: hideWindow,
@@ -374,6 +392,7 @@ else {
         );
       service.on("change", (state) => {
         updateTray(state);
+        workService.publish();
         if (!window.isDestroyed())
           window.webContents.send("nudge:changed", {
             ...state,
@@ -410,6 +429,7 @@ app.on("before-quit", () => {
   isQuitting = true;
   clearTimeout(syncStartTimer);
   service?.stop();
+  workService?.stop();
   void controlServer
     ?.close()
     .catch((cause) => log("cli-close-failed", { message: cause.message }));

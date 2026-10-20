@@ -1,0 +1,37 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildWorkboard } from "./work-model.js";
+import { renderWorkboard } from "./work-view.js";
+
+const issue = (key, patch = {}) => ({ key, title: "Task", url: `https://team.atlassian.net/browse/${key}`, assignedToMe: true, statusCategory: "indeterminate", ...patch });
+const mr = (patch = {}) => ({ id: "m", accountId: "g", iid: 1, title: "MR", linkedKeys: ["DEMO-1"], reviewerAssigned: true, reviewState: "unreviewed", ...patch });
+const work = (issues = [], mergeRequests = []) => ({ accounts: [{ provider: "atlassian", issues }, { provider: "gitlab", mergeRequests }] });
+test("read notifications do not complete assigned work; exact ticket keys combine MR and all original events", () => {
+  const notifications = [0, 1].map(id => ({ id, product: "jira", title: "Comment", url: `https://team.atlassian.net/browse/DEMO-1?focusedCommentId=${id}`, read: true }));
+  const board = buildWorkboard(work([issue("DEMO-1"), issue("DEMO-12", { assignedToMe: false })], [mr()]), notifications);
+  assert.equal(board.mine, 1);assert.equal(board.total, 2);
+  assert.equal(board.cards[0].notifications.length, 2);
+  assert.equal(board.cards[0].mergeRequests.length, 1);
+  assert.equal(board.cards[0].actions.length, 2);
+  assert.equal(board.cards[0].unread, 0);
+});
+test("completed tickets and completed reviews leave my turn; draft and unknown review states are handled honestly", () => {
+  assert.equal(buildWorkboard(work([issue("DEMO-1", { statusCategory: "done" })], [mr({ reviewState: "reviewed" })])).mine, 0);
+  assert.equal(buildWorkboard(work([], [mr({ draft: true })])).mine, 0);
+  const unknown = buildWorkboard(work([], [mr({ reviewState: "unknown" })]));
+  assert.match(unknown.cards[0].actions[0].label, /미확인/);
+});
+test("only explicit unread mention events become actions; hosts are separate and cross-site MR linking is withheld", () => {
+  const events = [{ product: "jira", eventType: "comment", title: "mention-like text", url: "https://team.atlassian.net/browse/DEMO-1", read: false },
+    { product: "jira", eventType: "jira-mention", url: "https://other.atlassian.net/browse/DEMO-1", read: false }];
+  const result = buildWorkboard(work([], [mr()]), events, { mode: "tickets" });
+  assert.equal(result.total, 3);assert.equal(result.mine, 2);
+  assert.equal(result.cards.filter(card => card.key).flatMap(card => card.mergeRequests).length, 0);
+  assert.equal(buildWorkboard(work(), events.map(item => ({ ...item, read: true }))).mine, 0);
+});
+test("work search includes related project names and remote titles are escaped", () => {
+  const data = work([issue("DEMO-1", { title: '<img src=x onerror="alert(1)">' })], [mr({ project: "example-design-system" })]);
+  assert.equal(buildWorkboard(data, [], { query: "design-system" }).cards.length, 1);
+  const view = renderWorkboard(data, [], { mode: "tickets", query: "", expanded: new Set() });
+  assert.ok(!view.includes('<img src=x'));assert.ok(view.includes("&lt;img"));
+});

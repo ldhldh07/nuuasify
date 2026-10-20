@@ -11,6 +11,8 @@ nuuasify status
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200]
 nuuasify refresh
+nuuasify work [--all] [--query TEXT] [--limit 1..200] [--refresh]
+nuuasify context ISSUE_KEY [--site HOST] [--refresh]
 nuuasify open NOTIFICATION_ID [--account ID]
 nuuasify read|unread NOTIFICATION_ID... --account ID
 nuuasify show|hide
@@ -18,6 +20,9 @@ nuuasify show|hide
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
 The desktop app must be running. List/status return the current cache.
+work returns my turn by default; --all includes all collected ticket/MR cards.
+context reads an existing ticket card. --site selects a Jira host for duplicate keys.
+Work/context are read-only and share the app cache. --refresh respects cooldowns.
 Use --help for this message. All commands emit JSON; errors exit with code 1.
 `;
 
@@ -30,6 +35,8 @@ export function parseArguments(argv) {
       "status",
       "list",
       "refresh",
+      "work",
+      "context",
       "open",
       "read",
       "unread",
@@ -45,10 +52,19 @@ export function parseArguments(argv) {
     "--query": "query",
     "--account": "accountId",
     "--limit": "limit",
+    "--site": "site",
   };
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (value === "--json") continue;
+    if (value === "--all" && command === "work") {
+      params.all = true;
+      continue;
+    }
+    if (value === "--refresh" && ["work", "context"].includes(command)) {
+      params.refresh = true;
+      continue;
+    }
     if (value === "--unread" && command === "list") {
       params.unread = true;
       continue;
@@ -57,7 +73,9 @@ export function parseArguments(argv) {
       const key = options[value];
       if (
         !(
-          command === "list" ||
+          (command === "list" && key !== "site") ||
+          (command === "work" && ["query", "limit"].includes(key)) ||
+          (command === "context" && key === "site") ||
           (key === "accountId" && ["open", "read", "unread"].includes(command))
         )
       )
@@ -72,7 +90,10 @@ export function parseArguments(argv) {
       throw new Error(`Unknown option: ${value}.`);
     else ids.push(value);
   }
-  if (command === "open") {
+  if (command === "context") {
+    if (ids.length !== 1 || !/^[a-z][a-z0-9_]{0,49}-\d{1,15}$/i.test(ids[0])) throw new Error("context requires one Jira issue key.");
+    params.key = ids[0].toUpperCase();
+  } else if (command === "open") {
     if (ids.length !== 1) throw new Error("open requires one notification ID.");
     params.id = ids[0];
   } else if (["read", "unread"].includes(command)) {

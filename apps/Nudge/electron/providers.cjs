@@ -1,4 +1,5 @@
 "use strict";
+const { createWorkProvider } = require("./work-providers.cjs");
 
 const ATLASSIAN_URL = "https://home.atlassian.com";
 const COMPANY_HOSTNAME = "nuuainc.atlassian.net";
@@ -78,14 +79,14 @@ function retryAfterMilliseconds(value, now = Date.now()) {
 }
 
 function createProviders(fetcher = globalThis.fetch) {
-  async function request(account, pathname, { method = "GET", body } = {}) {
+  async function request(account, pathname, { method = "GET", body, baseUrl = account.baseUrl } = {}) {
     const authorization =
       account.provider === "atlassian"
         ? `Basic ${Buffer.from(`${account.username}:${account.token}`).toString("base64")}`
         : `Bearer ${account.token}`;
     let response;
     try {
-      response = await fetcher(new URL(pathname, account.baseUrl), {
+      response = await fetcher(new URL(pathname, baseUrl), {
         method,
         headers: {
           Authorization: authorization,
@@ -113,16 +114,17 @@ function createProviders(fetcher = globalThis.fetch) {
       );
       throw error;
     }
+    const failure = message => Object.assign(new Error(message), { status: response.status });
     if (response.status === 401)
-      throw new Error("인증에 실패했어요. 토큰이 만료되었거나 올바르지 않은지 확인해 주세요. (HTTP 401)");
+      throw failure("인증에 실패했어요. 토큰이 만료되었거나 올바르지 않은지 확인해 주세요. (HTTP 401)");
     if (response.status === 403) {
       const isJson = /\bjson\b/i.test(response.headers.get("content-type") || "");
-      throw new Error(isJson
+      throw failure(isJson
         ? "요청 권한이 없어요. 계정 권한과 토큰 범위를 확인해 주세요. (HTTP 403)"
         : "서버가 접근을 거부했어요. 공유 오피스·게스트 Wi-Fi에서는 사내 서비스가 차단될 수 있어요. 회사 Wi-Fi 또는 VPN에 연결했는지 확인해 주세요. (HTTP 403)");
     }
     if (!response.ok)
-      throw new Error(
+      throw failure(
         `서버가 요청을 처리하지 못했어요. (HTTP ${response.status})`,
       );
     if (response.status === 204) return null;
@@ -166,7 +168,14 @@ function createProviders(fetcher = globalThis.fetch) {
     return `ari:cloud:platform::site/${cloudId}`;
   }
 
+  const fetchWork = createWorkProvider(request);
   return {
+    async work(account, issueKeys = []) {
+      if (account.provider === "atlassian" && !account.siteCloudId) {
+        account = { ...account, siteCloudId: companySite(await graphql(account, SITE_QUERY)).cloudId };
+      }
+      return fetchWork({ ...account, siteHostname: account.siteHostname || COMPANY_HOSTNAME }, issueKeys);
+    },
     async profile(account) {
       if (account.provider === "atlassian") {
         const data = await graphql(account, ME_QUERY);

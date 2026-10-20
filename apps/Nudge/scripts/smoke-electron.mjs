@@ -347,6 +347,69 @@ try {
     shell.openExternal = globalThis.bundleOpenOriginal;
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { accounts: [], notifications: [], online: true });
   });
+  // Work queries and opened links use synthetic state inside this temporary app.
+  await app.evaluate(({ app, shell, BrowserWindow }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const { WorkService } = require("./electron/work-service.cjs");
+    const { NotificationService } = require("./electron/notification-service.cjs");
+    globalThis.workOriginal = { refresh: WorkService.prototype.refresh, snapshot: WorkService.prototype.snapshot, open: shell.openExternal, feed: NotificationService.prototype.refreshOnOpen };
+    NotificationService.prototype.refreshOnOpen = () => new Promise(resolve => { globalThis.finishWorkFeed = resolve; });
+    const issue = (key, patch = {}) => ({ key, title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
+    globalThis.workFixture = { loaded: true, online: true, accounts: [
+      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424"), issue("DEMO-999", { assignedToMe: false, statusCategory: "done", status: "완료" })] },
+      { accountId: "work-gitlab", provider: "gitlab", lastSyncAt: Date.now(), mergeRequests: [
+        { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
+        { id: "unlinked", accountId: "work-gitlab", iid: 2, project: "example-ds", title: "Standalone MR", url: "https://git.example.invalid/team/web/-/merge_requests/2", linkedKeys: [], reviewerAssigned: true, reviewState: "unknown" },
+      ] },
+    ] };
+    WorkService.prototype.snapshot = () => globalThis.workFixture;
+    WorkService.prototype.refresh = () => new Promise(resolve => { globalThis.finishWork = () => resolve(globalThis.workFixture); });
+    globalThis.workOpened = [];
+    shell.openExternal = async url => { globalThis.workOpened.push(url); };
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { ...globalThis.bundleFixture, notifications: globalThis.bundleFixture.notifications.map(item => ({ ...item, read: true })) });
+  });
+  await page.getByRole("button", { name: "업무", exact: true }).click();
+  await page.getByText("담당 업무와 리뷰 요청을 가져오고 있어요.", { exact: true }).waitFor();
+  await waitFor(() => app.evaluate(() => typeof globalThis.finishWorkFeed === "function"), "work waits for initial feed");
+  assert.equal(await app.evaluate(() => typeof globalThis.finishWork), "undefined");
+  await app.evaluate(() => globalThis.finishWorkFeed());
+  await waitFor(() => app.evaluate(() => typeof globalThis.finishWork === "function"), "work starts after initial feed");
+  await app.evaluate(() => globalThis.finishWork());
+  await waitFor(() => page.locator(".work-card").count().then(n => n === 2), "my turn work cards");
+  assert.equal(await page.locator("#unreadButton").isDisabled(), true);
+  assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  assert.match(await page.locator(".workboard").innerText(), /빌드 성공/);
+  await page.screenshot({ path: path.join(output, "10-work-my-turn.png") });
+  await page.locator('[data-work-mode="tickets"]').click();
+  assert.equal(await page.locator(".work-card").count(), 3);
+  const workCard = page.locator('[data-work-card="https://team.example.invalid:DEMO-2424"]');
+  await workCard.getByRole("button", { name: "티켓 열기", exact: true }).click();
+  assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-2424"]);
+  const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
+  await workCard.locator("[data-work-expand]").click();
+  assert.equal(await workCard.locator(".work-events > div").count(), 4);
+  assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
+  if (await page.locator("#searchRow").isHidden()) await page.locator("#searchButton").click();
+  await page.locator("#searchInput").fill("example-ds");
+  assert.equal(await page.locator(".work-card").count(), 1);
+  await page.locator("#searchInput").fill("");
+  await page.locator("#searchButton").click();
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[1].error = "업무 조회 권한을 확인해 주세요.";
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed", globalThis.workFixture);
+  });
+  await page.getByText(/GitLab 업무 · 업무 조회 권한/).waitFor();
+  assert.equal(await page.locator(".work-card").count(), 3);
+  await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
+  await app.evaluate(({ app, shell, BrowserWindow }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const { WorkService } = require("./electron/work-service.cjs");
+    require("./electron/notification-service.cjs").NotificationService.prototype.refreshOnOpen = globalThis.workOriginal.feed;
+    WorkService.prototype.refresh = globalThis.workOriginal.refresh;
+    WorkService.prototype.snapshot = globalThis.workOriginal.snapshot;
+    shell.openExternal = globalThis.workOriginal.open;
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { accounts: [], notifications: [], online: true });
+  });
   const encryption = await app.evaluate(({ safeStorage }) => ({
     available: safeStorage.isEncryptionAvailable(),
     roundtrip: safeStorage.decryptString(
@@ -470,6 +533,9 @@ try {
           "explicit bundle read/unread and keyboard navigation",
           "refresh icon continuity and busy state",
           "stable empty inbox during background sync and initial loading",
+          "work cards link exact Jira keys, MR state and original events",
+          "my turn keeps assigned work after reading notifications and opens without marking read",
+          "work loading, search, unknown review state and retained cards on partial failure",
           "offline/error state",
           "XSS escaping",
           "settings persistence",

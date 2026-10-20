@@ -32,6 +32,12 @@ test("CLI parses explicit read actions and rejects ambiguous or invalid argument
   );
   assert.throws(() => parseArguments(["list", "--query"]), /Missing value/);
   assert.throws(() => parseArguments(["delete-all"]), /Unknown command/);
+  assert.deepEqual(parseArguments(["work", "--all", "--query", "예약", "--limit", "5", "--refresh"]), { command: "work", params: { all: true, query: "예약", limit: 5, refresh: true } });
+  assert.deepEqual(parseArguments(["context", "demo-1", "--site", "team.atlassian.net"]), { command: "context", params: { key: "DEMO-1", site: "team.atlassian.net" } });
+  assert.throws(() => parseArguments(["context", "1 OR key in ()"]), /issue key/);
+  assert.throws(() => parseArguments(["work", "--account", "a"]), /not supported/);
+  assert.throws(() => parseArguments(["context", "DEMO-1", "--all"]), /Unknown option/);
+  assert.throws(() => parseArguments(["list", "--site", "team.atlassian.net"]), /not supported/);
 });
 
 test("real CLI subprocess and symlink exchange JSON with the running local server", async () => {
@@ -61,6 +67,7 @@ test("real CLI subprocess and symlink exchange JSON with the running local serve
     socketPath,
     createControlHandler({
       service,
+      getWork: async () => ({ online: true, accounts: [{ provider: "atlassian", issues: [{ key: "DEMO-1", title: "Work", assignedToMe: true, statusCategory: "indeterminate", url: "https://team.atlassian.net/browse/DEMO-1" }] }] }),
       version: "test",
       openExternal: async () => {},
       show() {},
@@ -95,6 +102,12 @@ test("real CLI subprocess and symlink exchange JSON with the running local serve
       (await execute(process.execPath, [link, "status"], { env })).stdout,
     );
     assert.equal(status.result.version, "test");
+    const work = JSON.parse((await execute(process.execPath, [link, "work", "--all", "--query", "Work"], { env })).stdout);
+    assert.equal(work.result.items[0].key, "DEMO-1");
+    const context = JSON.parse((await execute(process.execPath, [link, "context", "DEMO-1"], { env })).stdout);
+    assert.equal(context.result.card.issue.assignedToMe, true);
+    assert.equal(context.result.readOnly, true);
+    assert.equal(writes.length, 1);
   } finally {
     await server.close();
     await fs.rm(directory, { recursive: true, force: true });

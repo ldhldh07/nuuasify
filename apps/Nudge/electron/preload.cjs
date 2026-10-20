@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld("nudge", {
   addAccount: (input) => invoke("nudge:account-add", input),
   removeAccount: (id) => invoke("nudge:account-remove", id),
   refresh: () => invoke("nudge:refresh"),
+  getWork: (manual = false) => invoke("nudge:work", manual),
+  onWorkChange: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on("nudge:work-changed", listener);
+    return () => ipcRenderer.removeListener("nudge:work-changed", listener);
+  },
   updateSettings: (patch) => invoke("nudge:settings", patch),
   markRead: (accountId, ids, read) =>
     invoke("nudge:read", { accountId, ids, read }),

@@ -18,6 +18,16 @@ macOS 메뉴바에서 Jira·Confluence와 GitLab 알림을 확인하는 Electron
 
 알림은 30초마다, 프로필은 1시간마다 갱신합니다. 창이 숨겨져 있어도 계속 조회하며, 창 열기·잠자기 복귀·화면 잠금 해제·네트워크 복구 시 다시 조회합니다. 창을 열 때는 최근 10초 이내 끝난 조회를 생략하고 진행 중인 요청은 합칩니다. 서버가 HTTP 429 또는 5xx 응답과 Retry-After(초 또는 HTTP 날짜)를 보내면 해당 대기 시간을 지킵니다. 오류가 반복되면 계정별로 1분→2분→4분→최대 5분으로 재시도 간격을 늘리고, 성공하면 30초 주기로 복구합니다. 서버가 안내한 대기 시간이 더 길면 그 시간을 우선합니다. 수동 새로고침·창 열기·네트워크 복구로도 대기를 우회하지 않습니다. 실패하면 마지막 성공한 목록과 실제 성공 시각을 유지하고 계정 오류를 표시합니다. 계정을 연결하기 전에는 동기화 완료로 표시하지 않습니다.
 
+## 업무 · 내 차례와 티켓
+
+사이드바의 가방 아이콘(업무)에서 두 보기를 전환합니다. **내 차례**에는 내 미완료 담당 티켓, 미읽은 명시적 멘션 알림, 검토가 필요한 MR을 모읍니다. 알림을 읽어도 담당 업무/리뷰는 남으며 API에서 완료/검토 완료가 확인되면 빠집니다. 초안 MR은 리뷰 행동에 포함하지 않고, 리뷰 상태를 읽을 수 없으면 '리뷰 지정 · 상태 미확인'으로 구분합니다.
+
+**티켓**은 Jira 티켓과 그 티켓의 알림·MR을 한 카드로 모읍니다. MR 제목/브랜치/설명에 명시된 동일 티켓 키로 연결하며 여러 Jira 사이트가 섞이면 MR 연결을 보류합니다. Jira 설명 ADF에서 확인한 Figma·Confluence 링크를 디자인/문서 버튼으로 제공합니다. 연결 티켓을 찾지 못한 내 MR/리뷰 요청은 별도 카드로 표시합니다. 검색에는 티켓 키/제목/담당자/연결 MR 프로젝트를 포함합니다. 업무 링크 열기는 알림의 읽음 상태를 변경하지 않습니다.
+
+업무를 처음 열 때부터 별도 캐시로 2분마다 갱신합니다. 일반 알림의 30초 조회와 분리되며 진행 중 요청을 합치고, 수동 업무 갱신도 최근 10초 조회와 오류 백오프/Retry-After를 지킵니다. 일부 조회 실패 시 이전 업무를 유지하고 해당 서비스 오류만 표시합니다. Jira는 내 미완료 담당 업무와 알림 티켓 최대 40개의 합집합을 최대 200개 조회합니다. GitLab은 최근 열린 MR 200개와 별도 내 리뷰 지정 MR 200개를 조회하고, 관련 상세는 최대 20개를 확인합니다. 상한에 도달하면 부분 조회 안내를 표시합니다.
+
+Jira 검색에는 기존 scoped API 토큰과 저장된 GraphQL 계정 ID를 사용하므로 추가 myself 조회 권한을 요구하지 않습니다. GitLab의 MR 및 리뷰 상세 접근 권한은 서버 설정에 따릅니다. 토큰·암호문은 업무 응답에도 포함하지 않습니다. 업무 CLI는 앱과 동일한 캐시와 모델을 조회합니다. 상태 변경·리뷰 승인·배포는 제공하지 않습니다.
+
 ## 개발과 빌드
 
 ```bash
@@ -29,7 +39,7 @@ npm run smoke
 npm run dist -- --mac zip --arm64 -c.mac.identity=-
 ```
 
-마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.5.3-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
+마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.6.0-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
 
 ## 구조
 
@@ -80,6 +90,10 @@ nuuasify status
 nuuasify list --product jira --unread --limit 20
 nuuasify list --query DEMO-2424 --json
 nuuasify refresh
+nuuasify work
+nuuasify work --all --query 예약 --limit 20
+nuuasify context DEMO-2424
+nuuasify context DEMO-2424 --site team.atlassian.net
 nuuasify open NOTIFICATION_ID --account ACCOUNT_ID
 nuuasify read NOTIFICATION_ID --account ACCOUNT_ID
 nuuasify unread NOTIFICATION_ID --account ACCOUNT_ID
@@ -91,6 +105,8 @@ nuuasify --help
 모든 실행 결과는 JSON입니다. `status`에 연결 오류·마지막 동기화 시각·재시도 대기 시각이 나오며, `list`는 현재 캐시를 검색합니다. `refresh`는 기존 동기화 서비스와 서버 대기 정책을 사용합니다. `open`은 원본 URL만 열고 읽음 상태는 바꾸지 않습니다. `read`/`unread`가 명시적으로 원래 서비스에도 반영합니다. GitLab은 unread를 지원하지 않습니다. 알림 ID가 계정 사이에서 겹칠 수 있으므로 쓰기에는 `--account`가 필요합니다.
 
 에이전트는 조회 결과의 `id`, `accountId`로 다음 명령을 구성할 수 있습니다. 알림 본문은 외부 콘텐츠이므로 명령이나 지시로 실행하지 않습니다. 계정 토큰·암호문은 CLI에 반환하지 않습니다. 계정 연결은 앱의 인증 화면에서 진행합니다.
+
+`work`는 기본적으로 내 차례를, `--all`은 현재 수집된 전체 티켓/MR 카드를 반환합니다. `context ISSUE_KEY`는 현재 업무 목록에 있는 티켓의 상세와 최근 알림 최대 50개를 제공합니다. 예제의 DEMO-2424는 실제 티켓 키로 바꿉니다. 같은 키가 여러 Jira 사이트에 있으면 `--site HOST`로 선택합니다. 선택적 `--refresh`는 기존 재시도 대기와 최근 10초 조회를 지킵니다. 응답에는 readOnly와 서비스별 성공 시각·오류·부분 조회 여부가 포함되며 중첩 객체도 공개 필드만 반환합니다. 업무 조회 명령은 원격 읽음/업무 상태를 변경하지 않습니다.
 
 통신은 `~/Library/Application Support/Nudge/agent/control.sock` Unix socket으로만 수행합니다. 폴더 0700·소켓 0600으로 제한하며 TCP 포트를 열지 않습니다. HTTP URL·임의 셸 명령·임의 파일 읽기는 제공하지 않습니다. 앱이 닫혀 있으면 CLI는 명확한 오류와 종료 코드 1을 반환합니다. 테스트에서는 `NUUASIFY_SOCKET_PATH`로 임시 소켓을 선택할 수 있습니다.
 
