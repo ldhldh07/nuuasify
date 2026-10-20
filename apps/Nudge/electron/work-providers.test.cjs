@@ -17,8 +17,9 @@ test("Jira uses scoped-token gateway, constrained keys and cursor pagination wit
     assert.match(url.pathname, /^\/ex\/jira\/cloud\/rest\/api\/3\/search\/jql$/);
     assert.ok(!url.searchParams.get("jql").includes("injection"));
     assert.ok(url.searchParams.get("fields").includes("customfield_123"));
+    assert.ok(url.searchParams.get("fields").split(",").includes("parent"));
     assert.ok(!url.searchParams.get("fields").includes("customfield_456"));
-    return new Response(JSON.stringify({ issues: [{ id: calls.length, key: `DEMO-${calls.length}`, fields: { summary: "Task", assignee: { accountId: "me" }, reporter: { accountId: calls.length === 2 ? "me" : "other" }, customfield_123: calls.length === 1 ? [{ accountId: "me" }] : null, watches: { isWatching: calls.length === 2 }, status: { name: "In progress", statusCategory: { key: "indeterminate" } } } }], isLast: calls.length === 2, nextPageToken: calls.length === 1 ? "next" : undefined }));
+    return new Response(JSON.stringify({ issues: [{ id: calls.length, key: `DEMO-${calls.length}`, fields: { summary: "Task", parent: calls.length === 1 ? {key:"DEMO-10",self:"https://evil.invalid/issue",fields:{summary:"Parent",token:"parent-private"}} : {key:"DEMO-2"}, assignee: { accountId: "me" }, reporter: { accountId: calls.length === 2 ? "me" : "other" }, customfield_123: calls.length === 1 ? [{ accountId: "me" }] : null, watches: { isWatching: calls.length === 2 }, status: { name: "In progress", statusCategory: { key: "indeterminate" } } } }], isLast: calls.length === 2, nextPageToken: calls.length === 1 ? "next" : undefined }));
   });
   const result = await providers.work(jira, ["DEMO-42", "DEMO-42", "injection) OR text ~ secret"]);
   assert.equal(calls.length, 2);
@@ -33,6 +34,9 @@ test("Jira uses scoped-token gateway, constrained keys and cursor pagination wit
   assert.equal(result.issues[1].reportedByMe, true);
   assert.equal(result.issues[1].watching, true);
   assert.equal(result.issues[0].url, "https://team.atlassian.net/browse/DEMO-1");
+  assert.deepEqual(result.issues[0].parent, {key:"DEMO-10",title:"Parent",url:"https://team.atlassian.net/browse/DEMO-10"});
+  assert.equal(result.issues[1].parent, null);
+  assert.doesNotMatch(JSON.stringify(result), /parent-private|evil\.invalid/);
   assert.ok(!JSON.stringify(result).includes(jira.token));
 });
 test("restricted reference field discovery remains explicitly unknown without blocking ordinary ticket roles", async () => {
@@ -130,10 +134,10 @@ test("full context reads an arbitrary issue and latest comments through the Jira
   urls.push(url);assert.equal(url.origin,"https://api.atlassian.com");
   if(url.pathname.endsWith('/field'))return new Response('[]');
   if(url.pathname.endsWith('/comment'))return new Response(JSON.stringify({total:70,comments:[{id:"9",author:{displayName:"Test",token:"nested-private"},body:{type:"doc",content:[{type:"text",text:"Context comment https://git.example.com/team/web/-/merge_requests/7"}]}}]}));
-  return new Response(JSON.stringify({id:42,key:"DEMO-42",fields:{summary:"Outside cached list",description:{type:"doc",content:[{type:"text",text:"x".repeat(25000)},{type:"inlineCard",attrs:{url:"https://www.figma.com/design/synthetic"}}]}}}));
+  return new Response(JSON.stringify({id:42,key:"DEMO-42",fields:{summary:"Outside cached list",parent:{key:"DEMO-10",fields:{summary:"Parent"}},description:{type:"doc",content:[{type:"text",text:"x".repeat(25000)},{type:"inlineCard",attrs:{url:"https://www.figma.com/design/synthetic"}}]}}}));
  });
  const full=await providers.context(jira,"DEMO-42",{gitlabOrigins:["https://git.example.com"]});
- assert.equal(full.issue.key,"DEMO-42");assert.equal(full.description.text.length,20000);assert.equal(full.description.truncated,true);
+ assert.equal(full.issue.key,"DEMO-42");assert.equal(full.issue.parent.key,"DEMO-10");assert.ok(urls.find(url=>url.pathname.endsWith("/DEMO-42")).searchParams.get("fields").split(",").includes("parent"));assert.equal(full.description.text.length,20000);assert.equal(full.description.truncated,true);
  assert.equal(full.comments.items[0].authorName,"Test");assert.equal(full.comments.truncated,true);
  assert.equal(full.issue.mergeRequestLinks[0].iid,7);assert.equal(full.issue.links[0].kind,"design");
  assert.equal(urls.find(url=>url.pathname.endsWith('/comment')).searchParams.get('maxResults'),'50');

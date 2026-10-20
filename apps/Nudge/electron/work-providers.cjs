@@ -37,6 +37,9 @@ function documentLinks(description) {
 
 function normalizedIssue(row, account, reference, origins = []) {
   const fields = row.fields || {};
+  const parentKey = fields.parent?.key;
+  const parent = typeof parentKey === "string" && /^[A-Z][A-Z0-9_]*-\d+$/.test(parentKey) && parentKey !== row.key
+    ? { key: parentKey, title: String(fields.parent.fields?.summary || parentKey).slice(0, 1000), url: safeUrl(`https://${account.siteHostname}/browse/${parentKey}`) } : null;
   return {
     id: String(row.id), key: row.key, accountId: account.id,
     title: String(fields.summary || row.key), status: String(fields.status?.name || "상태 미확인"),
@@ -51,6 +54,7 @@ function normalizedIssue(row, account, reference, origins = []) {
     watching: fields.watches?.isWatching === true, referenceKnown: reference.known,
     priority: fields.priority?.name || "", updatedAt: fields.updated || "",
     url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
+    parent,
     links: documentLinks(fields.description),
     mergeRequestLinks: mergeRequestLinks(fields.description, origins).map(link => ({ ...link, source: "description" })),
 
@@ -83,7 +87,7 @@ function createWorkProvider(request) {
     let nextPageToken;
     let truncated = false;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
+      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "parent", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
       if (nextPageToken) params.set("nextPageToken", nextPageToken);
       const result = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/search/jql?${params}`, { baseUrl: "https://api.atlassian.com" });
       if (!Array.isArray(result?.issues)) throw new Error("Jira 업무 응답 형식이 예상과 달라요.");
@@ -214,7 +218,7 @@ function createWorkProvider(request) {
   work.context = async (account, key, context = {}) => {
     if (account.provider !== "atlassian" || !/^[A-Z][A-Z0-9_]{0,49}-\d{1,15}$/.test(key)) throw new Error("올바른 Jira 계정과 티켓 키가 필요해요.");
     const reference = await references(account);
-    const fields = ["summary","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
+    const fields = ["summary","parent","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
     const root = `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/issue/${encodeURIComponent(key)}`;
     const row = await request(account, `${root}?${new URLSearchParams({fields})}`, {baseUrl:"https://api.atlassian.com"});
     if (row?.key !== key || !row.fields) throw new Error("요청한 Jira 티켓의 응답을 확인하지 못했어요.");

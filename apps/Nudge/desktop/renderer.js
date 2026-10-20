@@ -29,7 +29,7 @@ const state = {
   view: "inbox",
   query: "",
   products: [],
-  collapsed: new Set(),
+  groupExpansion: new Map(),
   expandedBundles: new Set(),
   focusedKey: null,
   work: { accounts: [], loaded: false, online: true },
@@ -41,6 +41,14 @@ const state = {
   expandedWork: new Set(),
 };
 const snapshot = () => state.demo || state.live;
+const isGroupExpanded = key => state.groupExpansion.get(key) ?? state.unreadOnly;
+function selectInboxMode(unreadOnly, reset = false) {
+  if (reset || state.unreadOnly !== unreadOnly) {
+    state.groupExpansion.clear();
+    state.focusedKey = null;
+  }
+  state.unreadOnly = unreadOnly;
+}
 const selection = () =>
   visibleNotifications(snapshot().notifications, {
     query: state.query,
@@ -118,7 +126,7 @@ function bundleRow(bundle) {
     <div class="bundle-children" ${expanded ? "" : "hidden"}>${bundle.items.map(notificationRow).join("")}</div></section>`;
 }
 function visibleRows(group) {
-  if (state.collapsed.has(group.key)) return [];
+  if (!isGroupExpanded(group.key)) return [];
   return group.accounts.flatMap(account => bundleNotifications(account.items).flatMap(item => isNotificationBundle(item)
     ? [item, ...(state.expandedBundles.has(bundleKey(item)) ? item.items : [])]
     : [item]));
@@ -136,7 +144,7 @@ function inbox() {
     : "";
   result += current.accounts.map(account => `${account.error ? `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${html(account.name)} · ${html(account.error)}</p>` : ""}${account.truncated ? `<div class="demo-notice">${html(account.name)} · 최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>` : ""}`).join("");
   result += groups.map(group => {
-    const collapsed = state.collapsed.has(group.key);
+    const collapsed = !isGroupExpanded(group.key);
     const multipleAccounts = current.accounts.filter(account => account.provider === (group.product === "gitlab" ? "gitlab" : "atlassian")).length > 1;
     const accountRows = group.accounts.map(account => {
       const host = account.baseUrl ? new URL(account.baseUrl).host : "";
@@ -327,9 +335,7 @@ $("#content").addEventListener("click", async (event) => {
     return;
   }
   if (button.dataset.group) {
-    state.collapsed.has(button.dataset.group)
-      ? state.collapsed.delete(button.dataset.group)
-      : state.collapsed.add(button.dataset.group);
+    state.groupExpansion.set(button.dataset.group, !isGroupExpanded(button.dataset.group));
     render();
   } else if (button.dataset.bundle) {
     const bundle = selectedBundle(button.dataset.account, button.dataset.bundle);
@@ -362,7 +368,7 @@ $("#content").addEventListener("click", async (event) => {
     const action = button.dataset.action;
     if (action === "connect") openAccountDialog();
     if (action === "demo") {
-      state.unreadOnly = true;
+      selectInboxMode(true, true);
       state.demo = demoSnapshot(state.live.settings);
       state.view = "inbox";
       render();
@@ -402,7 +408,7 @@ $("#content").addEventListener("change", async (event) => {
 for (const [id, unreadOnly] of [["allNotificationsButton", false], ["unreadButton", true]])
   $(`#${id}`).addEventListener("click", () => {
     if (state.view !== "inbox") return;
-    state.unreadOnly = unreadOnly;
+    selectInboxMode(unreadOnly);
     render();
   });
 $("#refreshButton").addEventListener("click", async () => {
@@ -430,7 +436,7 @@ $("#markAllButton").addEventListener("click", async () => {
 });
 $("#exitDemoButton").addEventListener("click", () => {
   state.demo = null;
-  state.unreadOnly = true;
+  selectInboxMode(true, true);
   state.query = "";
   state.products = [];
   $("#searchInput").value = "";
@@ -487,7 +493,7 @@ $("#accountForm").addEventListener("submit", async (event) => {
   try {
     const next = await api.addAccount(input);
     state.demo = null;
-    state.unreadOnly = true;
+    selectInboxMode(true, true);
     state.view = "inbox";
     state.products = [];
     state.query = "";
@@ -556,7 +562,7 @@ window.addEventListener("online", () => api?.setOnline(true));
 window.addEventListener("offline", () => api?.setOnline(false));
 render();
 if (api) {
-  api.onShow(() => { state.unreadOnly = true; render(); });
+  api.onShow(() => { selectInboxMode(true, true); render(); });
   api.onChange(applyState);
   api.onWorkChange(next => {
     if (!state.workRequested) return;

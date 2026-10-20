@@ -148,6 +148,7 @@ try {
   assert.equal(await page.locator(".account-group").count(), 3);
   assert.equal(await page.locator(".account-header").count(), 0);
   assert.deepEqual(await page.locator(".product-header").evaluateAll(headers => headers.map(header => header.dataset.group)), ["product:jira", "product:gitlab", "product:confluence"]);
+  assert.equal(await page.locator('.product-header[aria-expanded="true"]').count(), 3);
   assert.doesNotMatch(await page.locator("body").innerText(), /mattermost/i);
   assert.match(await page.locator("#syncStatus").innerText(), /데모/);
   await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
@@ -190,8 +191,12 @@ try {
     .click();
   assert.equal(await page.locator(".notification").count(), 5);
   assert.equal(await page.locator(".notification.read").count(), 1);
+  assert.equal(await page.locator('.product-header[aria-expanded="false"]').count(), 3);
+  assert.equal(await page.locator(".notification:visible").count(), 0);
+  await page.screenshot({ path: path.join(output, "20-all-default-collapsed.png") });
   await page.locator("#unreadButton").click();
   assert.equal(await page.locator(".notification").count(), 4);
+  assert.equal(await page.locator('.product-header[aria-expanded="true"]').count(), 3);
   await page.locator("#unreadButton").click();
   assert.equal(await page.locator(".notification").count(), 4);
   await page.locator("#allNotificationsButton").click();
@@ -202,6 +207,7 @@ try {
   await app.evaluate(({app})=>app.emit("second-instance",{},[],process.cwd()));
   await waitFor(()=>page.locator("#unreadButton").getAttribute("aria-pressed").then(value=>value==="true"),"unread default on native reopen");
   assert.equal(await page.locator(".notification").count(),4);
+  assert.equal(await page.locator('.product-header[aria-expanded="true"]').count(),3);
   await page.locator("#allNotificationsButton").click();
   await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
@@ -348,7 +354,19 @@ try {
     shell.openExternal = async (url) => { globalThis.bundleOpened.push(url); };
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
   });
+  await page.locator("[data-bundle]").waitFor({state:"attached"});
+  const jiraService = page.locator('[data-group="product:jira"]');
+  assert.equal(await jiraService.getAttribute("aria-expanded"), "false");
+  await jiraService.click();
   await page.locator("[data-bundle]").waitFor();
+  await page.locator("#allNotificationsButton").click();
+  assert.equal(await jiraService.getAttribute("aria-expanded"), "true");
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed",globalThis.bundleFixture));
+  assert.equal(await jiraService.getAttribute("aria-expanded"), "true");
+  await jiraService.click();
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed",globalThis.bundleFixture));
+  assert.equal(await jiraService.getAttribute("aria-expanded"), "false");
+  await jiraService.click();
   assert.equal(await page.locator(".bundle-summary").count(), 1);
   assert.equal(await page.locator(".notification:visible").count(), 2);
   assert.match(await page.locator(".bundle-title").innerText(), /DEMO-2424 · 댓글 3개/);
@@ -394,6 +412,8 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
   });
   await waitFor(() => page.locator(".bundle-title").innerText().then(text => text.includes("페이지 업데이트 4개")), "Confluence multi-page bundle");
+  assert.equal(await page.locator('[data-group="product:confluence"]').getAttribute("aria-expanded"),"false");
+  await page.locator('[data-group="product:confluence"]').click();
   assert.match(await page.locator(".bundle-note").innerText(), /2분 이내/);
   await page.locator("[data-bundle]").click();
   assert.equal(await page.locator(".bundle-children .notification:visible").count(), 4);
@@ -421,7 +441,7 @@ try {
     NotificationService.prototype.refreshOnOpen = () => new Promise(resolve => { globalThis.finishWorkFeed = resolve; });
     const issue = (key, patch = {}) => ({ key, title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
     globalThis.workFixture = { loaded: true, online: true, accounts: [
-      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { referencedByMe: true, mergeRequestLinks: [{url:"https://git.example.invalid/team/web/-/merge_requests/1",iid:1,project:"team/web",source:"comment",commentUrl:"https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"}] }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
+      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { parent: {key:"DEMO-100",title:"Parent initiative with a longer summary that should truncate cleanly",url:"https://team.example.invalid/browse/DEMO-100"}, referencedByMe: true, mergeRequestLinks: [{url:"https://git.example.invalid/team/web/-/merge_requests/1",iid:1,project:"team/web",source:"comment",commentUrl:"https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"}] }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
       { accountId: "work-gitlab", provider: "gitlab", lastSyncAt: Date.now(), mergeRequests: [
         { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", state:"opened", metadataKnown:true, url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
         { id:"historical", accountId:"work-gitlab", iid:3, project:"example-web", title:"Historical MR", state:"merged", linkedKeys:["DEMO-2424"], reviewerAssigned:true, reviewState:"unreviewed", url:"https://git.example.invalid/team/web/-/merge_requests/3" },
@@ -476,16 +496,21 @@ try {
   assert.equal(await page.locator(".work-card-heading [data-role=reference]").count(), 1);
   assert.equal(await page.locator(".work-card-heading [data-role=assignee]").count(), 1);
   const workCard = page.locator('[data-work-card="https://team.example.invalid:DEMO-2424"]');
+  assert.equal(await workCard.locator(":scope > .work-card-heading > .work-status").evaluate(el => getComputedStyle(el).whiteSpace), "nowrap");
   assert.equal(await workCard.getByRole("button", { name: "티켓 열기", exact: true }).count(),0);
+  const writesBeforeParent = await app.evaluate(() => globalThis.bundleWrites.length);
+  await workCard.locator(".work-parent-link").click();
+  assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeParent);
+  assert.equal(await workCard.locator(".work-parent-link").evaluate(el => el.scrollWidth > el.clientWidth), true);
   await workCard.locator("button.work-key").click();
   await workCard.locator(".work-title-link").click();
-  assert.deepEqual(await app.evaluate(() => globalThis.workOpened), Array(2).fill("https://team.example.invalid/browse/DEMO-2424"));
+  assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-100", ...Array(2).fill("https://team.example.invalid/browse/DEMO-2424")]);
   assert.equal(await workCard.locator(".work-mr").count(), 2);
   assert.doesNotMatch(await workCard.innerText(), /댓글에서 연결/);
   assert.match(await workCard.innerText(), /병합됨/);
   await workCard.getByRole("button", { name:"Linked MR", exact:true }).click();
   assert.equal(await workCard.getByRole("button", { name:"연결 댓글", exact:true }).count(),0);
-  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(2), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
+  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(3), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
   const workDisclosure = workCard.locator(".work-disclosure-row [data-work-expand]");
   assert.equal(await workDisclosure.getAttribute("aria-expanded"), "false");

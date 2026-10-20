@@ -30,8 +30,9 @@ test("only explicit unread mention events become actions; hosts are separate and
   assert.equal(buildWorkboard(work(), events.map(item => ({ ...item, read: true }))).mine, 0);
 });
 test("work search includes related project names and remote titles are escaped", () => {
-  const data = work([issue("DEMO-1", { title: '<img src=x onerror="alert(1)">' })], [mr({ project: "example-design-system" })]);
+  const data = work([issue("DEMO-1", { title: '<img src=x onerror="alert(1)">', parent: { key:"DEMO-99",title:'<img src=x onerror="alert(2)">',url:"https://team.atlassian.net/browse/DEMO-99" } })], [mr({ project: "example-design-system" })]);
   assert.equal(buildWorkboard(data, [], { query: "design-system" }).cards.length, 1);
+  assert.equal(buildWorkboard(data, [], { query: "DEMO-99" }).cards.length, 1);
   const view = renderWorkboard(data, [], { mode: "tickets", query: "", expanded: new Set() });
   assert.ok(!view.includes('<img src=x'));assert.ok(view.includes("&lt;img"));
 });

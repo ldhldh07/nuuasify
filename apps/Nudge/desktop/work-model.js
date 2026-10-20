@@ -76,6 +76,6 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
     .map(card => mode === "reviews" ? { ...card, mergeRequests: card.mergeRequests.filter(reviewAction), actions: card.actions.filter(action => action.kind === "review") } : card);
   return { total: all.length, mine: all.filter(hasWork).length, reviews: all.filter(hasReview).length,
     cards: visible.filter(card => !normalized ||
-      [card.key, card.title, card.issue?.assignee, ...card.relationships.map(kind => RELATIONSHIP_LABELS[kind]), ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized)),
+      [card.key, card.title, card.issue?.parent?.key, card.issue?.parent?.title, card.issue?.assignee, ...card.relationships.map(kind => RELATIONSHIP_LABELS[kind]), ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized)),
   };
 }

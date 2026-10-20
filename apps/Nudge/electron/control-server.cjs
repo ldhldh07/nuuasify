@@ -10,7 +10,7 @@ function pick(value, keys) {
 function publicWorkCard(card, details = false) {
   return {
     ...pick(card, ["id", "key", "title", "url", "updatedAt", "unread"]),
-    issue: card.issue ? pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "reportedByMe", "referencedByMe", "watching", "referenceKnown", "priority", "updatedAt"]) : null,
+    issue: card.issue ? { ...pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "reportedByMe", "referencedByMe", "watching", "referenceKnown", "priority", "updatedAt"]), parent: card.issue.parent ? pick(card.issue.parent, ["key", "title", "url"]) : null } : null,
     relationships: card.relationships,
     followUp: card.followUp ? pick(card.followUp, ["kind", "label", "url"]) : null,
     links: (card.issue?.links || []).map(link => pick(link, ["kind", "url"])),
