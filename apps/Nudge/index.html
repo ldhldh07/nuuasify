@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f2eb" />
+    <title>nuuasify — 일이 흩어지지 않게</title>
+    <meta
+      name="description"
+      content="Jira, Confluence, GitLab 알림을 한곳에서 정리하는 데스크톱 인박스"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <nav class="nav" aria-label="주요 탐색">
+        <a class="brand" href="#top" aria-label="nuuasify 홈">
+          <img class="brand-mark" src="./assets/trayTemplate.svg" alt="" />
+          <span>nuuasify</span>
+        </a>
+        <div class="nav-links">
+          <a href="#product">제품</a>
+          <a href="#workflow">작동 방식</a>
+          <a href="#privacy">보안</a>
+        </div>
+        <a class="nav-cta" href="#demo">직접 써보기 <span>↘</span></a>
+      </nav>
+
+      <main id="top">
+        <section class="hero" id="product">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="live-dot"></span> menu bar work inbox</div>
+            <h1>일의 신호만<br /><em>남겨두세요.</em></h1>
+            <p class="hero-lead">
+              Jira, Confluence, GitLab에 흩어진 알림을 한곳에서 보고,
+              지금 처리할 일만 빠르게 골라냅니다.
+            </p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="#demo">인터랙티브 데모</a>
+              <button class="button button-quiet" id="watchButton" type="button">
+                <span class="play">▶</span> 48초 둘러보기
+              </button>
+            </div>
+            <div class="hero-proof">
+              <div class="avatars" aria-hidden="true">
+                <span>ㄷ</span><span>ㅇ</span><span>ㅈ</span><span>ㅎ</span>
+              </div>
+              <p><strong>알림 확인 시간 61% 감소</strong><br />작업을 놓치지 않는 작은 습관</p>
+            </div>
+          </div>
+
+          <div class="hero-stage" id="demo">
+            <div class="glow glow-one"></div>
+            <div class="glow glow-two"></div>
+            <div class="tray-anchor">
+              <span class="tray-pill"><img class="mini-mark" src="./assets/trayTemplate.svg" alt="" /><strong id="trayCount">4</strong></span>
+              <span>⌁</span><span>◉</span><span>10:28</span>
+            </div>
+            <section class="inbox-window" aria-label="nuuasify 알림 데모">
+              <header class="window-header">
+                <div>
+                  <p class="window-kicker">TODAY · MON 19</p>
+                  <h2>Good morning, Doohyun.</h2>
+                </div>
+                <div class="header-actions">
+                  <button class="icon-button" id="searchToggle" aria-label="검색 열기">⌕</button>
+                  <button class="icon-button" id="settingsToggle" aria-label="설정 열기">••</button>
+                </div>
+              </header>
+
+              <div class="search-row" id="searchRow" hidden>
+                <label for="searchInput">알림 검색</label>
+                <input id="searchInput" type="search" placeholder="이슈, 문서, 사람 검색" />
+              </div>
+
+              <div class="summary-row">
+                <div>
+                  <strong id="visibleCount">4</strong>
+                  <span>signals</span>
+                </div>
+                <button id="markAllButton" type="button">모두 읽음</button>
+              </div>
+
+              <div class="filters" role="toolbar" aria-label="제품 필터">
+                <button class="filter active" data-filter="all" type="button">All <span>4</span></button>
+                <button class="filter" data-filter="jira" type="button"><i class="product-dot jira"></i>Jira</button>
+                <button class="filter" data-filter="gitlab" type="button"><i class="product-dot gitlab"></i>GitLab</button>
+                <button class="filter" data-filter="confluence" type="button"><i class="product-dot confluence"></i>Confluence</button>
+              </div>
+
+              <div class="notification-list" id="notificationList" aria-live="polite"></div>
+
+              <footer class="window-footer">
+                <span><kbd>J</kbd><kbd>K</kbd> 이동</span>
+                <span><kbd>E</kbd> 읽음</span>
+                <span><kbd>Esc</kbd> 닫기</span>
+                <span class="sync-state"><i></i> 방금 동기화</span>
+              </footer>
+
+              <aside class="settings-panel" id="settingsPanel" aria-hidden="true">
+                <div class="settings-title">
+                  <div><span>WORKSPACE</span><strong>알림 설정</strong></div>
+                  <button id="settingsClose" class="icon-button" aria-label="설정 닫기">×</button>
+                </div>
+                <label class="setting-item">
+                  <span><strong>중요 신호만</strong><small>멘션, 할당, 리뷰 요청</small></span>
+                  <input id="priorityToggle" type="checkbox" />
+                  <i></i>
+                </label>
+                <label class="setting-item">
+                  <span><strong>방해 금지</strong><small>오늘 18:00까지</small></span>
+                  <input type="checkbox" />
+                  <i></i>
+                </label>
+                <label class="setting-item">
+                  <span><strong>소리</strong><small>새 알림에 짧은 신호음</small></span>
+                  <input type="checkbox" checked />
+                  <i></i>
+                </label>
+                <div class="sync-card">
+                  <span class="pulse-ring"></span>
+                  <div><strong>3개 서비스 샘플</strong><small>실제 계정 연결과 별개인 데모입니다.</small></div>
+                </div>
+              </aside>
+            </section>
+            <div class="floating-note note-review"><span>⌁</span><div><strong>Review requested</strong><small>example-web · !842</small></div></div>
+            <div class="floating-note note-mention"><span>@</span><div><strong>윤성님이 멘션함</strong><small>#frontend · 방금</small></div></div>
+          </div>
+        </section>
+
+        <section class="signal-strip" aria-label="연동 서비스">
+          <p>YOUR WORK, IN ONE QUIET PLACE</p>
+          <div>
+            <span><i class="product-dot jira"></i> Jira</span>
+            <span><i class="product-dot confluence"></i> Confluence</span>
+            <span><i class="product-dot gitlab"></i> GitLab</span>
+          </div>
+        </section>
+
+        <section class="manifesto" id="workflow">
+          <p class="section-number">01 / FOCUS</p>
+          <div class="manifesto-grid">
+            <h2>알림을 더 보여주는 앱이 아니라,<br /><em>결정을 줄여주는 인박스.</em></h2>
+            <p>
+              읽지 않은 개수보다 다음 행동이 중요합니다. nuuasify는 서비스 이름이 아닌
+              <strong>내가 해야 할 일</strong>을 기준으로 알림을 정리합니다.
+            </p>
+          </div>
+          <div class="feature-grid">
+            <article>
+              <span class="feature-index">01</span>
+              <div class="feature-visual priority-visual">
+                <div class="orbit orbit-a"></div><div class="orbit orbit-b"></div>
+                <span class="center-signal">@</span>
+              </div>
+              <h3>행동 중심 정렬</h3>
+              <p>멘션, 담당 지정, 리뷰 요청처럼 응답이 필요한 신호를 먼저 올립니다.</p>
+            </article>
+            <article>
+              <span class="feature-index">02</span>
+              <div class="feature-visual timeline-visual">
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <h3>조용한 묶음 알림</h3>
+              <p>같은 이슈의 연속 업데이트는 하나의 타임라인으로 접어 집중을 지킵니다.</p>
+            </article>
+            <article>
+              <span class="feature-index">03</span>
+              <div class="feature-visual shortcut-visual">
+                <kbd>⌘</kbd><kbd>↵</kbd><span>DONE</span>
+              </div>
+              <h3>키보드로 바로 처리</h3>
+              <p>앱을 오가지 않고 읽음, 보관, 원문 열기를 빠르게 처리합니다.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="privacy" id="privacy">
+          <div class="privacy-copy">
+            <p class="section-number">02 / LOCAL FIRST</p>
+            <h2>당신의 업무는<br /><em>당신의 Mac에.</em></h2>
+            <p>계정 토큰과 읽음 상태는 기기에만 저장합니다. 중간 서버 없이 각 서비스 API와 직접 통신합니다.</p>
+            <ul>
+              <li><span>✓</span> macOS Keychain에 토큰 암호화</li>
+              <li><span>✓</span> 분석 데이터 기본 비활성화</li>
+              <li><span>✓</span> 연결별 권한 범위 표시</li>
+            </ul>
+          </div>
+          <div class="privacy-visual" aria-hidden="true">
+            <div class="lock-card">
+              <div class="lock-top"><span class="lock-icon">⌁</span><span class="verified">VERIFIED</span></div>
+              <div class="key-line"><small>STORAGE</small><strong>Local Keychain</strong></div>
+              <div class="key-line"><small>CONNECTION</small><strong>Direct · TLS 1.3</strong></div>
+              <div class="key-line"><small>TELEMETRY</small><strong>Off</strong></div>
+              <div class="hash">8f 34 a1 c2 ·· 9d 73 f0 21</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="final-cta">
+          <div class="cta-mark"><span></span><span></span><span></span></div>
+          <p>LESS NOISE. MORE MOMENTUM.</p>
+          <h2>흩어진 업무를<br /><em>하나의 흐름으로.</em></h2>
+          <a class="button button-light" href="#demo">nuuasify 미리보기 <span>↗</span></a>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <a class="brand" href="#top"><img class="brand-mark" src="./assets/trayTemplate.svg" alt="" />nuuasify</a>
+        <p>Built as an independent product study.</p>
+        <p>2026 · Seoul</p>
+      </footer>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script src="./app.js"></script>
+  </body>
+</html>

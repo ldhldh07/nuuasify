@@ -1,0 +1,190 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const net = require("node:net");
+const {
+  createControlHandler,
+  startControlServer,
+} = require("./control-server.cjs");
+
+function fixture() {
+  const calls = [];
+  const state = {
+    online: true,
+    accounts: [
+      {
+        id: "a",
+        provider: "atlassian",
+        name: "Person",
+        token: "super-secret",
+        encryptedToken: "cipher-secret",
+      },
+    ],
+    notifications: [
+      {
+        id: "1",
+        accountId: "a",
+        product: "jira",
+        title: "예약 확인",
+        read: false,
+        url: "https://example.com/1",
+        token: "super-secret",
+      },
+      {
+        id: "2",
+        accountId: "a",
+        product: "confluence",
+        title: "가이드",
+        read: true,
+      },
+    ],
+  };
+  const service = {
+    snapshot: () => state,
+    refresh: async () => calls.push("refresh"),
+    markRead: async (...args) => calls.push(args),
+  };
+  const handler = createControlHandler({
+    service,
+    version: "test",
+    openExternal: async (url) => calls.push(url),
+    show: () => calls.push("show"),
+    hide: () => calls.push("hide"),
+  });
+  return { state, calls, handler };
+}
+
+test("CLI responses expose only public fields and filter the cached inbox", async () => {
+  const { handler } = fixture();
+  const status = await handler({ command: "status" });
+  const list = await handler({
+    command: "list",
+    params: { query: "예약", product: "jira", unread: true, limit: 1 },
+  });
+  assert.equal(status.unread, 1);
+  assert.equal(list.total, 1);
+  assert.equal(list.items[0].id, "1");
+  assert.doesNotMatch(
+    JSON.stringify({ status, list }),
+    /super-secret|cipher-secret|encryptedToken/,
+  );
+  await assert.rejects(
+    handler({ command: "credentials" }),
+    /지원하지 않는 명령/,
+  );
+  await assert.rejects(
+    handler({ command: "list", params: { limit: 999 } }),
+    /limit/,
+  );
+});
+
+test("CLI opens without marking read and validates all IDs before explicit writes", async () => {
+  const { handler, calls, state } = fixture();
+  await handler({ command: "open", params: { id: "1" } });
+  assert.deepEqual(calls, ["https://example.com/1"]);
+  await handler({
+    command: "read",
+    params: { accountId: "a", ids: ["1", "1"] },
+  });
+  assert.deepEqual(calls[1], ["a", ["1"], true]);
+  await assert.rejects(
+    handler({
+      command: "read",
+      params: { accountId: "a", ids: ["1", "missing"] },
+    }),
+  );
+  assert.equal(calls.length, 2);
+  state.notifications.push({ ...state.notifications[0], accountId: "b" });
+  await assert.rejects(
+    handler({ command: "open", params: { id: "1" } }),
+    /--account/,
+  );
+  await handler({ command: "refresh" });
+  await handler({ command: "show" });
+  await handler({ command: "hide" });
+  assert.deepEqual(calls.slice(2), ["refresh", "show", "hide"]);
+});
+
+test("CLI supports opaque Atlassian IDs longer than 256 bytes and searches issue keys in URLs", async () => {
+  const { state, handler, calls } = fixture();
+  const id = "opaque-atlassian-id-".repeat(22);
+  state.notifications[0].id = id;
+  state.notifications[0].url =
+    "https://example.com/browse/OBT-2424?focusedCommentId=1";
+  const list = await handler({
+    command: "list",
+    params: { query: "OBT-2424" },
+  });
+  assert.equal(list.items[0].id, id);
+  await handler({ command: "open", params: { id, accountId: "a" } });
+  await handler({ command: "read", params: { ids: [id], accountId: "a" } });
+  assert.deepEqual(calls[1], ["a", [id], true]);
+  await assert.rejects(
+    handler({ command: "open", params: { id: "x".repeat(4097) } }),
+  );
+});
+
+async function exchange(socketPath, chunks) {
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection(socketPath);
+    let data = "";
+    client.on("error", reject);
+    client.on("data", (chunk) => {
+      data += chunk.toString();
+    });
+    client.on("end", () => resolve(JSON.parse(data)));
+    client.on("connect", () => {
+      for (const chunk of chunks) client.write(chunk);
+    });
+  });
+}
+
+test("Unix socket protects its directory and handles split UTF-8, malformed and oversized commands", async () => {
+  const directory = await fs.mkdtemp("/tmp/nuuasify-control-");
+  const socketPath = `${directory}/control.sock`;
+  const { handler } = fixture();
+  const server = await startControlServer(socketPath, handler);
+  try {
+    assert.equal((await fs.stat(directory)).mode & 0o777, 0o700);
+    assert.equal((await fs.stat(socketPath)).mode & 0o777, 0o600);
+    const data = Buffer.from(
+      JSON.stringify({ command: "list", params: { query: "예약" } }) + "\n",
+    );
+    const split = data.indexOf(Buffer.from("예약")) + 1;
+    const response = await exchange(socketPath, [
+      data.subarray(0, split),
+      data.subarray(split),
+    ]);
+    assert.equal(response.result.items[0].title, "예약 확인");
+    assert.equal((await exchange(socketPath, ["not json\n"])).ok, false);
+    assert.equal((await exchange(socketPath, ["x".repeat(140000)])).ok, false);
+    await assert.rejects(
+      startControlServer(socketPath, handler),
+      /이미 실행 중/,
+    );
+  } finally {
+    await server.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Unix socket does not overwrite regular files or use public directories", async () => {
+  const directory = await fs.mkdtemp("/tmp/nuuasify-control-");
+  const socketPath = `${directory}/control.sock`;
+  try {
+    await fs.writeFile(socketPath, "keep");
+    await assert.rejects(
+      startControlServer(socketPath, async () => {}),
+      /덮어쓰지/,
+    );
+    assert.equal(await fs.readFile(socketPath, "utf8"), "keep");
+    await fs.chmod(directory, 0o755);
+    await assert.rejects(
+      startControlServer(socketPath, async () => {}),
+      /현재 사용자만/,
+    );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});

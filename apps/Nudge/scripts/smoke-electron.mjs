@@ -1,0 +1,500 @@
+import { _electron as electron } from "playwright-core";
+import { createRequire } from "node:module";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const root = fileURLToPath(new URL("../", import.meta.url));
+const output = path.resolve(root, "../../artifacts/nudge-rea-verification");
+await fs.mkdir(output, { recursive: true });
+const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nudge-smoke-"));
+const errors = [];
+let app;
+const executablePath =
+  process.env.NUDGE_SMOKE_EXECUTABLE || require("electron");
+const args = process.env.NUDGE_SMOKE_EXECUTABLE ? [] : [root];
+const env = {
+  ...process.env,
+  NUDGE_TEST_USER_DATA: profile,
+  NUDGE_DIAGNOSTIC_LOG: path.join(output, "runtime.log"),
+};
+delete env.ELECTRON_RUN_AS_NODE;
+async function waitFor(check, label) {
+  const deadline = Date.now() + 8000;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+}
+async function launch() {
+  const logOffset = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8").catch(() => "")).length;
+  app = await electron.launch({ executablePath, args, env, timeout: 30000 });
+  const page = await app.firstWindow();
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page
+    .getByRole("button", { name: "계정 연결하기", exact: true })
+    .waitFor();
+  await waitFor(
+    () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()),
+    "prepared UI becomes visible",
+  );
+  await waitFor(async () => (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8"))
+    .slice(logOffset).includes("background-sync-started"), "background sync starts after UI");
+  return page;
+}
+try {
+  let page = await launch();
+  const displayName = await page.title();
+  assert.equal(await page.title(), "nuuasify");
+  assert.equal(await page.locator(".brand").getAttribute("title"), "nuuasify");
+  const identity = await app.evaluate(({ app }) => ({
+    name: app.getName(),
+    userData: app.getPath("userData"),
+    appVersion: app.getVersion(),
+  }));
+  assert.equal(identity.name, "Nudge");
+  assert.equal(identity.userData, profile);
+  // Use the real native reopen event and original service method, without a live account.
+  const openRefreshes = await app.evaluate(({ app, BrowserWindow }) => {
+    const require = process
+      .getBuiltinModule("node:module")
+      .createRequire(`${app.getAppPath()}/package.json`);
+    const {
+      NotificationService,
+    } = require("./electron/notification-service.cjs");
+    const original = NotificationService.prototype.refreshOnOpen;
+    let calls = 0;
+    NotificationService.prototype.refreshOnOpen = function (...args) {
+      calls++;
+      return original.apply(this, args);
+    };
+    try {
+      BrowserWindow.getAllWindows()[0].hide();
+      app.emit("second-instance", {}, [], process.cwd());
+      return calls;
+    } finally {
+      NotificationService.prototype.refreshOnOpen = original;
+    }
+  });
+  assert.equal(openRefreshes, 1);
+  if (process.env.NUDGE_MIGRATION_FIXTURE) {
+    const fixture = JSON.parse(
+      await fs.readFile(process.env.NUDGE_MIGRATION_FIXTURE, "utf8"),
+    );
+    const decrypted = await app.evaluate(
+      ({ safeStorage }, cipher) =>
+        safeStorage.decryptString(Buffer.from(cipher, "base64")),
+      fixture.cipher,
+    );
+    assert.equal(decrypted, "nuuasify-synthetic-migration");
+  }
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].getSize(),
+    ),
+    [500, 400],
+  );
+  if (process.platform === "darwin") {
+    assert.equal(await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].isVisibleOnAllWorkspaces()), true);
+  }
+  // Delay the renderer's readiness handshake across a real reload. Reopening
+  // during this interval must not expose the empty native window.
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("readyGateTestDone")) return;
+    window.testNativeRAF = window.requestAnimationFrame;
+    window.testReadyFrames = [];
+    window.requestAnimationFrame = (callback) => window.testReadyFrames.push(callback);
+  });
+  await page.reload();
+  await app.evaluate(({ app }) => app.emit("second-instance", {}, [], process.cwd()));
+  assert.equal(await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].isVisible()), false);
+  await page.evaluate(() => {
+    sessionStorage.setItem("readyGateTestDone", "yes");
+    window.requestAnimationFrame = window.testNativeRAF;
+    for (const callback of window.testReadyFrames) requestAnimationFrame(callback);
+  });
+  await waitFor(() => app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0].isVisible()), "deferred reopen after UI readiness");
+  await page.screenshot({ path: path.join(output, "01-onboarding.png") });
+  await page
+    .getByRole("button", { name: "계정 연결하기", exact: true })
+    .click();
+  assert.equal(
+    await page.locator("#tokenInput").getAttribute("type"),
+    "password",
+  );
+  await page.locator("#providerInput").selectOption("gitlab");
+  await page.locator("#serverInput").fill("http://gitlab.example.com");
+  await page.locator("#tokenInput").fill("synthetic-invalid-token");
+  await page.getByRole("button", { name: "연결하기", exact: true }).click();
+  await waitFor(
+    () => page.locator("#accountError").isVisible(),
+    "invalid host rejection",
+  );
+  assert.match(await page.locator("#accountError").innerText(), /https/);
+  await page.screenshot({
+    path: path.join(output, "02-account-validation.png"),
+  });
+  await page.getByRole("button", { name: "취소", exact: true }).click();
+  assert.equal(await page.locator("#tokenInput").inputValue(), "");
+  await page.getByRole("button", { name: /샘플 알림으로/ }).click();
+  assert.equal(await page.locator(".product-header").count(), 3);
+  assert.equal(await page.locator(".notification").count(), 5);
+  assert.equal(await page.locator(".account-group").count(), 2);
+  assert.doesNotMatch(await page.locator("body").innerText(), /mattermost/i);
+  assert.match(await page.locator("#syncStatus").innerText(), /데모/);
+  await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
+  await page.getByRole("button", { name: "필터", exact: true }).click();
+  assert.equal(await page.locator("#unreadButton").isDisabled(), true);
+  assert.equal(await page.locator("#unreadButton").getAttribute("aria-pressed"), "false");
+  await page.locator("#unreadButton").dispatchEvent("click");
+  await page.locator('[data-product="jira"]').check();
+  await page.screenshot({ path: path.join(output, "06-filter-disabled-unread.png") });
+  await page.getByRole("button", { name: "목록 보기", exact: true }).click();
+  assert.equal(await page.locator("#unreadButton").isEnabled(), true);
+  assert.equal(await page.locator("#unreadButton").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".product-header").count(), 1);
+  await page.getByRole("button", { name: "필터", exact: true }).click();
+  await page.getByRole("button", { name: "초기화", exact: true }).click();
+  await page.getByRole("button", { name: "목록 보기", exact: true }).click();
+  await page.locator(".product-header").first().click();
+  assert.equal(await page.locator(".notification:visible").count(), 3);
+  await page.locator(".product-header").first().click();
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.locator("#searchInput").fill("예약");
+  assert.equal(await page.locator(".notification:visible").count(), 1);
+  await page.locator("#searchInput").fill("");
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.keyboard.press("j");
+  assert.equal(await page.locator(".notification.keyboard-focus").count(), 1);
+  await page.keyboard.press("j");
+  assert.equal(await page.locator(".notification.keyboard-focus").count(), 1);
+  await page
+    .getByRole("button", { name: "읽음으로 표시", exact: true })
+    .first()
+    .click();
+  assert.equal(await page.locator(".notification").count(), 4);
+  await page
+    .getByRole("button", { name: "읽지 않은 알림만", exact: true })
+    .click();
+  assert.equal(await page.locator(".notification").count(), 5);
+  assert.equal(await page.locator(".notification.read").count(), 1);
+  await page
+    .getByRole("button", { name: "보이는 알림 모두 읽기", exact: true })
+    .click();
+  assert.equal(await page.locator(".notification.read").count(), 5);
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  assert.equal(await page.locator("#unreadButton").isDisabled(), true);
+  assert.match(await page.locator(".settings-footnote").innerText(), /30초/);
+  await page
+    .getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true })
+    .check();
+  await waitFor(
+    () =>
+      page
+        .getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true })
+        .isChecked(),
+    "settings saved",
+  );
+  await page.screenshot({ path: path.join(output, "04-settings.png") });
+  await page.getByRole("button", { name: "계정 관리", exact: true }).click();
+  assert.match(
+    await page.locator("#content").innerText(),
+    /아직 연결한 계정이 없어요/,
+  );
+  await page.getByRole("button", { name: "데모 끝내기", exact: true }).click();
+  await page.getByRole("button", { name: "알림", exact: true }).click();
+  assert.match(
+    await page.locator("#syncStatus").innerText(),
+    /연결된 계정 없음/,
+  );
+  await app.evaluate(async ({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+      accounts: [
+        {
+          id: "synthetic",
+          name: "Test",
+          provider: "gitlab",
+          baseUrl: "https://gitlab.example.com",
+          lastSyncAt: 1234,
+          error: "인증을 확인해 주세요.",
+        },
+      ],
+      notifications: [
+        {
+          id: "xss",
+          accountId: "synthetic",
+          product: "gitlab",
+          read: false,
+          title: '<img src=x onerror="window.executed=true">',
+          description: "synthetic",
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      online: false,
+    });
+  });
+  await waitFor(
+    () =>
+      page
+        .locator(".notification")
+        .count()
+        .then((count) => count === 1),
+    "synthetic error-state rendering",
+  );
+  assert.equal(await page.locator("#content img").count(), 0);
+  assert.match(await page.locator(".notification-title").innerText(), /<img/);
+  assert.match(await page.locator("#syncStatus").innerText(), /오프라인/);
+  assert.match(await page.locator("#content .error-message").innerText(), /^GitLab · /);
+  await page.screenshot({ path: path.join(output, "05-offline-error.png") });
+  // Cached empty inboxes keep the same layout throughout background polling.
+  for (const syncing of [false, true, false]) {
+    await app.evaluate(({ BrowserWindow }, syncing) => {
+      BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+        accounts: [{ id: "cached-empty", name: "Test", provider: "gitlab", lastSyncAt: 1234, syncing }],
+        notifications: [], online: true,
+      });
+    }, syncing);
+    await waitFor(async () =>
+      await page.locator("#refreshButton").getAttribute("aria-busy") === String(syncing)
+      && (await page.locator("#content").innerText()).includes("모두 확인했어요"),
+    "background sync state");
+    assert.equal(await page.locator(".account-header").count(), 0);
+    assert.match(await page.locator("#content").innerText(), /모두 확인했어요/);
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+      accounts: [{ id: "initial-empty", name: "Test", provider: "gitlab", lastSyncAt: null, syncing: true }],
+      notifications: [], online: true,
+    });
+  });
+  await waitFor(() => page.locator("#content").innerText()
+    .then(text => text.includes("알림을 가져오고 있어요")), "initial sync loading");
+  assert.equal(await page.locator(".account-header").count(), 0);
+  // These writes and external links stay inside the temporary synthetic profile.
+  await page.locator("#unreadButton").click();
+  await page.evaluate(() => window.nudge.updateSettings({ markAsReadOnOpen: false }));
+  await app.evaluate(({ app, BrowserWindow, shell }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const { NotificationService } = require("./electron/notification-service.cjs");
+    globalThis.bundleReadOriginal = NotificationService.prototype.markRead;
+    globalThis.bundleOpenOriginal = shell.openExternal;
+    globalThis.bundleWrites = [];
+    globalThis.bundleOpened = [];
+    const now = Date.now();
+    globalThis.bundleFixture = {
+      accounts: [{ id: "bundle-test", name: "테스트 사용자 · Atlassian", provider: "atlassian", baseUrl: "https://home.atlassian.com", lastSyncAt: now }],
+      notifications: [0, 2, 4, 31].map((seconds, i) => ({
+        id: `comment-${i}`, accountId: "bundle-test", product: "jira", actorName: "샘플 작성자",
+        eventType: "comment", category: "work", subjectTitle: "예제 화면 필드 반영",
+        title: "샘플 작성자 님이 업무 항목에 댓글을 추가했습니다", description: "샘플 작성자 · 예제 화면 필드 반영",
+        url: `https://team.example.invalid/browse/DEMO-2424?focusedCommentId=${i}`,
+        timestamp: new Date(now - 60000 + seconds * 1000).toISOString(), read: i === 1,
+      })), online: true,
+    };
+    NotificationService.prototype.markRead = async function (accountId, ids, read) {
+      globalThis.bundleWrites.push({ accountId, ids, read });
+      globalThis.bundleFixture.notifications = globalThis.bundleFixture.notifications.map(item =>
+        item.accountId === accountId && ids.includes(item.id) ? { ...item, read } : item);
+      return { ...this.snapshot(), ...globalThis.bundleFixture };
+    };
+    shell.openExternal = async (url) => { globalThis.bundleOpened.push(url); };
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
+  });
+  await page.locator("[data-bundle]").waitFor();
+  assert.equal(await page.locator(".bundle-summary").count(), 1);
+  assert.equal(await page.locator(".notification:visible").count(), 2);
+  assert.match(await page.locator(".bundle-title").innerText(), /DEMO-2424 · 댓글 3개/);
+  assert.match(await page.locator(".bundle-note").innerText(), /읽지 않음 2개/);
+  await page.screenshot({ path: path.join(output, "08-nuua-comment-bundle.png") });
+  await page.locator("[data-bundle]").click();
+  assert.equal(await page.locator(".bundle-children .notification:visible").count(), 3);
+  await page.locator(".bundle-children .open-notification").first().click();
+  assert.deepEqual(await app.evaluate(() => globalThis.bundleOpened), [
+    "https://team.example.invalid/browse/DEMO-2424?focusedCommentId=2",
+  ]);
+  assert.deepEqual(await app.evaluate(() => globalThis.bundleWrites), []);
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  assert.equal(await page.locator(".bundle-summary.keyboard-focus").count(), 1);
+  await page.keyboard.press("Enter");
+  assert.equal(await page.locator(".bundle-children .notification:visible").count(), 0);
+  await page.getByRole("button", { name: "묶음 3개 모두 읽음으로 표시", exact: true }).click();
+  await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "bundle read state");
+  assert.deepEqual(await app.evaluate(() => globalThis.bundleWrites), [
+    { accountId: "bundle-test", ids: ["comment-2", "comment-1", "comment-0"], read: true },
+  ]);
+  await page.getByRole("button", { name: "묶음 3개 모두 읽지 않음으로 표시", exact: true }).click();
+  await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 0), "bundle unread state");
+  assert.match(await page.locator(".bundle-note").innerText(), /읽지 않음 3개/);
+  await page.keyboard.press("e");
+  await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "keyboard bundle read");
+  await page.evaluate(() => { window.testRefreshIcon = document.querySelector("#refreshButton .icon"); });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+    ...globalThis.bundleFixture,
+    accounts: globalThis.bundleFixture.accounts.map(account => ({ ...account, syncing: true })),
+  }));
+  await waitFor(() => page.locator("#refreshButton").getAttribute("aria-busy").then(v => v === "true"), "refresh status");
+  assert.equal(await page.evaluate(() => window.testRefreshIcon === document.querySelector("#refreshButton .icon")), true);
+  await app.evaluate(({ app, shell, BrowserWindow }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    require("./electron/notification-service.cjs").NotificationService.prototype.markRead = globalThis.bundleReadOriginal;
+    shell.openExternal = globalThis.bundleOpenOriginal;
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { accounts: [], notifications: [], online: true });
+  });
+  const encryption = await app.evaluate(({ safeStorage }) => ({
+    available: safeStorage.isEncryptionAvailable(),
+    roundtrip: safeStorage.decryptString(
+      safeStorage.encryptString("synthetic-canary"),
+    ),
+  }));
+  assert.equal(encryption.available, true);
+  assert.equal(encryption.roundtrip, "synthetic-canary");
+  await page.keyboard.press("Escape");
+  await waitFor(
+    () =>
+      app.evaluate(
+        ({ BrowserWindow }) => !BrowserWindow.getAllWindows()[0].isVisible(),
+      ),
+    "Escape hides window",
+  );
+  await app.close();
+  page = await launch();
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  assert.equal(
+    await page
+      .getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true })
+      .isChecked(),
+    true,
+  );
+  await app.evaluate(async ({ BrowserWindow }) => {
+    const popup = BrowserWindow.getAllWindows()[0];
+    globalThis.testPopup = popup;
+    globalThis.testOtherWindow = new BrowserWindow({
+      width: 150,
+      height: 100,
+      show: true,
+    });
+    await globalThis.testOtherWindow.loadURL("data:text/html,<title>Focus target</title>Focus target");
+    globalThis.testOtherWindow.focus();
+  });
+  await waitFor(() => app.evaluate(() => globalThis.testOtherWindow.isFocused()), "other window takes focus");
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.equal(
+    await app.evaluate(() => globalThis.testPopup.isVisible()),
+    true,
+  );
+  await app.evaluate(() => {
+    globalThis.testOtherWindow.close();
+    globalThis.testPopup.show();
+    globalThis.testPopup.focus();
+  });
+  await page
+    .getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true })
+    .uncheck();
+  await waitFor(async () => JSON.parse(await fs.readFile(path.join(profile, "accounts.json"), "utf8"))
+    .settings.keepWindowOnBlur === false, "blur preference persisted");
+  await page.getByRole("button", { name: "알림", exact: true }).click();
+  await app.evaluate(async ({ BrowserWindow }) => {
+    globalThis.testOtherWindow = new BrowserWindow({
+      width: 150,
+      height: 100,
+      show: true,
+    });
+    await globalThis.testOtherWindow.loadURL("data:text/html,<title>Focus target</title>Focus target");
+    globalThis.testOtherWindow.focus();
+  });
+  await waitFor(() => app.evaluate(() => globalThis.testOtherWindow.isFocused()), "blur focus target ready");
+  await waitFor(
+    () => app.evaluate(() => !globalThis.testPopup.isVisible()),
+    "blur hides window",
+  );
+  await app.evaluate(() => globalThis.testOtherWindow.close());
+  const crashLogOffset = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8")).length;
+  const rendererCrashed = page.waitForEvent("crash");
+  await app.evaluate(({ app }) => {
+    app.emit("second-instance", {}, [], process.cwd());
+    globalThis.testPopup.webContents.forcefullyCrashRenderer();
+  });
+  await rendererCrashed;
+  await waitFor(async () => {
+    const log = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8")).slice(crashLogOffset);
+    return log.includes("renderer-gone") && log.includes("renderer-ready");
+  }, "renderer crash recovery");
+  assert.equal(await app.evaluate(() => globalThis.testPopup.webContents.executeJavaScript(
+    'Boolean(document.querySelector(".welcome .primary"))',
+  )), true);
+  await waitFor(() => app.evaluate(() =>
+    globalThis.testPopup.isVisible()), "recovered renderer is visible");
+  await app.evaluate(async (_electron, screenshotPath) => {
+    const capture = await globalThis.testPopup.webContents.capturePage();
+    process.getBuiltinModule("fs").writeFileSync(screenshotPath, capture.toPNG());
+  }, path.join(output, "07-renderer-recovered.png"));
+  await app.evaluate(({ app }) => {
+    globalThis.testPopup.hide();
+    app.emit("activate", {}, false);
+  });
+  assert.equal(await app.evaluate(() => globalThis.testPopup.isVisible()), true);
+  assert.deepEqual(errors, []);
+  await fs.writeFile(
+    path.join(output, "result.json"),
+    JSON.stringify(
+      {
+        passed: true,
+        executablePath,
+        appVersion: identity.appVersion,
+        displayName,
+        legacyEncryptionVerified: Boolean(process.env.NUDGE_MIGRATION_FIXTURE),
+        checks: [
+          "onboarding",
+          "native reopen refresh",
+          "all-workspaces popover",
+          "deferred open until renderer ready",
+          "renderer crash recovery",
+          "launcher activation reopen",
+          "credential validation",
+          "explicit demo",
+          "account/product grouping",
+          "collapse",
+          "search",
+          "keyboard navigation",
+          "read/unread",
+          "bulk read",
+          "contextual unread toggle and product filter",
+          "30-second comment bundle, expand and original links",
+          "explicit bundle read/unread and keyboard navigation",
+          "refresh icon continuity and busy state",
+          "stable empty inbox during background sync and initial loading",
+          "offline/error state",
+          "XSS escaping",
+          "settings persistence",
+          "macOS safeStorage",
+          "Escape hide",
+          "blur hide",
+          "keep-on-blur",
+        ],
+        rendererErrors: errors,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(`Electron smoke passed: ${output}`);
+} catch (cause) {
+  if (app) {
+    try {
+      const page = (await app.windows())[0];
+      if (page)
+        await page.screenshot({ path: path.join(output, "failure.png") });
+    } catch {}
+  }
+  throw cause;
+} finally {
+  if (app) await app.close().catch(() => {});
+  await fs.rm(profile, { recursive: true, force: true });
+}

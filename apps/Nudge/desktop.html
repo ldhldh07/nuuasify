@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'"
+    />
+    <meta name="color-scheme" content="light" />
+    <title>nuuasify</title>
+    <link rel="stylesheet" href="./desktop.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <nav class="sidebar" aria-label="주 메뉴">
+        <button
+          class="brand"
+          data-view="inbox"
+          aria-label="nuuasify 홈"
+          title="nuuasify"
+        ></button>
+        <button
+          class="nav-button active"
+          data-view="inbox"
+          aria-label="알림"
+          title="알림"
+        ></button>
+        <button
+          class="nav-button"
+          id="unreadButton"
+          aria-label="읽지 않은 알림만"
+          title="읽지 않은 알림만"
+          aria-pressed="true"
+        ></button>
+        <button
+          class="nav-button"
+          data-view="filters"
+          aria-label="필터"
+          title="필터"
+        ></button>
+        <span class="sidebar-spacer"></span>
+        <button
+          class="nav-button"
+          id="refreshButton"
+          aria-label="새로고침"
+          title="새로고침"
+        ></button>
+        <button
+          class="nav-button"
+          data-view="accounts"
+          aria-label="계정 관리"
+          title="계정 관리"
+        ></button>
+        <button
+          class="nav-button"
+          data-view="settings"
+          aria-label="설정"
+          title="설정"
+        ></button>
+      </nav>
+      <main class="workspace">
+        <header class="topbar">
+          <div class="heading">
+            <h1 id="viewTitle">알림</h1>
+            <span id="totalCount" class="count"></span
+            ><span id="demoBadge" class="demo-badge" hidden>DEMO</span>
+          </div>
+          <div class="top-actions">
+            <button
+              id="markAllButton"
+              class="icon-button"
+              aria-label="보이는 알림 모두 읽기"
+              title="보이는 알림 모두 읽기"
+            ></button
+            ><button
+              id="searchButton"
+              class="icon-button"
+              aria-label="검색"
+              title="검색"
+            ></button
+            ><button
+              id="hideButton"
+              class="icon-button"
+              aria-label="창 숨기기"
+              title="Esc · 숨기기"
+            ></button>
+          </div>
+        </header>
+        <div id="searchRow" class="search-row" hidden>
+          <input
+            id="searchInput"
+            type="search"
+            aria-label="알림 검색"
+            placeholder="알림, 문서, 프로젝트 검색"
+          />
+        </div>
+        <div id="content" class="content" aria-live="polite"></div>
+        <footer>
+          <span class="status-dot" id="statusDot"></span
+          ><span id="syncStatus">연결된 계정 없음</span
+          ><button id="exitDemoButton" hidden>데모 끝내기</button
+          ><span class="keyboard-hint"><kbd>Esc</kbd> 숨기기</span>
+        </footer>
+      </main>
+    </div>
+    <dialog id="accountDialog" aria-labelledby="accountDialogTitle">
+      <form id="accountForm">
+        <div class="dialog-heading">
+          <h2 id="accountDialogTitle">계정 연결</h2>
+          <button
+            type="button"
+            id="closeDialogButton"
+            class="icon-button"
+            aria-label="계정 연결 닫기"
+          >
+            ×
+          </button>
+        </div>
+        <p class="muted">업무 알림을 이 메뉴바에서 확인하세요.</p>
+        <label
+          >서비스<select id="providerInput" name="provider">
+            <option value="atlassian">Atlassian · Jira / Confluence</option>
+            <option value="gitlab">GitLab</option>
+          </select></label
+        >
+        <label id="serverField" hidden
+          >서버 주소<input
+            id="serverInput"
+            name="baseUrl"
+            type="url"
+            placeholder="https://gitlab.nuua.net"
+            value="https://gitlab.nuua.net"
+        /></label>
+        <label id="emailField"
+          >계정 이메일<input
+            id="emailInput"
+            name="username"
+            type="email"
+            autocomplete="username"
+            placeholder="you@company.com"
+            required
+        /></label>
+        <label
+          >API 토큰<input
+            id="tokenInput"
+            name="token"
+            type="password"
+            autocomplete="off"
+            required
+        /></label>
+        <p class="field-hint" id="tokenHint">
+          Atlassian 계정의 API 토큰을 입력해 주세요.
+        </p>
+        <button type="button" class="text-button" id="tokenHelpButton">
+          토큰 발급 페이지 열기 ↗
+        </button>
+        <p class="field-hint">
+          토큰은 macOS 보안 저장소로 암호화해 이 기기에 저장합니다.
+        </p>
+        <p id="accountError" class="error-message" role="alert" hidden></p>
+        <div class="form-actions">
+          <button type="button" class="secondary" id="cancelDialogButton">
+            취소</button
+          ><button type="submit" class="primary" id="connectButton">
+            연결하기
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" class="toast" hidden></div>
+    <script type="module" src="./desktop/renderer.js"></script>
+  </body>
+</html>

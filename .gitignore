@@ -1,0 +1,12 @@
+# This repository backs up only nuuasify, not the rest of this workspace.
+/*
+!/.gitignore
+!/README.md
+!/apps/
+/apps/*
+!/apps/Nudge/
+
+.DS_Store
+.workflow/
+artifacts/
+tools/
