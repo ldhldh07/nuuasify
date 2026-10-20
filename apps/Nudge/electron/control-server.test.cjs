@@ -128,7 +128,7 @@ test("CLI supports opaque Atlassian IDs longer than 256 bytes and searches issue
 test("work/context use the shared read-only model, filter precisely, and whitelist nested credentials", async () => {
   const { state, calls } = fixture();
   state.notifications[0].url = "https://team.atlassian.net/browse/DEMO-1";
-  const issue = { key: "DEMO-1", title: "Task", url: state.notifications[0].url, assignedToMe: true, reportedByMe: true, referencedByMe: false, watching: true, statusCategory: "indeterminate", token: "nested-secret", links: [{ kind: "design", url: "https://www.figma.com/design/synthetic", encryptedToken: "nested-cipher" }] };
+  const issue = { key: "DEMO-1", title: "Task", url: state.notifications[0].url, assignedToMe: true, reportedByMe: true, referencedByMe: false, watching: true, statusCategory: "indeterminate", token: "nested-secret", mergeRequestLinks: [{url:"https://git.example.com/a/b/-/merge_requests/7",iid:7,source:"comment",commentUrl:"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=2",token:"nested-secret"}], links: [{ kind: "design", url: "https://www.figma.com/design/synthetic", encryptedToken: "nested-cipher" }] };
   const work = { online: true, accounts: [{ accountId: "a", provider: "atlassian", token: "account-secret", issues: [issue] }] };
   const refreshes = [];
   const handler = createControlHandler({ service: { snapshot: () => state }, getWork: async manual => { refreshes.push(manual); return work; } });
@@ -136,6 +136,7 @@ test("work/context use the shared read-only model, filter precisely, and whiteli
   assert.equal(list.total, 1);assert.equal(list.readOnly, true);assert.equal(list.items[0].notificationCount, 1);
   assert.equal(list.items[0].notifications, undefined);
   const context = await handler({ command: "context", params: { key: "demo-1", refresh: true } });
+  assert.equal(context.card.mergeRequests[0].source, "comment");assert.equal(context.card.mergeRequests[0].metadataKnown, false);
   assert.equal(context.card.notifications[0].id, "1");assert.equal(context.card.issue.assignedToMe, true);
   assert.equal(context.card.issue.reportedByMe, true);assert.equal(context.card.issue.referencedByMe, false);
   assert.deepEqual(context.card.relationships, ["assignee", "reporter", "watcher"]);

@@ -20,7 +20,7 @@ nuuasify show|hide
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
 The desktop app must be running. List/status return the current cache.
-work returns my turn by default; --all includes all collected ticket/MR cards.
+work returns my work and reviews by default; --all includes all collected ticket/MR cards.
 context reads an existing ticket card. --site selects a Jira host for duplicate keys.
 Work/context are read-only and share the app cache. --refresh respects cooldowns.
 Use --help for this message. All commands emit JSON; errors exit with code 1.

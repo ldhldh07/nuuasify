@@ -74,3 +74,52 @@ test("unsupported review details remain unknown while throttling is propagated",
   throttled = true;
   await assert.rejects(providers.work(account), error => error.status === 429 && error.retryAfterMs === 45000);
 });
+
+test("Jira comments paginate newest-first, collect only connected MR URLs with source, and keep permissions partial", async () => {
+  const calls = [];
+  const url = "https://git.example.com/group/web/-/merge_requests/8";
+  const providers = createProviders(async endpoint => {
+    calls.push(endpoint);
+    if (endpoint.pathname.endsWith('/field')) return new Response('[]');
+    if (endpoint.pathname.endsWith('/search/jql')) return new Response(JSON.stringify({issues:[{id:1,key:'DEMO-1',fields:{}},{id:2,key:'DEMO-2',fields:{}}]}));
+    if (endpoint.pathname.includes('DEMO-2/comment')) return new Response('{}',{status:403,headers:{'Content-Type':'application/json'}});
+    const second = endpoint.searchParams.get('startAt') === '1';
+    return new Response(JSON.stringify({total:2,comments:[{id:second?'22':'21',body:{content:[{text:second?'No link':url}]} }]}));
+  });
+  const result = await providers.work(jira,[],{gitlabOrigins:['https://git.example.com']});
+  assert.equal(result.issues[0].mergeRequestLinks[0].source,'comment');
+  assert.equal(result.issues[0].mergeRequestLinks[0].commentUrl,'https://team.atlassian.net/browse/DEMO-1?focusedCommentId=21');
+  assert.equal(result.commentsUnavailable,true);
+  assert.equal(result.commentsLimited,false);
+  assert.ok(calls.some(url=>url.searchParams.get('orderBy')==='-created' && url.searchParams.get('startAt')==='1'));
+});
+test("GitLab discovers exact historical ticket matches and explicit comment links without sending credentials to other origins", async () => {
+  const base = 'https://git.example.com';
+  const url = base+'/team/web/-/merge_requests/7';
+  const rows = [{id:1,iid:7,project_id:9,title:'Unrelated title',web_url:url,state:'merged',reviewers:[{id:10}]},
+    {id:2,iid:8,project_id:9,title:'DEMO-1 historical fix',web_url:base+'/team/web/-/merge_requests/8',state:'closed'},
+    {id:3,iid:9,project_id:9,title:'DEMO-12 mismatch',web_url:base+'/team/web/-/merge_requests/9',state:'merged'}];
+  const calls=[];
+  const providers=createProviders(async endpoint=>{
+    calls.push(endpoint);assert.equal(endpoint.origin,base);
+    if(endpoint.searchParams.has('search'))return new Response(JSON.stringify(rows.slice(1)));
+    if(endpoint.pathname.includes('/projects/'))return new Response(JSON.stringify(endpoint.pathname.endsWith('/7')?rows[0]:rows[1]));
+    return new Response('[]');
+  });
+  const result=await providers.work({id:'g',provider:'gitlab',baseUrl:base,userId:'10',token:'synthetic'},['DEMO-1'],{references:[{url,issueUrl:'https://team.atlassian.net/browse/DEMO-1'},{url:'https://evil.invalid/team/web/-/merge_requests/7',issueUrl:'https://team.atlassian.net/browse/DEMO-1'}]});
+  assert.equal(result.mergeRequests.length,2);
+  assert.deepEqual(result.mergeRequests.find(mr=>mr.iid===7).linkedIssues,['https://team.atlassian.net/browse/DEMO-1']);
+  assert.equal(result.mergeRequests.find(mr=>mr.iid===8).state,'closed');
+  assert.ok(!calls.some(url=>url.pathname.endsWith('/reviewers')));
+  assert.ok(calls.some(url=>url.pathname.includes('team%2Fweb')));
+});
+test("comment throttling uses existing backoff and comment result caps are disclosed", async () => {
+  let limited=false;
+  const providers=createProviders(async url=>{
+    if(url.pathname.endsWith('/field'))return new Response('[]');
+    if(url.pathname.endsWith('/search/jql'))return new Response(JSON.stringify({issues:[{id:1,key:'DEMO-1',fields:{}}]}));
+    return limited ? new Response('{}',{status:429,headers:{'Retry-After':'45'}}) : new Response(JSON.stringify({total:1000,comments:[{id:1,body:{}}]}));
+  });
+  assert.equal((await providers.work(jira,[],{gitlabOrigins:['https://git.example.com']})).commentsLimited,true);
+  limited=true;await assert.rejects(providers.work(jira,[],{gitlabOrigins:['https://git.example.com']}),error=>error.retryAfterMs===45000);
+});

@@ -388,9 +388,10 @@ try {
     NotificationService.prototype.refreshOnOpen = () => new Promise(resolve => { globalThis.finishWorkFeed = resolve; });
     const issue = (key, patch = {}) => ({ key, title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
     globalThis.workFixture = { loaded: true, online: true, accounts: [
-      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { referencedByMe: true }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
+      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { referencedByMe: true, mergeRequestLinks: [{url:"https://git.example.invalid/team/web/-/merge_requests/1",iid:1,project:"team/web",source:"comment",commentUrl:"https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"}] }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
       { accountId: "work-gitlab", provider: "gitlab", lastSyncAt: Date.now(), mergeRequests: [
-        { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
+        { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", state:"opened", metadataKnown:true, url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
+        { id:"historical", accountId:"work-gitlab", iid:3, project:"example-web", title:"Historical MR", state:"merged", linkedKeys:["DEMO-2424"], reviewerAssigned:true, reviewState:"unreviewed", url:"https://git.example.invalid/team/web/-/merge_requests/3" },
         { id: "unlinked", accountId: "work-gitlab", iid: 2, project: "example-ds", title: "Standalone MR", url: "https://git.example.invalid/team/web/-/merge_requests/2", linkedKeys: [], reviewerAssigned: true, reviewState: "unknown" },
       ] },
     ] };
@@ -412,6 +413,8 @@ try {
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
   assert.match(await page.locator(".workboard").innerText(), /빌드 성공/);
+  assert.match(await page.locator(".work-tabs").innerText(), /내 업무·리뷰/);
+  assert.doesNotMatch(await page.locator(".work-tabs").innerText(), /내 차례/);
   await page.screenshot({ path: path.join(output, "10-work-my-turn.png") });
   await page.locator('[data-work-mode="tickets"]').click();
   assert.equal(await page.locator(".work-card").count(), 3);
@@ -420,9 +423,17 @@ try {
   const workCard = page.locator('[data-work-card="https://team.example.invalid:DEMO-2424"]');
   await workCard.getByRole("button", { name: "티켓 열기", exact: true }).click();
   assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-2424"]);
+  assert.equal(await workCard.locator(".work-mr").count(), 2);
+  assert.match(await workCard.innerText(), /댓글에서 연결/);
+  assert.match(await workCard.innerText(), /병합됨/);
+  await workCard.getByRole("button", { name:"Linked MR", exact:true }).click();
+  await workCard.getByRole("button", { name:"연결 댓글", exact:true }).click();
+  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(1), ["https://git.example.invalid/team/web/-/merge_requests/1","https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
   await workCard.locator("[data-work-expand]").click();
   assert.equal(await workCard.locator(".work-events > div").count(), 4);
+  await workCard.getByRole("button", { name:"알림 접기", exact:true }).click();
+  assert.equal(await workCard.locator(".work-events").count(), 0);
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   if (await page.locator("#searchRow").isHidden()) await page.locator("#searchButton").click();
   await page.locator("#searchInput").fill("example-ds");
@@ -573,6 +584,8 @@ try {
           "my turn keeps assigned work after reading notifications and opens without marking read",
           "work loading, search, unknown review state and retained cards on partial failure",
           "reporter and cc reference relationships are distinct from assignee actions",
+          "MR source, title, state, deduplication and original MR/comment links",
+          "bottom collapse closes ticket notifications without remote writes",
           "offline/error state",
           "XSS escaping",
           "settings persistence",

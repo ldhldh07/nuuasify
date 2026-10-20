@@ -170,11 +170,11 @@ function createProviders(fetcher = globalThis.fetch) {
 
   const fetchWork = createWorkProvider(request);
   return {
-    async work(account, issueKeys = []) {
+    async work(account, issueKeys = [], context = {}) {
       if (account.provider === "atlassian" && !account.siteCloudId) {
         account = { ...account, siteCloudId: companySite(await graphql(account, SITE_QUERY)).cloudId };
       }
-      return fetchWork({ ...account, siteHostname: account.siteHostname || COMPANY_HOSTNAME }, issueKeys);
+      return fetchWork({ ...account, siteHostname: account.siteHostname || COMPANY_HOSTNAME }, issueKeys, context);
     },
     async profile(account) {
       if (account.provider === "atlassian") {

@@ -33,6 +33,14 @@ class WorkService extends EventEmitter {
     }
     return [...keys];
   }
+  linkContext() {
+    const gitlabOrigins = this.store.accounts().filter(account => account.provider === "gitlab").flatMap(account => {
+      try { const url = new URL(account.baseUrl); return url.protocol === "https:" ? [url.origin] : []; } catch { return []; }
+    });
+    const references = [...this.cache.values()].flatMap(entry => (entry.issues || []).flatMap(issue =>
+      (issue.mergeRequestLinks || []).map(link => ({ ...link, issueUrl: issue.url, key: issue.key }))));
+    return { gitlabOrigins, references };
+  }
   async syncAccount(account, minAgeMs) {
     if (!this.isOnline()) return;
     if (this.inflight.has(account.id)) return this.inflight.get(account.id);
@@ -42,7 +50,7 @@ class WorkService extends EventEmitter {
     const exists = () => this.store.accounts().some(entry => entry.id === account.id);
     const task = Promise.resolve().then(async () => {
       try {
-        const result = await this.providers.work(this.store.credentials(account.id), this.keys());
+        const result = await this.providers.work(this.store.credentials(account.id), this.keys(), this.linkContext());
         if (!exists()) return;
         this.cache.set(account.id, { ...result, lastSyncAt: this.now(), error: null });
         status.failures = 0; status.nextRetryAt = 0;

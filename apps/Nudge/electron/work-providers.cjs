@@ -1,5 +1,7 @@
 "use strict";
 
+const { mergeRequestLinks, mergeRequestReference } = require("./work-links.cjs");
+
 const ISSUE_KEY = /\b[A-Z][A-Z0-9_]*-\d+\b/g;
 const MAX_PAGES = 2;
 const MAX_DETAILS = 20;
@@ -50,7 +52,7 @@ function createWorkProvider(request) {
       return { ids: [], known: false };
     }
   }
-  async function jira(account, keys) {
+  async function jira(account, keys, context) {
     const reference = await references(account);
     const validKeys = [...new Set(keys.filter(key => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))].slice(0, 40);
     const jql = `(assignee = currentUser() AND statusCategory != Done)${validKeys.length ? ` OR key IN (${validKeys.join(",")})` : ""} ORDER BY updated DESC`;
@@ -80,6 +82,7 @@ function createWorkProvider(request) {
           priority: fields.priority?.name || "", updatedAt: fields.updated || "",
           url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
           links: documentLinks(fields.description),
+          mergeRequestLinks: mergeRequestLinks(fields.description, context.gitlabOrigins || []).map(link => ({ ...link, source: "description" })),
         });
       }
       if (result.isLast !== false && !result.nextPageToken) break;
@@ -87,10 +90,38 @@ function createWorkProvider(request) {
       nextPageToken = result.nextPageToken;
       if (page === MAX_PAGES - 1) truncated = true;
     }
-    return { issues: [...issues.values()], mergeRequests: [], truncated };
+    let commentsLimited = false;
+    let commentsUnavailable = false;
+    if (context.gitlabOrigins?.length) {
+      const targets = [...issues.values()].sort((a, b) => Number(b.assignedToMe) - Number(a.assignedToMe));
+      commentsLimited = targets.length > 20;
+      for (const issue of targets.slice(0, 20)) {
+        try {
+          let startAt = 0;
+          for (let page = 0; page < 2; page++) {
+            const params = new URLSearchParams({ startAt: String(startAt), maxResults: "100", orderBy: "-created" });
+            const result = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/issue/${encodeURIComponent(issue.key)}/comment?${params}`, { baseUrl: "https://api.atlassian.com" });
+            if (!Array.isArray(result?.comments)) throw new Error("Jira 댓글 응답 형식이 예상과 달라요.");
+            for (const comment of result.comments) for (const link of mergeRequestLinks(comment.body, context.gitlabOrigins)) {
+              const existing = issue.mergeRequestLinks.find(existing => existing.url === link.url);
+              const commentUrl = `${issue.url}?focusedCommentId=${encodeURIComponent(comment.id)}`;
+              if (!existing) issue.mergeRequestLinks.push({ ...link, source: "comment", commentUrl });
+              else if (!existing.commentUrl) Object.assign(existing, { source: "comment", commentUrl });
+            }
+            startAt += result.comments.length;
+            if (startAt >= result.total || !result.comments.length) break;
+            if (page === 1) commentsLimited = true;
+          }
+        } catch (cause) {
+          if (![401, 403, 404].includes(cause.status)) throw cause;
+          commentsUnavailable = true;
+        }
+      }
+    }
+    return { issues: [...issues.values()], mergeRequests: [], truncated, commentsLimited, commentsUnavailable };
   }
 
-  async function gitlab(account, keys) {
+  async function gitlab(account, keys, context) {
     if (!account.userId) throw new Error("GitLab 계정 정보를 갱신한 뒤 다시 확인해 주세요.");
     const rows = new Map();
     let truncated = false;
@@ -104,22 +135,55 @@ function createWorkProvider(request) {
         if (page === MAX_PAGES) truncated = true;
       }
     }
+    const validKeys = [...new Set(keys.filter(key => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))];
+    let linksUnavailable = false;
+    for (const key of validKeys.slice(0, 20)) {
+      const params = new URLSearchParams({ scope: "all", state: "all", search: key, in: "title,description", per_page: "100", order_by: "updated_at", sort: "desc" });
+      const result = await request(account, `/api/v4/merge_requests?${params}`);
+      if (!Array.isArray(result)) throw new Error("GitLab 티켓 검색 응답 형식이 예상과 달라요.");
+      for (const row of result) if (issueKeys(`${row.title}\n${row.description}`).includes(key)) rows.set(row.id, row);
+      if (result.length === 100) truncated = true;
+    }
+    if (validKeys.length > 20) truncated = true;
+    const origin = new URL(account.baseUrl).origin;
+    const refs = (context.references || []).filter(ref => mergeRequestReference(ref.url, [origin]));
+    const explicit = new Map();
+    for (const ref of refs) {
+      if (!explicit.has(ref.url)) explicit.set(ref.url, []);
+      explicit.get(ref.url).push(ref);
+    }
+    let directCount = 0;
+    const detailed = new Set();
+    for (const [url] of explicit) {
+      const existing = [...rows.values()].find(row => mergeRequestReference(row.web_url, [origin])?.url === url);
+      if (existing) continue;
+      if (directCount++ >= MAX_DETAILS) { truncated = true; continue; }
+      const ref = mergeRequestReference(url, [origin]);
+      try {
+        const row = await request(account, `/api/v4/projects/${encodeURIComponent(ref.project)}/merge_requests/${ref.iid}`);
+        rows.set(row.id, row); detailed.add(row.id);
+      } catch (cause) {
+        if (![403, 404].includes(cause.status)) throw cause;
+        linksUnavailable = true;
+      }
+    }
     const mergeRequests = [];
-    let details = 0;
+    let details = detailed.size;
     let detailLimited = false;
     const relevantKeys = new Set(keys);
     for (let row of rows.values()) {
       const linkedKeys = issueKeys(`${row.title}\n${row.source_branch}\n${row.description}`);
       const reviewerAssigned = row.reviewers?.some(user => String(user.id) === account.userId) || false;
       const authoredByMe = String(row.author?.id) === account.userId;
-      const relevant = reviewerAssigned || authoredByMe || linkedKeys.some(key => relevantKeys.has(key));
+      const canonical = mergeRequestReference(row.web_url, [origin]);
+      const linkedIssues = (explicit.get(canonical?.url) || []).map(ref => ref.issueUrl);
+      const relevant = linkedIssues.length || reviewerAssigned || authoredByMe || linkedKeys.some(key => relevantKeys.has(key));
       if (!relevant) continue;
       const endpoint = `/api/v4/projects/${encodeURIComponent(row.project_id)}/merge_requests/${encodeURIComponent(row.iid)}`;
       let reviewState = reviewerAssigned ? "unknown" : null;
-      if (details < MAX_DETAILS) {
-        details++;
-        row = { ...row, ...await request(account, endpoint) };
-        if (reviewerAssigned && !row.draft) {
+      if (detailed.has(row.id) || details < MAX_DETAILS) {
+        if (!detailed.has(row.id)) { details++; row = { ...row, ...await request(account, endpoint) }; }
+        if (reviewerAssigned && !row.draft && !["merged", "closed"].includes(row.state)) {
           try {
             const reviewers = await request(account, `${endpoint}/reviewers`);
             if (Array.isArray(reviewers)) reviewState = reviewers.find(entry => String(entry.user?.id) === account.userId)?.state || "unknown";
@@ -131,15 +195,16 @@ function createWorkProvider(request) {
       mergeRequests.push({
         id: String(row.id), iid: row.iid, projectId: row.project_id, accountId: account.id,
         title: String(row.title || `MR !${row.iid}`), project: row.references?.full?.split("!")[0] || "GitLab",
-        url: safeUrl(row.web_url), updatedAt: row.updated_at || "", linkedKeys,
+        url: safeUrl(row.web_url), updatedAt: row.updated_at || "", linkedKeys, linkedIssues,
+        state: row.state || "unknown", metadataKnown: true,
         draft: Boolean(row.draft || row.work_in_progress), authoredByMe, reviewerAssigned, reviewState,
         pipelineStatus: row.head_pipeline?.status || row.pipeline?.status || null,
         pipelineUrl: safeUrl(row.head_pipeline?.web_url || row.pipeline?.web_url),
       });
     }
-    return { issues: [], mergeRequests, truncated, detailLimited };
+    return { issues: [], mergeRequests, truncated, detailLimited, linksUnavailable };
   }
-  return (account, keys = []) => account.provider === "atlassian" ? jira(account, keys) : gitlab(account, keys);
+  return (account, keys = [], context = {}) => account.provider === "atlassian" ? jira(account, keys, context) : gitlab(account, keys, context);
 }
 
 module.exports = { createWorkProvider, issueKeys, documentLinks };

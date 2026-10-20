@@ -8,8 +8,13 @@ function jiraReference(value) {
   } catch { return null; }
 }
 export function reviewAction(mr) {
-  if (!mr.reviewerAssigned || mr.draft || ["reviewed", "approved", "requested_changes"].includes(mr.reviewState)) return null;
+  if (["merged", "closed"].includes(mr.state) || !mr.reviewerAssigned || mr.draft || ["reviewed", "approved", "requested_changes"].includes(mr.reviewState)) return null;
   return { kind: "review", label: mr.reviewState === "unreviewed" ? "리뷰 대기" : "리뷰 지정 · 상태 미확인" };
+}
+function attachMergeRequest(card, mr) {
+  const index = card.mergeRequests.findIndex(item => mr.url ? item.url === mr.url : item.accountId === mr.accountId && item.id === mr.id);
+  if (index < 0) card.mergeRequests.push({ ...mr, source: mr.source || "ticket-key" });
+  else card.mergeRequests[index] = { ...card.mergeRequests[index], ...mr, source: card.mergeRequests[index].source || mr.source || "ticket-key" };
 }
 export function buildWorkboard(work, notifications = [], { mode = "mine", query = "" } = {}) {
   const cards = new Map();
@@ -26,6 +31,7 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
     for (const [kind, present] of [["assignee", issue.assignedToMe], ["reporter", issue.reportedByMe], ["reference", issue.referencedByMe], ["watcher", issue.watching]]) {
       if (present && !card.relationships.includes(kind)) card.relationships.push(kind);
     }
+    for (const link of issue.mergeRequestLinks || []) attachMergeRequest(card, { ...link, id: link.url, title: `MR !${link.iid}`, state: "unknown", metadataKnown: false });
     if (issue.assignedToMe && issue.statusCategory !== "done" && !card.actions.some(a => a.kind === "assigned")) {
       card.actions.push({ kind: "assigned", label: "내 담당 업무" });
     }
@@ -43,13 +49,15 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
   }
   const origins = new Set([...cards.values()].map(card => card.origin));
   for (const account of work.accounts || []) for (const mr of account.mergeRequests || []) {
-    const matches = origins.size === 1 ? [...cards.values()].filter(card => mr.linkedKeys?.includes(card.key)) : [];
+    const matches = [...cards.values()].filter(card => mr.linkedIssues?.includes(card.url)
+      || card.mergeRequests.some(link => link.url && link.url === mr.url)
+      || (origins.size === 1 && mr.linkedKeys?.includes(card.key)));
     const action = reviewAction(mr);
     if (!matches.length) {
       const id = `mr:${mr.accountId}:${mr.id}`;
       cards.set(id, { id, key: "", title: mr.title, issue: null, notifications: [], mergeRequests: [mr], actions: action ? [action] : [], relationships: [], updatedAt: mr.updatedAt });
     } else for (const card of matches) {
-      card.mergeRequests.push(mr);
+      attachMergeRequest(card, mr);
       if (action && !card.actions.some(a => a.kind === "review")) card.actions.push(action);
       if ((Date.parse(mr.updatedAt) || 0) > (Date.parse(card.updatedAt) || 0)) card.updatedAt = mr.updatedAt;
     }

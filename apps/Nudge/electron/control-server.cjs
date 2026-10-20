@@ -14,7 +14,7 @@ function publicWorkCard(card, details = false) {
     relationships: card.relationships,
     links: (card.issue?.links || []).map(link => pick(link, ["kind", "url"])),
     actions: card.actions.map(action => pick(action, ["kind", "label"])),
-    mergeRequests: card.mergeRequests.slice(0, 100).map(mr => pick(mr, ["id", "iid", "accountId", "project", "title", "url", "draft", "reviewerAssigned", "reviewState", "pipelineStatus", "pipelineUrl"])),
+    mergeRequests: card.mergeRequests.slice(0, 100).map(mr => pick(mr, ["id", "iid", "accountId", "project", "title", "url", "state", "source", "commentUrl", "metadataKnown", "draft", "reviewerAssigned", "reviewState", "pipelineStatus", "pipelineUrl"])),
     mergeRequestsTruncated: card.mergeRequests.length > 100,
     notificationCount: card.notifications.length,
     ...(details ? { notifications: card.notifications.slice(0, 50).map(item => pick(item, ["id", "accountId", "product", "title", "description", "url", "timestamp", "read", "actorName", "eventType"])), notificationsTruncated: card.notifications.length > 50 } : {}),
@@ -82,7 +82,7 @@ function createControlHandler({ service, getWork, openExternal, show, hide, vers
         const state = await getWork(params.refresh === true);
         const { buildWorkboard } = await import("../desktop/work-model.js");
         const board = buildWorkboard(state, service.snapshot().notifications, { mode: command === "context" || params.all ? "tickets" : "mine", query: command === "work" ? params.query : "" });
-        const metadata = { readOnly: true, online: state.online, sources: state.accounts.map(account => pick(account, ["accountId", "provider", "name", "loading", "lastSyncAt", "error", "nextRetryAt", "truncated", "detailLimited"])) };
+        const metadata = { readOnly: true, online: state.online, sources: state.accounts.map(account => pick(account, ["accountId", "provider", "name", "loading", "lastSyncAt", "error", "nextRetryAt", "truncated", "detailLimited", "commentsLimited", "commentsUnavailable", "linksUnavailable"])) };
         if (command === "context") {
           const matches = board.cards.filter(card => card.key === key && (!site || new URL(card.url).hostname === site));
           if (matches.length > 1) throw new Error("같은 티켓 키가 여러 사이트에 있어요. --site HOST로 지정해 주세요.");

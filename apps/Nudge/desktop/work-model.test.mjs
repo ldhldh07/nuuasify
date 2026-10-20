@@ -46,3 +46,21 @@ test("reporter, cc reference and watching are distinct from assigned action and 
   const view = renderWorkboard(data, [], { mode: "tickets", expanded: new Set() });
   assert.match(view, /내 관계 · 보고자/);assert.match(view, /내 관계 · 참조자/);assert.match(view, /담당자 Other/);
 });
+
+test("explicit MR links join the right Jira site, deduplicate key matches and do not turn merged reviews into actions", () => {
+  const url='https://git.example.com/team/web/-/merge_requests/7';
+  const data=work([issue('DEMO-1',{assignedToMe:false,statusCategory:'done',mergeRequestLinks:[{url,iid:7,project:'team/web',source:'comment',commentUrl:'https://team.atlassian.net/browse/DEMO-1?focusedCommentId=2'}]}),issue('DEMO-1',{url:'https://other.atlassian.net/browse/DEMO-1',assignedToMe:false,statusCategory:'done'})], [mr({url,iid:7,state:'merged',title:'Historical fix',linkedIssues:['https://team.atlassian.net/browse/DEMO-1'],metadataKnown:true})]);
+  const board=buildWorkboard(data,[],{mode:'tickets'});
+  assert.equal(board.mine,0);assert.equal(board.cards[0].mergeRequests.length,1);assert.equal(board.cards[1].mergeRequests.length,0);
+  assert.equal(board.cards[0].mergeRequests[0].source,'comment');
+  assert.equal(board.cards[0].mergeRequests[0].title,'Historical fix');
+  const view=renderWorkboard(data,[],{mode:'tickets',expanded:new Set()});
+  assert.match(view,/내 업무·리뷰/);assert.match(view,/댓글에서 연결/);assert.match(view,/병합됨/);assert.match(view,/연결 댓글/);
+});
+test("a directly linked MR stays available with unknown state if GitLab details are inaccessible",()=>{
+  const data=work([issue('DEMO-1',{mergeRequestLinks:[{url:'https://git.example.com/a/b/-/merge_requests/7',iid:7,source:'comment'}]})]);
+  const board=buildWorkboard(data);
+  assert.equal(board.cards[0].mergeRequests[0].metadataKnown,false);
+  const view=renderWorkboard(data,[],{mode:'mine',expanded:new Set()});
+  assert.match(view,/상태 미확인/);assert.doesNotMatch(view,/리뷰 대기/);
+});

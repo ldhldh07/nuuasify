@@ -52,3 +52,13 @@ test("removed accounts cannot return through pending responses, and offline refr
   assert.deepEqual(service.snapshot().accounts, []);
   offline();await service.refresh();assert.equal(calls.length, 0);
 });
+
+test("work passes configured GitLab origins to Jira and freshly extracted links to GitLab without credentials", async () => {
+  const store={accounts:()=>[{id:"a",provider:"atlassian"},{id:"g",provider:"gitlab",baseUrl:"https://git.example.com"}],credentials:id=>({id,provider:id==="a"?"atlassian":"gitlab",token:"synthetic-private"})};
+  const calls=[];
+  const providers={work:async(account,keys,context)=>{calls.push({id:account.id,keys,context});return {issues:account.id==="a"?[{key:"DEMO-1",url:"https://team.atlassian.net/browse/DEMO-1",mergeRequestLinks:[{url:"https://git.example.com/a/b/-/merge_requests/7",source:"comment"}]}]:[],mergeRequests:[]};}};
+  await new WorkService(store,providers).refresh();
+  assert.deepEqual(calls[0].context.gitlabOrigins,["https://git.example.com"]);
+  assert.equal(calls[1].context.references[0].issueUrl,"https://team.atlassian.net/browse/DEMO-1");
+  assert.ok(!JSON.stringify(calls).includes("synthetic-private"));
+});
