@@ -150,6 +150,7 @@ try {
   assert.match(await page.locator("#syncStatus").innerText(), /데모/);
   await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
   await page.getByRole("button", { name: "필터", exact: true }).click();
+  assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.equal(await page.locator("#unreadButton").getAttribute("aria-pressed"), "false");
   await page.locator("#unreadButton").dispatchEvent("click");
@@ -180,15 +181,23 @@ try {
     .click();
   assert.equal(await page.locator(".notification").count(), 4);
   await page
-    .getByRole("button", { name: "읽지 않은 알림만", exact: true })
+    .getByRole("button", { name: "전체", exact: true })
     .click();
   assert.equal(await page.locator(".notification").count(), 5);
   assert.equal(await page.locator(".notification.read").count(), 1);
+  await page.locator("#unreadButton").click();
+  assert.equal(await page.locator(".notification").count(), 4);
+  await page.locator("#unreadButton").click();
+  assert.equal(await page.locator(".notification").count(), 4);
+  await page.locator("#allNotificationsButton").click();
+  assert.equal(await page.locator(".notification").count(), 5);
+  await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
     .getByRole("button", { name: "보이는 알림 모두 읽기", exact: true })
     .click();
   assert.equal(await page.locator(".notification.read").count(), 5);
   await page.getByRole("button", { name: "설정", exact: true }).click();
+  assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.match(await page.locator(".settings-footnote").innerText(), /30초/);
   await page
@@ -277,7 +286,7 @@ try {
     .then(text => text.includes("알림을 가져오고 있어요")), "initial sync loading");
   assert.equal(await page.locator(".account-header").count(), 0);
   // These writes and external links stay inside the temporary synthetic profile.
-  await page.locator("#unreadButton").click();
+  await page.locator("#allNotificationsButton").click();
   await page.evaluate(() => window.nudge.updateSettings({ markAsReadOnOpen: false }));
   await app.evaluate(({ app, BrowserWindow, shell }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
@@ -399,6 +408,7 @@ try {
   await waitFor(() => app.evaluate(() => typeof globalThis.finishWork === "function"), "work starts after initial feed");
   await app.evaluate(() => globalThis.finishWork());
   await waitFor(() => page.locator(".work-card").count().then(n => n === 2), "my turn work cards");
+  assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
   assert.match(await page.locator(".workboard").innerText(), /빌드 성공/);
@@ -553,7 +563,7 @@ try {
           "keyboard navigation",
           "read/unread",
           "bulk read",
-          "contextual unread toggle and product filter",
+          "inbox-only explicit all/unread modes, stable selection and product filter",
           "30-second comment bundle, expand and original links",
           "two-minute Confluence multi-page bundle, original links, group read and keyboard",
           "explicit bundle read/unread and keyboard navigation",

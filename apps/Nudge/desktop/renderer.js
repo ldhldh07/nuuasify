@@ -198,14 +198,11 @@ function render() {
   $("#totalCount").hidden = !current.accounts.length || state.view !== "inbox";
   $("#demoBadge").hidden = !state.demo;
   $("#exitDemoButton").hidden = !state.demo;
-  $("#unreadButton").setAttribute(
-    "aria-pressed",
-    String(state.view === "inbox" && current.settings.unreadOnly),
-  );
-  $("#unreadButton").disabled = state.view !== "inbox";
-  $("#unreadButton").title = state.view === "inbox"
-    ? "읽지 않은 알림만"
-    : "알림 화면에서 사용할 수 있어요";
+  $("#inboxModes").hidden = state.view !== "inbox" || !current.accounts.length;
+  for (const [id, unreadOnly] of [["allNotificationsButton", false], ["unreadButton", true]]) {
+    $(`#${id}`).setAttribute("aria-pressed", String(state.view === "inbox" && current.settings.unreadOnly === unreadOnly));
+    $(`#${id}`).disabled = state.view !== "inbox";
+  }
   $("#refreshButton").classList.toggle(
     "spin",
     state.live.accounts.some((account) => account.syncing) || (state.view === "work" && state.workBusy),
@@ -294,7 +291,6 @@ $(".brand").innerHTML = icon("logo");
 document.querySelectorAll(".nav-button[data-view]").forEach((button) => {
   button.innerHTML = icon(navIcons[button.dataset.view]);
 });
-$("#unreadButton").innerHTML = icon("check");
 $("#refreshButton").innerHTML = icon("refresh");
 $("#searchButton").innerHTML = icon("search");
 $("#markAllButton").innerHTML = icon("check");
@@ -399,9 +395,9 @@ $("#content").addEventListener("change", async (event) => {
     render();
   }
 });
-$("#unreadButton").addEventListener("click", async () => {
-  if (state.view !== "inbox") return;
-  const unreadOnly = !snapshot().settings.unreadOnly;
+for (const [id, unreadOnly] of [["allNotificationsButton", false], ["unreadButton", true]])
+$(`#${id}`).addEventListener("click", async () => {
+  if (state.view !== "inbox" || snapshot().settings.unreadOnly === unreadOnly) return;
   if (state.demo) {
     state.demo.settings.unreadOnly = unreadOnly;
     render();

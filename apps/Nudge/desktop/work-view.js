@@ -24,10 +24,8 @@ export function renderWorkboard(work, notifications, { mode, query, busy, error,
   const accounts = work.accounts || [];
   const firstLoading = busy && !accounts.some(account => account.lastSyncAt);
   const errors = accounts.filter(account => account.error);
-  const latest = accounts.map(account => account.lastSyncAt).filter(Boolean);
   return `<section class="workboard">
     <div class="work-tabs" role="group" aria-label="업무 보기"><button data-work-mode="mine" aria-pressed="${mode === "mine"}">내 차례 <span>${board.mine}</span></button><button data-work-mode="tickets" aria-pressed="${mode === "tickets"}">티켓 <span>${board.total}</span></button></div>
-    <p class="work-note">내 담당·리뷰 요청을 알림 읽음과 따로 관리해요.${latest.length ? `<br>업무 ${timeAgo(Math.min(...latest))} 갱신${busy || accounts.some(account => account.loading) ? " · 갱신 중" : " · 2분마다 확인"}` : ""}</p>
     ${work.online === false ? '<p class="work-warning">오프라인이에요. 마지막으로 가져온 업무를 표시합니다.</p>' : ""}
     ${error ? `<p class="error-message">${html(error)}</p>` : ""}
     ${errors.map(account => `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Jira"} 업무 · ${html(account.error)}${account.nextRetryAt ? " 잠시 후 자동으로 다시 확인해요." : ""}</p>`).join("")}
