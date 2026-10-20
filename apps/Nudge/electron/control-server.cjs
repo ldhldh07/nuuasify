@@ -10,7 +10,8 @@ function pick(value, keys) {
 function publicWorkCard(card, details = false) {
   return {
     ...pick(card, ["id", "key", "title", "url", "updatedAt", "unread"]),
-    issue: card.issue ? pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "priority", "updatedAt"]) : null,
+    issue: card.issue ? pick(card.issue, ["key", "title", "url", "status", "statusCategory", "assignee", "assignedToMe", "reportedByMe", "referencedByMe", "watching", "referenceKnown", "priority", "updatedAt"]) : null,
+    relationships: card.relationships,
     links: (card.issue?.links || []).map(link => pick(link, ["kind", "url"])),
     actions: card.actions.map(action => pick(action, ["kind", "label"])),
     mergeRequests: card.mergeRequests.slice(0, 100).map(mr => pick(mr, ["id", "iid", "accountId", "project", "title", "url", "draft", "reviewerAssigned", "reviewState", "pipelineStatus", "pipelineUrl"])),

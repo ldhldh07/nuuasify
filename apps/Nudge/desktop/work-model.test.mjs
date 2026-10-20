@@ -35,3 +35,14 @@ test("work search includes related project names and remote titles are escaped",
   const view = renderWorkboard(data, [], { mode: "tickets", query: "", expanded: new Set() });
   assert.ok(!view.includes('<img src=x'));assert.ok(view.includes("&lt;img"));
 });
+test("reporter, cc reference and watching are distinct from assigned action and can be searched", () => {
+  const data = work([
+    issue("DEMO-1", { assignedToMe: false, reportedByMe: true, watching: true, assignee: "Other", statusCategory: "done" }),
+    issue("DEMO-2", { assignedToMe: false, referencedByMe: true, watching: false, assignee: "Other", statusCategory: "done" }),
+  ]);
+  const board = buildWorkboard(data, [], { mode: "tickets" });
+  assert.equal(board.mine, 0);assert.deepEqual(board.cards[0].relationships, ["reporter", "watcher"]);assert.deepEqual(board.cards[1].relationships, ["reference"]);
+  assert.equal(buildWorkboard(data, [], { mode: "tickets", query: "참조자" }).cards[0].key, "DEMO-2");
+  const view = renderWorkboard(data, [], { mode: "tickets", expanded: new Set() });
+  assert.match(view, /내 관계 · 보고자/);assert.match(view, /내 관계 · 참조자/);assert.match(view, /담당자 Other/);
+});

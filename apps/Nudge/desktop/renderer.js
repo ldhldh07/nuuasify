@@ -4,6 +4,7 @@ import {
   visibleNotifications,
   groupNotifications,
   bundleNotifications,
+  isNotificationBundle,
   escapeHtml as html,
   timeAgo,
   syncLabel,
@@ -94,19 +95,25 @@ function bundleKey(bundle) {
 }
 function selectedBundle(accountId, id) {
   return bundleNotifications(selection()).find(item =>
-    item.kind === "comment-bundle" && item.accountId === accountId && item.id === id);
+    isNotificationBundle(item) && item.accountId === accountId && item.id === id);
 }
 function bundleRow(bundle) {
   const key = bundleKey(bundle);
   const expanded = state.expandedBundles.has(key);
+  const confluence = bundle.kind === "confluence-bundle";
+  const title = confluence ? `${bundle.actorName} · 페이지 업데이트 ${bundle.items.length}개` : `${bundle.issueKey} · 댓글 ${bundle.items.length}개`;
+  const pages = [...new Set(bundle.items.map(item => item.subjectTitle).filter(Boolean))];
+  const description = confluence ? `${bundle.spaceKey} · ${pages.join(" · ") || "각 페이지를 펼쳐서 확인하세요"}` : `${bundle.actorName} · ${bundle.subjectTitle || "연속된 댓글 알림"}`;
+  const windowLabel = confluence ? "2분 이내" : "30초 이내";
+  const tooltip = confluence ? "같은 스페이스·발신자의 페이지 업데이트를 첫 알림부터 2분 이내로 묶었어요" : "같은 이슈·발신자의 댓글을 첫 알림부터 30초 이내로 묶었어요";
   return `<section class="comment-bundle"><article class="notification bundle-summary ${bundle.read ? "read" : ""} ${state.focusedKey === key ? "keyboard-focus" : ""}" data-item-id="${html(bundle.id)}" data-account-id="${html(bundle.accountId)}">
-    ${productIcon(bundle.product)}<button class="open-notification" data-bundle="${html(bundle.id)}" data-account="${html(bundle.accountId)}" aria-expanded="${expanded}" title="같은 이슈·발신자의 댓글을 첫 알림부터 30초 이내로 묶었어요"><span class="notification-title bundle-title">${html(bundle.issueKey)} · 댓글 ${bundle.items.length}개${icon("chevron")}</span><span class="notification-description">${html(bundle.actorName)} · ${html(bundle.subjectTitle || "연속된 댓글 알림")}</span><span class="bundle-note">30초 이내${bundle.unreadCount ? ` · 읽지 않음 ${bundle.unreadCount}개` : " · 모두 읽음"}</span></button>
+    ${productIcon(bundle.product)}<button class="open-notification" data-bundle="${html(bundle.id)}" data-account="${html(bundle.accountId)}" aria-expanded="${expanded}" title="${html(tooltip)}"><span class="notification-title bundle-title">${html(title)}${icon("chevron")}</span><span class="notification-description" title="${html(description)}">${html(description)}</span><span class="bundle-note">${windowLabel}${bundle.unreadCount ? ` · 읽지 않음 ${bundle.unreadCount}개` : " · 모두 읽음"}</span></button>
     <div class="notification-right"><time datetime="${html(bundle.timestamp)}">${timeAgo(bundle.timestamp)}</time><button class="read-button" data-bundle-read="${html(bundle.id)}" data-account="${html(bundle.accountId)}" aria-label="묶음 ${bundle.items.length}개 모두 ${bundle.read ? "읽지 않음" : "읽음"}으로 표시" title="묶음 전체 ${bundle.read ? "읽지 않음" : "읽음"}으로 표시">${bundle.read ? icon("check") : '<span class="unread-dot"></span>'}</button></div></article>
     <div class="bundle-children" ${expanded ? "" : "hidden"}>${bundle.items.map(notificationRow).join("")}</div></section>`;
 }
 function visibleRows(group) {
   if (state.collapsed.has(group.key)) return [];
-  return bundleNotifications(group.items).flatMap(item => item.kind === "comment-bundle"
+  return bundleNotifications(group.items).flatMap(item => isNotificationBundle(item)
     ? [item, ...(state.expandedBundles.has(bundleKey(item)) ? item.items : [])]
     : [item]);
 }
@@ -129,7 +136,7 @@ function inbox() {
       .map((group) => {
         const collapsed = state.collapsed.has(group.key);
         const renderedItems = bundleNotifications(group.items).map(item =>
-          item.kind === "comment-bundle" ? bundleRow(item) : notificationRow(item));
+          isNotificationBundle(item) ? bundleRow(item) : notificationRow(item));
         return `<button class="product-header ${collapsed ? "collapsed" : ""}" data-group="${html(group.key)}" aria-expanded="${!collapsed}">${productIcon(group.product)}<span>${PRODUCTS[group.product]?.name || html(group.product)}</span><span class="group-count">${group.items.length}</span>${icon("chevron")}</button><div ${collapsed ? "hidden" : ""}>${renderedItems.join("")}</div>`;
       })
       .join("")}</section>`,
@@ -532,10 +539,10 @@ document.addEventListener("keydown", (event) => {
   else if (key === "k") next = Math.max(0, index - 1);
   else if (key === "e" && index >= 0) {
     const item = items[index];
-    if (item) void setRead(item.accountId, item.kind === "comment-bundle"
+    if (item) void setRead(item.accountId, isNotificationBundle(item)
       ? item.items.map(member => member.id) : [item.id], true);
     return;
-  } else if (key === "enter" && index >= 0 && items[index].kind === "comment-bundle") {
+  } else if (key === "enter" && index >= 0 && isNotificationBundle(items[index])) {
     const key = bundleKey(items[index]);
     state.expandedBundles.has(key) ? state.expandedBundles.delete(key) : state.expandedBundles.add(key);
     render();

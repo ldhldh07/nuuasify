@@ -341,6 +341,29 @@ try {
   }));
   await waitFor(() => page.locator("#refreshButton").getAttribute("aria-busy").then(v => v === "true"), "refresh status");
   assert.equal(await page.evaluate(() => window.testRefreshIcon === document.querySelector("#refreshButton .icon")), true);
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.jiraBundleFixture = structuredClone(globalThis.bundleFixture);
+    const started = Date.now() - 180000;
+    globalThis.bundleFixture = { ...globalThis.bundleFixture, notifications: [0, .1, 50, 74].map((seconds, i) => ({
+      id: `cf-${i}`, accountId: "bundle-test", product: "confluence", actorName: "샘플 작성자",
+      eventType: "page-update", title: "샘플 작성자 님이 페이지를 업데이트했습니다", subjectTitle: `샘플 문서 ${i}`,
+      url: `https://team.example.invalid/wiki/spaces/DEMO/pages/${100 + i}`, timestamp: new Date(started + seconds * 1000).toISOString(), read: i === 1,
+    })) };
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
+  });
+  await waitFor(() => page.locator(".bundle-title").innerText().then(text => text.includes("페이지 업데이트 4개")), "Confluence multi-page bundle");
+  assert.match(await page.locator(".bundle-note").innerText(), /2분 이내/);
+  await page.locator("[data-bundle]").click();
+  assert.equal(await page.locator(".bundle-children .notification:visible").count(), 4);
+  await page.locator(".bundle-children .open-notification").first().click();
+  assert.equal((await app.evaluate(() => globalThis.bundleOpened)).at(-1), "https://team.example.invalid/wiki/spaces/DEMO/pages/103");
+  await page.getByRole("button", { name: "묶음 4개 모두 읽음으로 표시", exact: true }).click();
+  await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "Confluence bundle read");
+  assert.deepEqual((await app.evaluate(() => globalThis.bundleWrites)).at(-1).ids, ["cf-3", "cf-2", "cf-1", "cf-0"]);
+  await page.keyboard.press("j");await page.keyboard.press("Enter");
+  assert.equal(await page.locator(".bundle-children .notification:visible").count(), 0);
+  await page.screenshot({ path: path.join(output, "12-confluence-bundle.png") });
+  await app.evaluate(() => { globalThis.bundleFixture = globalThis.jiraBundleFixture; });
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
     require("./electron/notification-service.cjs").NotificationService.prototype.markRead = globalThis.bundleReadOriginal;
@@ -356,7 +379,7 @@ try {
     NotificationService.prototype.refreshOnOpen = () => new Promise(resolve => { globalThis.finishWorkFeed = resolve; });
     const issue = (key, patch = {}) => ({ key, title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
     globalThis.workFixture = { loaded: true, online: true, accounts: [
-      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424"), issue("DEMO-999", { assignedToMe: false, statusCategory: "done", status: "완료" })] },
+      { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { referencedByMe: true }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
       { accountId: "work-gitlab", provider: "gitlab", lastSyncAt: Date.now(), mergeRequests: [
         { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
         { id: "unlinked", accountId: "work-gitlab", iid: 2, project: "example-ds", title: "Standalone MR", url: "https://git.example.invalid/team/web/-/merge_requests/2", linkedKeys: [], reviewerAssigned: true, reviewState: "unknown" },
@@ -382,6 +405,8 @@ try {
   await page.screenshot({ path: path.join(output, "10-work-my-turn.png") });
   await page.locator('[data-work-mode="tickets"]').click();
   assert.equal(await page.locator(".work-card").count(), 3);
+  assert.match(await page.locator(".workboard").innerText(), /내 관계 · 보고자/);
+  assert.match(await page.locator(".workboard").innerText(), /참조자/);
   const workCard = page.locator('[data-work-card="https://team.example.invalid:DEMO-2424"]');
   await workCard.getByRole("button", { name: "티켓 열기", exact: true }).click();
   assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-2424"]);
@@ -530,12 +555,14 @@ try {
           "bulk read",
           "contextual unread toggle and product filter",
           "30-second comment bundle, expand and original links",
+          "two-minute Confluence multi-page bundle, original links, group read and keyboard",
           "explicit bundle read/unread and keyboard navigation",
           "refresh icon continuity and busy state",
           "stable empty inbox during background sync and initial loading",
           "work cards link exact Jira keys, MR state and original events",
           "my turn keeps assigned work after reading notifications and opens without marking read",
           "work loading, search, unknown review state and retained cards on partial failure",
+          "reporter and cc reference relationships are distinct from assignee actions",
           "offline/error state",
           "XSS escaping",
           "settings persistence",

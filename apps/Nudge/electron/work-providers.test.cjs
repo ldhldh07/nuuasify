@@ -8,11 +8,17 @@ const jira = { id: "a", provider: "atlassian", baseUrl: "https://home.atlassian.
 test("Jira uses scoped-token gateway, constrained keys and cursor pagination without requesting extra user scopes", async () => {
   const calls = [];
   const providers = createProviders(async (url, options) => {
+    if (url.pathname.endsWith("/field")) return new Response(JSON.stringify([
+      { id: "customfield_123", name: "cc.참조자", schema: { type: "array", items: "user" } },
+      { id: "customfield_456", name: "참조 문서", schema: { type: "string" } },
+    ]));
     calls.push({ url, options });
     assert.equal(url.origin, "https://api.atlassian.com");
     assert.match(url.pathname, /^\/ex\/jira\/cloud\/rest\/api\/3\/search\/jql$/);
     assert.ok(!url.searchParams.get("jql").includes("injection"));
-    return new Response(JSON.stringify({ issues: [{ id: calls.length, key: `DEMO-${calls.length}`, fields: { summary: "Task", assignee: { accountId: "me" }, status: { name: "In progress", statusCategory: { key: "indeterminate" } } } }], isLast: calls.length === 2, nextPageToken: calls.length === 1 ? "next" : undefined }));
+    assert.ok(url.searchParams.get("fields").includes("customfield_123"));
+    assert.ok(!url.searchParams.get("fields").includes("customfield_456"));
+    return new Response(JSON.stringify({ issues: [{ id: calls.length, key: `DEMO-${calls.length}`, fields: { summary: "Task", assignee: { accountId: "me" }, reporter: { accountId: calls.length === 2 ? "me" : "other" }, customfield_123: calls.length === 1 ? [{ accountId: "me" }] : null, watches: { isWatching: calls.length === 2 }, status: { name: "In progress", statusCategory: { key: "indeterminate" } } } }], isLast: calls.length === 2, nextPageToken: calls.length === 1 ? "next" : undefined }));
   });
   const result = await providers.work(jira, ["DEMO-42", "DEMO-42", "injection) OR text ~ secret"]);
   assert.equal(calls.length, 2);
@@ -20,8 +26,21 @@ test("Jira uses scoped-token gateway, constrained keys and cursor pagination wit
   assert.equal(calls[0].options.redirect, "error");
   assert.equal(result.issues.length, 2);
   assert.equal(result.issues[0].assignedToMe, true);
+  assert.equal(result.issues[0].referencedByMe, true);
+  assert.equal(result.issues[0].reportedByMe, false);
+  assert.equal(result.issues[0].watching, false);
+  assert.equal(result.issues[1].referencedByMe, false);
+  assert.equal(result.issues[1].reportedByMe, true);
+  assert.equal(result.issues[1].watching, true);
   assert.equal(result.issues[0].url, "https://team.atlassian.net/browse/DEMO-1");
   assert.ok(!JSON.stringify(result).includes(jira.token));
+});
+test("restricted reference field discovery remains explicitly unknown without blocking ordinary ticket roles", async () => {
+  const providers = createProviders(async url => url.pathname.endsWith("/field")
+    ? new Response("{}", { status: 403, headers: { "Content-Type": "application/json" } })
+    : new Response(JSON.stringify({ isLast: true, issues: [{ id: 1, key: "DEMO-1", fields: { reporter: { accountId: "me" }, watches: { isWatching: true } } }] })));
+  const issue = (await providers.work(jira)).issues[0];
+  assert.equal(issue.referenceKnown, false);assert.equal(issue.reportedByMe, true);assert.equal(issue.referencedByMe, false);
 });
 test("ADF links accept only real HTTPS Figma/Confluence hosts and exact issue keys", () => {
   const link = url => ({ type: "inlineCard", attrs: { url } });

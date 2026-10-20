@@ -105,3 +105,19 @@ test("independent bursts remain separate and filtering counts original notificat
   assert.equal(visibleNotifications(input, { query: "DEMO-2424" }).length, 4);
   assert.equal(bundleNotifications(visibleNotifications(input.map((item, i) => ({ ...item, read: i === 0 })), {}))[1].kind, undefined);
 });
+function pageUpdate(id, seconds, patch = {}) {
+  return { ...comment(id, seconds), product: "confluence", title: "발신자 님이 페이지를 업데이트했습니다", subjectTitle: `문서 ${id}`, eventType: "page-update", url: `https://team.example.invalid/wiki/spaces/DEMO/pages/${100 + Number(id)}`, ...patch };
+}
+test("Confluence keeps different pages in a fixed two-minute burst and preserves links and read states", () => {
+  const original = [pageUpdate("1", 0), pageUpdate("2", .1, { read: true }), pageUpdate("3", 50), pageUpdate("4", 74), pageUpdate("5", 121), pageUpdate("6", 190)];
+  const before = structuredClone(original);
+  const result = bundleNotifications(original);
+  assert.equal(result.length, 2);assert.deepEqual(result.map(item => item.items.length), [2, 4]);
+  const group = result[1];assert.equal(group.kind, "confluence-bundle");assert.equal(group.spaceKey, "DEMO");assert.equal(group.windowMs, 120000);
+  assert.equal(group.unreadCount, 3);assert.equal(group.items[0].url, original[3].url);assert.deepEqual(original, before);
+});
+test("Confluence separates actors, spaces, sites, accounts, event kinds and missing metadata", () => {
+  for (const patch of [{ accountId: "other" }, { actorName: "다른 발신자" }, { actorName: "" }, { eventType: "mention" }, { category: "personal" }, { title: "페이지에서 언급했습니다" }, { url: "https://team.example.invalid/wiki/spaces/OTHER/pages/102" }, { url: "https://other.example.invalid/wiki/spaces/DEMO/pages/102" }, { timestamp: "unknown" }]) {
+    assert.equal(bundleNotifications([pageUpdate("1", 0), pageUpdate("2", 1, patch)]).length, 2);
+  }
+});

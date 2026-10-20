@@ -1,3 +1,4 @@
+export const RELATIONSHIP_LABELS = { assignee: "담당자", reporter: "보고자", reference: "참조자", watcher: "지켜보는 중" };
 function jiraReference(value) {
   try {
     const url = new URL(value);
@@ -14,7 +15,7 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
   const cards = new Map();
   const ensure = reference => {
     if (!cards.has(reference.id)) cards.set(reference.id, { ...reference, title: reference.key,
-      issue: null, notifications: [], mergeRequests: [], actions: [], updatedAt: "" });
+      issue: null, notifications: [], mergeRequests: [], actions: [], relationships: [], updatedAt: "" });
     return cards.get(reference.id);
   };
   for (const account of work.accounts || []) for (const issue of account.issues || []) {
@@ -22,6 +23,9 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
     if (!reference) continue;
     const card = ensure(reference);
     card.issue = issue; card.title = issue.title; card.updatedAt = issue.updatedAt;
+    for (const [kind, present] of [["assignee", issue.assignedToMe], ["reporter", issue.reportedByMe], ["reference", issue.referencedByMe], ["watcher", issue.watching]]) {
+      if (present && !card.relationships.includes(kind)) card.relationships.push(kind);
+    }
     if (issue.assignedToMe && issue.statusCategory !== "done" && !card.actions.some(a => a.kind === "assigned")) {
       card.actions.push({ kind: "assigned", label: "내 담당 업무" });
     }
@@ -43,7 +47,7 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
     const action = reviewAction(mr);
     if (!matches.length) {
       const id = `mr:${mr.accountId}:${mr.id}`;
-      cards.set(id, { id, key: "", title: mr.title, issue: null, notifications: [], mergeRequests: [mr], actions: action ? [action] : [], updatedAt: mr.updatedAt });
+      cards.set(id, { id, key: "", title: mr.title, issue: null, notifications: [], mergeRequests: [mr], actions: action ? [action] : [], relationships: [], updatedAt: mr.updatedAt });
     } else for (const card of matches) {
       card.mergeRequests.push(mr);
       if (action && !card.actions.some(a => a.kind === "review")) card.actions.push(action);
@@ -57,6 +61,6 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
   const normalized = query.trim().toLowerCase();
   return { total: all.length, mine: all.filter(card => card.actions.length).length,
     cards: all.filter(card => (mode !== "mine" || card.actions.length) && (!normalized ||
-      [card.key, card.title, card.issue?.assignee, ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized))),
+      [card.key, card.title, card.issue?.assignee, ...card.relationships.map(kind => RELATIONSHIP_LABELS[kind]), ...card.mergeRequests.flatMap(mr => [mr.title, mr.project])].join(" ").toLowerCase().includes(normalized))),
   };
 }

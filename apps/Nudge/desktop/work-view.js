@@ -1,5 +1,5 @@
 import { escapeHtml as html, timeAgo } from "./inbox-model.js";
-import { buildWorkboard } from "./work-model.js";
+import { buildWorkboard, RELATIONSHIP_LABELS } from "./work-model.js";
 
 const pipelineLabels = { success: "빌드 성공", failed: "빌드 실패", running: "빌드 중", pending: "빌드 대기", canceled: "빌드 취소", skipped: "빌드 생략", manual: "수동 작업 대기" };
 function link(label, url, className = "work-link") {
@@ -7,10 +7,12 @@ function link(label, url, className = "work-link") {
 }
 function cardView(card, expanded) {
   const issue = card.issue;
+  const directRoles = card.relationships.filter(kind => kind !== "watcher");
+  const roles = directRoles.length ? directRoles : card.relationships;
   return `<article class="work-card" data-work-card="${html(card.id)}">
     <div class="work-card-heading"><strong class="work-key">${html(card.key || "연결 티켓 없는 MR")}</strong>${issue ? `<span class="work-status ${issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
     <h2 class="work-title">${html(card.title)}</h2>
-    ${issue ? `<p class="work-meta">${html(issue.assignee)}${issue.priority ? ` · ${html(issue.priority)}` : ""}</p>` : ""}
+    ${issue ? `<p class="work-meta"><strong>내 관계 · ${roles.length ? roles.map(kind => html(RELATIONSHIP_LABELS[kind])).join(" · ") : issue.referenceKnown === false ? "일부 미확인" : "알림으로 연결됨"}</strong></p><p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? ` · 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${card.mergeRequests.map(mr => `<div class="work-mr">${link(`${mr.project} !${mr.iid}`, mr.url)}<span>${mr.draft ? "초안 · " : ""}${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}</div>`).join("")}
     <div class="work-links">${link("티켓 열기", card.url)}${(issue?.links || []).map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}${card.notifications.length ? `<button class="work-link" data-work-expand="${html(card.id)}" aria-expanded="${expanded}">알림 ${card.notifications.length}${card.unread ? ` · 미읽음 ${card.unread}` : ""} ${expanded ? "접기" : "펼치기"}</button>` : ""}</div>

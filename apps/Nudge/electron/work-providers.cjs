@@ -33,14 +33,32 @@ function documentLinks(description) {
 }
 
 function createWorkProvider(request) {
+  const referenceFields = new Map();
+  async function references(account) {
+    const cache = referenceFields.get(account.siteCloudId);
+    if (cache && Date.now() - cache.at < 3600000) return cache;
+    try {
+      const fields = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/field`, { baseUrl: "https://api.atlassian.com" });
+      if (!Array.isArray(fields)) throw new Error("Jira 관계 필드를 확인하지 못했어요.");
+      const ids = fields.filter(field => /참조/.test(field.name || "") && /^customfield_\d+$/.test(field.id)
+        && (field.schema?.type === "user" || (field.schema?.type === "array" && field.schema?.items === "user"))).map(field => field.id);
+      const result = { ids, known: true, at: Date.now() };
+      referenceFields.set(account.siteCloudId, result);
+      return result;
+    } catch (cause) {
+      if (![401, 403, 404].includes(cause.status)) throw cause;
+      return { ids: [], known: false };
+    }
+  }
   async function jira(account, keys) {
+    const reference = await references(account);
     const validKeys = [...new Set(keys.filter(key => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))].slice(0, 40);
     const jql = `(assignee = currentUser() AND statusCategory != Done)${validKeys.length ? ` OR key IN (${validKeys.join(",")})` : ""} ORDER BY updated DESC`;
     const issues = new Map();
     let nextPageToken;
     let truncated = false;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const params = new URLSearchParams({ jql, maxResults: "100", fields: "summary,status,assignee,priority,updated,description" });
+      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
       if (nextPageToken) params.set("nextPageToken", nextPageToken);
       const result = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/search/jql?${params}`, { baseUrl: "https://api.atlassian.com" });
       if (!Array.isArray(result?.issues)) throw new Error("Jira 업무 응답 형식이 예상과 달라요.");
@@ -53,6 +71,12 @@ function createWorkProvider(request) {
           statusCategory: fields.status?.statusCategory?.key || "unknown",
           assignee: fields.assignee?.displayName || "담당자 없음",
           assignedToMe: Boolean(account.userId && fields.assignee?.accountId === account.userId),
+          reportedByMe: Boolean(account.userId && fields.reporter?.accountId === account.userId),
+          referencedByMe: Boolean(account.userId && reference.ids.some(id => {
+            const users = Array.isArray(fields[id]) ? fields[id] : [fields[id]];
+            return users.some(user => user?.accountId === account.userId);
+          })),
+          watching: fields.watches?.isWatching === true, referenceKnown: reference.known,
           priority: fields.priority?.name || "", updatedAt: fields.updated || "",
           url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
           links: documentLinks(fields.description),
