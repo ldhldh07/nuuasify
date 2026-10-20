@@ -3,6 +3,7 @@ import {
   PRODUCTS,
   visibleNotifications,
   groupNotifications,
+  orderProducts,
   bundleNotifications,
   isNotificationBundle,
   escapeHtml as html,
@@ -118,9 +119,9 @@ function bundleRow(bundle) {
 }
 function visibleRows(group) {
   if (state.collapsed.has(group.key)) return [];
-  return bundleNotifications(group.items).flatMap(item => isNotificationBundle(item)
+  return group.accounts.flatMap(account => bundleNotifications(account.items).flatMap(item => isNotificationBundle(item)
     ? [item, ...(state.expandedBundles.has(bundleKey(item)) ? item.items : [])]
-    : [item]);
+    : [item]));
 }
 function inboxLoading() {
   return isInitialInboxLoading(snapshot(), { hydrated: state.hydrated, demo: Boolean(state.demo) });
@@ -133,23 +134,16 @@ function inbox() {
   let result = state.demo
     ? '<div class="demo-notice">샘플 알림이에요. 실제 서비스에 연결되어 있지 않습니다.</div>'
     : "";
-  result += groups
-    .map(
-      (
-        account,
-      ) => `<section class="account-group"><div class="account-header"><span class="avatar">${html(account.name?.slice(0, 1).toUpperCase() || "N")}</span><span class="account-name">${html(account.name)}</span><span class="count">${!account.lastSyncAt && !state.demo ? "—" : account.unread}</span>${account.syncing ? '<span class="account-status">동기화 중</span>' : ""}</div>
-    ${account.error ? `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${html(account.error)}</p>` : ""}
-    ${account.truncated ? '<div class="demo-notice">최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>' : ""}
-    ${account.groups
-      .map((group) => {
-        const collapsed = state.collapsed.has(group.key);
-        const renderedItems = bundleNotifications(group.items).map(item =>
-          isNotificationBundle(item) ? bundleRow(item) : notificationRow(item));
-        return `<button class="product-header ${collapsed ? "collapsed" : ""}" data-group="${html(group.key)}" aria-expanded="${!collapsed}">${productIcon(group.product)}<span>${PRODUCTS[group.product]?.name || html(group.product)}</span><span class="group-count">${group.items.length}</span>${icon("chevron")}</button><div ${collapsed ? "hidden" : ""}>${renderedItems.join("")}</div>`;
-      })
-      .join("")}</section>`,
-    )
-    .join("");
+  result += current.accounts.map(account => `${account.error ? `<p class="error-message">${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${html(account.name)} · ${html(account.error)}</p>` : ""}${account.truncated ? `<div class="demo-notice">${html(account.name)} · 최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>` : ""}`).join("");
+  result += groups.map(group => {
+    const collapsed = state.collapsed.has(group.key);
+    const multipleAccounts = current.accounts.filter(account => account.provider === (group.product === "gitlab" ? "gitlab" : "atlassian")).length > 1;
+    const accountRows = group.accounts.map(account => {
+      const host = account.baseUrl ? new URL(account.baseUrl).host : "";
+      return `<section class="account-group">${multipleAccounts ? `<div class="account-header"><span class="account-name">${html(account.name)}</span>${host ? `<span class="account-host">${html(host)}</span>` : ""}</div>` : ""}${bundleNotifications(account.items).map(item => isNotificationBundle(item) ? bundleRow(item) : notificationRow(item)).join("")}</section>`;
+    }).join("");
+    return `<section class="product-group"><button class="product-header ${collapsed ? "collapsed" : ""}" data-group="${html(group.key)}" aria-expanded="${!collapsed}">${productIcon(group.product)}<span>${PRODUCTS[group.product]?.name || html(group.product)}</span><span class="group-count">${group.items.length}</span>${icon("chevron")}</button><div ${collapsed ? "hidden" : ""}>${accountRows}</div></section>`;
+  }).join("");
   if (!items.length && !current.accounts.some((account) => account.error)) {
     result += inboxLoading()
       ? skeletonList("inbox", "알림을 가져오고 있어요")
@@ -183,12 +177,10 @@ function accounts() {
     <button class="primary" data-action="connect" style="margin-top:14px">+ 계정 추가</button></section>`;
 }
 function filters() {
-  const available = [
-    ...new Set(snapshot().notifications.map((item) => item.product)),
-  ];
+  const available = orderProducts(snapshot().notifications.map((item) => item.product));
   const products = available.length
     ? available
-    : ["jira", "confluence", "gitlab"];
+    : ["jira", "gitlab", "confluence"];
   return `<section class="page-section"><h2 class="section-heading">제품 필터</h2><p class="section-note">선택하지 않으면 모든 제품을 표시합니다.</p>${products.map((key) => `<label class="filter-option"><input type="checkbox" data-product="${key}" ${state.products.includes(key) ? "checked" : ""} />${productIcon(key)}${PRODUCTS[key]?.name || key}</label>`).join("")}<button class="secondary" data-action="apply-filter">목록 보기</button><button class="text-button" data-action="clear-filter">초기화</button></section>`;
 }
 function render() {
@@ -528,10 +520,7 @@ document.addEventListener("keydown", (event) => {
   if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName))
     return;
   if (state.view !== "inbox") return;
-  const items = groupNotifications(snapshot().accounts, selection()).flatMap(
-    (account) =>
-      account.groups.flatMap(visibleRows),
-  );
+  const items = groupNotifications(snapshot().accounts, selection()).flatMap(visibleRows);
   const index = items.findIndex(
     (item) => state.focusedKey === `${item.accountId}:${item.id}`,
   );

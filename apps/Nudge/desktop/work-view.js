@@ -8,7 +8,7 @@ function link(label, url, className = "work-link") {
   return url ? `<button class="${className}" data-work-url="${html(url)}">${html(label)}</button>` : "";
 }
 function disclosure(label, cardId, expanded) {
-  return `<button class="work-disclosure" data-work-expand="${html(cardId)}" aria-expanded="${expanded}"><span>${html(label)}</span>${icon("chevron")}</button>`;
+  return `<button class="work-disclosure" data-work-expand="${html(cardId)}" aria-expanded="${expanded}"${label ? "" : ' aria-label="알림 접기"'}>${label ? `<span class="work-disclosure-label">${html(label)}</span> ` : ""}<span class="work-disclosure-action">${expanded ? "접기" : "펼치기"}</span>${icon("chevron")}</button>`;
 }
 function mergeRequestView(mr) {
   const status = mr.draft ? "초안" : { opened: "열림", merged: "병합됨", closed: "닫힘" }[mr.state] || "상태 미확인";
@@ -25,8 +25,9 @@ function cardView(card, expanded) {
     ${card.followUp ? `<div class="work-followup"><strong>${html(card.followUp.label)}</strong><p>연결된 MR이 병합됐어요. 작업도 끝났다면 Jira 상태를 확인해 주세요.</p>${link("Jira 상태 확인", card.followUp.url)}</div>` : ""}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${card.mergeRequests.map(mergeRequestView).join("")}
-    ${issue?.links?.length || card.notifications.length ? `<div class="work-links">${(issue?.links || []).map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}${card.notifications.length ? disclosure(`알림 ${card.notifications.length}${card.unread ? ` · 미읽음 ${card.unread}` : ""} ${expanded ? "접기" : "펼치기"}`, card.id, expanded) : ""}</div>` : ""}
-    ${expanded ? `<div class="work-events">${card.notifications.map(item => `<div>${link(item.title, item.url, "work-event-link")}<small>${html(item.actorName || "")}${item.actorName ? " · " : ""}${timeAgo(item.timestamp)}</small></div>`).join("")}${disclosure("알림 접기", card.id, true)}</div>` : ""}
+    ${issue?.links?.length ? `<div class="work-links">${issue.links.map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}</div>` : ""}
+    ${card.notifications.length ? `<div class="work-disclosure-row">${disclosure(`알림 ${card.notifications.length}개${card.unread ? ` · 미읽음 ${card.unread}` : ""}`, card.id, expanded)}</div>` : ""}
+    ${expanded ? `<div class="work-events">${card.notifications.map(item => `<div>${link(item.title, item.url, "work-event-link")}<small>${html(item.actorName || "")}${item.actorName ? " · " : ""}${timeAgo(item.timestamp)}</small></div>`).join("")}${disclosure("", card.id, true)}</div>` : ""}
   </article>`;
 }
 export function renderWorkboard(work, notifications, { mode, query, busy, error, expanded }) {

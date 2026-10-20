@@ -345,6 +345,7 @@ h2 {
 .account-name {
   font-weight: 600;
 }
+.account-host { color: var(--color-text-muted); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-header .count {
   margin-left: 0;
   font-size: 9px;
@@ -359,16 +360,17 @@ h2 {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  background: var(--color-surface);
+  padding: 9px 12px;
+  background: var(--color-surface-light);
   border-bottom: 1px solid var(--color-line);
   font-weight: 600;
-  font-size: 10px;
+  font-size: 11px;
   text-align: left;
 }
 .product-header:hover {
-  background: var(--color-brand-soft);
+  background: var(--color-surface-hover);
 }
+.product-group + .product-group { border-top: 6px solid var(--color-canvas); }
 .product-header .icon {
   margin-left: auto;
   width: 12px;
@@ -547,12 +549,14 @@ h2 {
 .work-links { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .work-link { background: var(--color-surface); color: var(--color-brand-label); padding: 5px 7px; border-radius: 4px; font-size: 9px; text-align: left; overflow-wrap: anywhere; }
 .work-link:hover { background: var(--color-surface-hover); }
-.work-disclosure { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 4px 0; background: none; color: var(--color-text-muted); font-size: 10px; font-weight: 500; line-height: 1.4; text-align: left; }
+.work-disclosure-row { margin-top: 9px; border-top: 1px solid var(--color-line); }
+.work-disclosure { display: flex; width: 100%; justify-content: flex-end; align-items: center; gap: 5px; min-height: 30px; padding: 7px 0; background: none; color: var(--color-text-muted); font-size: 10px; font-weight: 500; line-height: 1.4; text-align: left; }
+.work-disclosure-label { margin-right: auto; font-weight: 600; }
 .work-disclosure:hover { color: var(--color-brand-label); }
-.work-disclosure:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.work-disclosure:hover .work-disclosure-action { text-decoration: underline; text-underline-offset: 3px; }
 .work-disclosure .icon { width: 13px; height: 13px; flex-shrink: 0; transform: rotate(90deg); }
 .work-disclosure[aria-expanded="true"] .icon { transform: rotate(270deg); }
-.work-events { margin-top: 9px; border-top: 1px solid var(--color-line); }
+.work-events { padding-top: 1px; }
 .work-events > div { padding-top: 8px; }
 .work-event-link { padding: 0; font-size: 10px; line-height: 1.5; text-align: left; overflow-wrap: anywhere; }
 .work-event-link:hover { text-decoration: underline; }

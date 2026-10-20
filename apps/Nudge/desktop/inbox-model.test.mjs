@@ -29,8 +29,16 @@ test("search/read/product filters compose without mixing accounts", () => {
     ["1"],
   );
   const groups = groupNotifications([{ id: "a" }, { id: "b" }], items);
-  assert.equal(groups[0].groups[0].items[0].id, "1");
-  assert.equal(groups[1].groups[0].items[0].id, "2");
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].product, "jira");
+  assert.equal(groups[0].accounts[0].items[0].id, "1");
+  assert.equal(groups[0].accounts[1].items[0].id, "2");
+  const ordered = groupNotifications([{ id: "b" }, { id: "a" }], [
+    { ...items[0], product: "confluence" }, { ...items[1], product: "gitlab" }, ...items,
+    { ...items[0], accountId: "disconnected", product: "unknown" },
+  ]);
+  assert.deepEqual(ordered.map(group => group.product), ["jira", "gitlab", "confluence"]);
+  assert.deepEqual(ordered[0].accounts.map(account => account.id), ["b", "a"]);
 });
 test("disconnected/demo/failed states never claim successful synchronization", () => {
   assert.equal(syncLabel({ accounts: [], online: true }), "연결된 계정 없음");
@@ -47,9 +55,9 @@ test("background sync does not add empty account headers or move visible notific
       { id: "a", name: "테스트 사용자", syncing, lastSyncAt: 1000 },
       { id: "b", name: "테스트 사용자", syncing, lastSyncAt: 1000 },
     ];
-    assert.deepEqual(groupNotifications(accounts, original).map(account => account.id), ["a"]);
+    assert.deepEqual(groupNotifications(accounts, original).flatMap(group => group.accounts.map(account => account.id)), ["a"]);
     assert.equal(groupNotifications(accounts, []).length, 0);
-    assert.equal(groupNotifications(accounts.map(account => ({ ...account, error: "접근 거부" })), []).length, 2);
+    assert.equal(groupNotifications(accounts.map(account => ({ ...account, error: "접근 거부" })), []).length, 0);
   }
 });
 test("remote text cannot become markup in the inbox", () => {

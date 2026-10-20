@@ -1,9 +1,13 @@
 export const PRODUCTS = {
   jira: { name: "Jira", color: "#0c66e4", glyph: "J" },
+  gitlab: { name: "GitLab", color: "#d94f00", glyph: "G" },
   confluence: { name: "Confluence", color: "#2684ff", glyph: "C" },
   bitbucket: { name: "Bitbucket", color: "#0052cc", glyph: "B" },
-  gitlab: { name: "GitLab", color: "#d94f00", glyph: "G" },
 };
+const productPriority = new Map(Object.keys(PRODUCTS).map((product, index) => [product, index]));
+export function orderProducts(products) {
+  return [...new Set(products)].sort((a, b) => (productPriority.get(a) ?? 99) - (productPriority.get(b) ?? 99) || a.localeCompare(b));
+}
 export function visibleNotifications(
   items,
   { query = "", unreadOnly = true, products = [], accountId = "" },
@@ -86,23 +90,20 @@ export function bundleNotifications(items) {
   }).sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0));
 }
 export function groupNotifications(accounts, items) {
-  return accounts
-    .map((account) => {
-      const entries = items.filter((item) => item.accountId === account.id);
-      const productKeys = [...new Set(entries.map((item) => item.product))];
-      return {
+  const connected = new Set(accounts.map(account => account.id));
+  const entries = items.filter(item => connected.has(item.accountId));
+  return orderProducts(entries.map(item => item.product)).map(product => {
+    const productItems = entries.filter(item => item.product === product);
+    return {
+      product,
+      key: `product:${product}`,
+      items: productItems,
+      accounts: accounts.map(account => ({
         ...account,
-        unread: entries.filter((item) => !item.read).length,
-        groups: productKeys.map((product) => ({
-          product,
-          key: `${account.id}:${product}`,
-          items: entries.filter((item) => item.product === product),
-        })),
-      };
-    })
-    .filter(
-      (account) => account.groups.length || account.error,
-    );
+        items: productItems.filter(item => item.accountId === account.id),
+      })).filter(account => account.items.length),
+    };
+  });
 }
 export function escapeHtml(value) {
   return String(value ?? "").replace(

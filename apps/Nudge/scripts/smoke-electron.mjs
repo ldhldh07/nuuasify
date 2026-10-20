@@ -145,7 +145,9 @@ try {
   await page.getByRole("button", { name: /샘플 알림으로/ }).click();
   assert.equal(await page.locator(".product-header").count(), 3);
   assert.equal(await page.locator(".notification").count(), 5);
-  assert.equal(await page.locator(".account-group").count(), 2);
+  assert.equal(await page.locator(".account-group").count(), 3);
+  assert.equal(await page.locator(".account-header").count(), 0);
+  assert.deepEqual(await page.locator(".product-header").evaluateAll(headers => headers.map(header => header.dataset.group)), ["product:jira", "product:gitlab", "product:confluence"]);
   assert.doesNotMatch(await page.locator("body").innerText(), /mattermost/i);
   assert.match(await page.locator("#syncStatus").innerText(), /데모/);
   await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
@@ -173,8 +175,11 @@ try {
   await page.getByRole("button", { name: "검색", exact: true }).click();
   await page.keyboard.press("j");
   assert.equal(await page.locator(".notification.keyboard-focus").count(), 1);
+  assert.equal(await page.locator(".notification.keyboard-focus").getAttribute("data-item-id"), "demo-0");
   await page.keyboard.press("j");
-  assert.equal(await page.locator(".notification.keyboard-focus").count(), 1);
+  assert.equal(await page.locator(".notification.keyboard-focus").getAttribute("data-item-id"), "demo-1");
+  await page.keyboard.press("j");
+  assert.equal(await page.locator(".notification.keyboard-focus").getAttribute("data-item-id"), "demo-3");
   await page
     .getByRole("button", { name: "읽음으로 표시", exact: true })
     .first()
@@ -229,6 +234,17 @@ try {
     await page.locator("#syncStatus").innerText(),
     /연결된 계정 없음/,
   );
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+      accounts: ["one", "two"].map(id => ({ id, name: "Same user", provider: "gitlab", baseUrl: `https://${id}.example.invalid`, lastSyncAt: 1234 })),
+      notifications: ["one", "two"].map(id => ({ id, accountId: id, product: "gitlab", title: `Review ${id}`, read: false, timestamp: new Date().toISOString() })),
+      online: true,
+    });
+  });
+  await waitFor(() => page.locator(".account-header").count().then(count => count === 2), "multiple accounts are disambiguated under one service");
+  assert.equal(await page.locator(".product-header").count(), 1);
+  assert.deepEqual(await page.locator(".account-host").allTextContents(), ["one.example.invalid", "two.example.invalid"]);
+  await page.screenshot({ path: path.join(output, "19-multi-account-service.png") });
   await app.evaluate(async ({ BrowserWindow }) => {
     BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
       accounts: [
@@ -268,6 +284,12 @@ try {
   assert.match(await page.locator("#syncStatus").innerText(), /오프라인/);
   assert.match(await page.locator("#content .error-message").innerText(), /^GitLab · /);
   await page.screenshot({ path: path.join(output, "05-offline-error.png") });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+    accounts: [{ id: "unavailable", name: "Test", provider: "gitlab", error: "서비스에 연결할 수 없어요." }],
+    notifications: [], online: true,
+  }));
+  await waitFor(() => page.locator("#content .error-message").innerText().then(text => text.includes("서비스에 연결할 수 없어요")), "connection errors remain visible without any service rows");
+  assert.equal(await page.locator(".product-header").count(), 0);
   // Cached empty inboxes keep the same layout throughout background polling.
   for (const syncing of [false, true, false]) {
     await app.evaluate(({ BrowserWindow }, syncing) => {
@@ -465,13 +487,19 @@ try {
   assert.equal(await workCard.getByRole("button", { name:"연결 댓글", exact:true }).count(),0);
   assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(2), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
-  const workDisclosure = workCard.locator(".work-links [data-work-expand]");
+  const workDisclosure = workCard.locator(".work-disclosure-row [data-work-expand]");
   assert.equal(await workDisclosure.getAttribute("aria-expanded"), "false");
   assert.deepEqual(await workDisclosure.evaluate(el => ({
     background: getComputedStyle(el).backgroundColor,
     border: getComputedStyle(el).borderTopWidth,
     arrow: getComputedStyle(el.querySelector("svg")).transform,
   })), { background: "rgba(0, 0, 0, 0)", border: "0px", arrow: "matrix(0, 1, -1, 0, 0, 0)" });
+  await workDisclosure.hover();
+  assert.deepEqual(await workDisclosure.evaluate(el => ({
+    label: getComputedStyle(el.querySelector(".work-disclosure-label")).textDecorationLine,
+    action: getComputedStyle(el.querySelector(".work-disclosure-action")).textDecorationLine,
+    separated: el.querySelector(".work-disclosure-action").getBoundingClientRect().left > el.querySelector(".work-disclosure-label").getBoundingClientRect().right + 20,
+  })), { label: "none", action: "underline", separated: true });
   await page.keyboard.press("Tab");
   await workDisclosure.focus();
   assert.equal(await workDisclosure.evaluate(el => el.matches(":focus-visible")), true);
