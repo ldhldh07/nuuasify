@@ -1,0 +1,37 @@
+/* Charcoal app theme based on NUUA NDS secondary and neutral color values. */
+:root {
+  --color-brand: #35383b;
+  --color-brand-soft: color-mix(in oklch, #fff 90%, var(--color-brand));
+  --color-brand-tint: color-mix(in oklch, #fff 96%, var(--color-brand));
+  --color-brand-label: #35383b;
+  --color-brand-hover: color-mix(in srgb, var(--color-brand) 88%, #000);
+  --color-secondary: #35383b;
+
+  --color-canvas: #fff;
+  --color-surface-base: color-mix(in oklch, #999 90%, var(--color-brand));
+  --color-surface-light: color-mix(in oklch, #fff 92%, var(--color-surface-base));
+  --color-surface: color-mix(in oklch, #fff 88%, var(--color-surface-base));
+  --color-surface-hover: color-mix(in oklch, #fff 84%, var(--color-surface-base));
+  --color-line: #e8eaed;
+  --color-line-strong: #d2d5db;
+  --color-control-off: #adb4bd;
+
+  --color-text: #1d1e20;
+  --color-text-muted: #4e5156;
+  --color-text-disabled: #b4b7bb;
+  --color-on-brand: #fff;
+  --color-on-brand-muted: color-mix(in srgb, #fff 80%, var(--color-brand));
+  --color-navigation-hover: #ffffff29;
+  --color-navigation-pressed: #ffffff1c;
+
+  --color-completed: #30c82d;
+  --color-warning: #fb9700;
+  --color-warning-soft: #fff5e5;
+  --color-warning-label: color-mix(in srgb, var(--color-warning) 45%, var(--color-secondary));
+  --color-error: #f30b35;
+  --color-error-soft: #fef3f5;
+  --color-error-label: color-mix(in srgb, var(--color-error) 86%, #000);
+  --color-overlay: #05050680;
+  --color-toast: #1d1e20cc;
+  --color-shadow: #05050626;
+}

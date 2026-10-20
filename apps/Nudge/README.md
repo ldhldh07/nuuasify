@@ -29,7 +29,7 @@ npm run smoke
 npm run dist -- --mac zip --arm64 -c.mac.identity=-
 ```
 
-마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.5.2-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
+마지막 명령은 Apple Silicon용 로컬 앱과 ZIP을 만듭니다. 산출물은 `dist/mac-arm64/nuuasify.app`, `dist/nuuasify-0.5.3-arm64.zip`입니다. Intel 빌드에는 `--x64`를 사용합니다. Developer ID 인증서와 notarization은 설정하지 않았습니다.
 
 ## 구조
 
@@ -102,7 +102,7 @@ macOS 팝오버는 panel이며 모든 Space 및 전체 화면에서 표시할 �
 
 ## NUUA/NDS 브랜드와 댓글 묶음
 
-홈페이지 https://www.nuua.ai/ko/ 의 아치형 n·반듯한 획을 참고한 별도 심볼을 앱/트레이/사이드바에 적용합니다. 색상은 사내 NDS의 primary #277FFD, label #1D1E20, line #E8EAED 등 실제 토큰을 사용합니다. 새로고침 아이콘은 직접 작성한 SVG 원형 화살표를 사용합니다. 사내 저장소에서 복사한 refresh path는 포함하지 않습니다.
+홈페이지 https://www.nuua.ai/ko/ 의 아치형 n·반듯한 획을 참고한 별도 심볼을 앱/트레이/사이드바에 적용합니다. 앱 내부는 사내 NDS의 secondary 차콜 #35383B, label #1D1E20, line #E8EAED를 기준으로 흰 본문과 연회색 선택 영역을 구성합니다. 내부 역할 토큰은 `desktop/theme.css`에서 관리하며, 외부 제품 식별색과 앱/메뉴바 아이콘은 별도로 유지합니다. 새로고침 아이콘은 직접 작성한 SVG 원형 화살표를 사용합니다. 사내 저장소에서 복사한 refresh path는 포함하지 않습니다.
 
 같은 계정·사이트·Jira 이슈·발신자·댓글 종류이며 첫 알림부터 30초 이내인 댓글은 `댓글 N개`로 접어 표시합니다. 0초/20초/40초 알림은 3개가 하나로 연결되지 않습니다. 발신자나 원본 댓글 링크를 모르면 묶지 않으며 언급/할당/상태 변경 알림도 별도 유지합니다. 현재 발신자 식별은 feed가 제공하는 표시 이름과 이벤트 메타데이터를 사용합니다. push ID나 자동 댓글 본문은 feed에 없어 같은 push라고 단정하지 않습니다.
 
