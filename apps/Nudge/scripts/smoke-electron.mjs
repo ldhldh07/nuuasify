@@ -465,10 +465,28 @@ try {
   assert.equal(await workCard.getByRole("button", { name:"연결 댓글", exact:true }).count(),0);
   assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(2), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
-  await workCard.locator("[data-work-expand]").click();
+  const workDisclosure = workCard.locator(".work-links [data-work-expand]");
+  assert.equal(await workDisclosure.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(await workDisclosure.evaluate(el => ({
+    background: getComputedStyle(el).backgroundColor,
+    border: getComputedStyle(el).borderTopWidth,
+    arrow: getComputedStyle(el.querySelector("svg")).transform,
+  })), { background: "rgba(0, 0, 0, 0)", border: "0px", arrow: "matrix(0, 1, -1, 0, 0, 0)" });
+  await page.keyboard.press("Tab");
+  await workDisclosure.focus();
+  assert.equal(await workDisclosure.evaluate(el => el.matches(":focus-visible")), true);
+  await workDisclosure.press("Enter");
   assert.equal(await workCard.locator(".work-events > div").count(), 4);
-  await workCard.getByRole("button", { name:"알림 접기", exact:true }).click();
+  assert.equal(await workDisclosure.getAttribute("aria-expanded"), "true");
+  const bottomDisclosure = workCard.getByRole("button", { name:"알림 접기", exact:true });
+  assert.deepEqual(await bottomDisclosure.evaluate(el => ({
+    background: getComputedStyle(el).backgroundColor,
+    arrow: getComputedStyle(el.querySelector("svg")).transform,
+  })), { background: "rgba(0, 0, 0, 0)", arrow: "matrix(0, -1, 1, 0, 0, 0)" });
+  await page.screenshot({ path: path.join(output, "18-work-text-disclosure.png") });
+  await bottomDisclosure.press("Space");
   assert.equal(await workCard.locator(".work-events").count(), 0);
+  assert.equal(await workDisclosure.getAttribute("aria-expanded"), "false");
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   if (await page.locator("#searchRow").isHidden()) await page.locator("#searchButton").click();
   await page.locator("#searchInput").fill("example-ds");
