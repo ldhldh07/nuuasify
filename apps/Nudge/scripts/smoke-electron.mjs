@@ -440,11 +440,11 @@ try {
   await workCard.locator(".work-title-link").click();
   assert.deepEqual(await app.evaluate(() => globalThis.workOpened), Array(3).fill("https://team.example.invalid/browse/DEMO-2424"));
   assert.equal(await workCard.locator(".work-mr").count(), 2);
-  assert.match(await workCard.innerText(), /댓글에서 연결/);
+  assert.doesNotMatch(await workCard.innerText(), /댓글에서 연결/);
   assert.match(await workCard.innerText(), /병합됨/);
   await workCard.getByRole("button", { name:"Linked MR", exact:true }).click();
-  await workCard.getByRole("button", { name:"연결 댓글", exact:true }).click();
-  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(3), ["https://git.example.invalid/team/web/-/merge_requests/1","https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"]);
+  assert.equal(await workCard.getByRole("button", { name:"연결 댓글", exact:true }).count(),0);
+  assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(3), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
   await workCard.locator("[data-work-expand]").click();
   assert.equal(await workCard.locator(".work-events > div").count(), 4);
@@ -604,7 +604,7 @@ try {
           "my turn keeps assigned work after reading notifications and opens without marking read",
           "work loading, search, unknown review state and retained cards on partial failure",
           "reporter and cc reference relationships are distinct from assignee actions",
-          "MR source, title, state, deduplication and original MR/comment links",
+          "MR title, state, deduplication and original MR links without provenance labels or comment buttons",
           "bottom collapse closes ticket notifications without remote writes",
           "work and pending reviews have separate tabs",
           "native reopen defaults to unread even when legacy setting is all",

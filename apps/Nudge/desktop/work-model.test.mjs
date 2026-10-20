@@ -55,7 +55,7 @@ test("explicit MR links join the right Jira site, deduplicate key matches and do
   assert.equal(board.cards[0].mergeRequests[0].source,'comment');
   assert.equal(board.cards[0].mergeRequests[0].title,'Historical fix');
   const view=renderWorkboard(data,[],{mode:'tickets',expanded:new Set()});
-  assert.match(view,/내 업무/);assert.match(view,/리뷰 요청/);assert.match(view,/댓글에서 연결/);assert.match(view,/병합됨/);assert.match(view,/연결 댓글/);
+  assert.match(view,/내 업무/);assert.match(view,/리뷰 요청/);assert.doesNotMatch(view,/댓글에서 연결/);assert.match(view,/병합됨/);assert.doesNotMatch(view,/연결 댓글/);
 });
 test("a directly linked MR stays available with unknown state if GitLab details are inaccessible",()=>{
   const data=work([issue('DEMO-1',{mergeRequestLinks:[{url:'https://git.example.com/a/b/-/merge_requests/7',iid:7,source:'comment'}]})]);

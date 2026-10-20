@@ -7,8 +7,7 @@ function link(label, url, className = "work-link") {
 }
 function mergeRequestView(mr) {
   const status = mr.draft ? "초안" : { opened: "열림", merged: "병합됨", closed: "닫힘" }[mr.state] || "상태 미확인";
-  const source = mr.source === "comment" ? "댓글에서 연결" : mr.source === "description" ? "설명에서 연결" : mr.source === "ticket-key" ? "티켓 키로 연결" : "GitLab에서 조회";
-  return `<div class="work-mr"><div class="work-mr-heading">${link(`${mr.project || "GitLab"} !${mr.iid}`, mr.url)}<span class="work-status">${html(status)}</span></div>${link(mr.title, mr.url, "work-mr-title")}<div class="work-mr-details"><span>${source}</span>${mr.commentUrl ? link("연결 댓글", mr.commentUrl) : ""}${mr.metadataKnown !== false ? `<span>${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}` : ""}</div></div>`;
+  return `<div class="work-mr"><div class="work-mr-heading">${link(`${mr.project || "GitLab"} !${mr.iid}`, mr.url)}<span class="work-status">${html(status)}</span></div>${link(mr.title, mr.url, "work-mr-title")}<div class="work-mr-details">${mr.metadataKnown !== false ? `<span>${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}` : ""}</div></div>`;
 }
 function cardView(card, expanded) {
   const issue = card.issue;
