@@ -123,3 +123,26 @@ test("comment throttling uses existing backoff and comment result caps are discl
   assert.equal((await providers.work(jira,[],{gitlabOrigins:['https://git.example.com']})).commentsLimited,true);
   limited=true;await assert.rejects(providers.work(jira,[],{gitlabOrigins:['https://git.example.com']}),error=>error.retryAfterMs===45000);
 });
+
+test("full context reads an arbitrary issue and latest comments through the Jira gateway with bounded plain text",async()=>{
+ const urls=[];
+ const providers=createProviders(async url=>{
+  urls.push(url);assert.equal(url.origin,"https://api.atlassian.com");
+  if(url.pathname.endsWith('/field'))return new Response('[]');
+  if(url.pathname.endsWith('/comment'))return new Response(JSON.stringify({total:70,comments:[{id:"9",author:{displayName:"Test",token:"nested-private"},body:{type:"doc",content:[{type:"text",text:"Context comment https://git.example.com/team/web/-/merge_requests/7"}]}}]}));
+  return new Response(JSON.stringify({id:42,key:"DEMO-42",fields:{summary:"Outside cached list",description:{type:"doc",content:[{type:"text",text:"x".repeat(25000)},{type:"inlineCard",attrs:{url:"https://www.figma.com/design/synthetic"}}]}}}));
+ });
+ const full=await providers.context(jira,"DEMO-42",{gitlabOrigins:["https://git.example.com"]});
+ assert.equal(full.issue.key,"DEMO-42");assert.equal(full.description.text.length,20000);assert.equal(full.description.truncated,true);
+ assert.equal(full.comments.items[0].authorName,"Test");assert.equal(full.comments.truncated,true);
+ assert.equal(full.issue.mergeRequestLinks[0].iid,7);assert.equal(full.issue.links[0].kind,"design");
+ assert.equal(urls.find(url=>url.pathname.endsWith('/comment')).searchParams.get('maxResults'),'50');
+ assert.ok(!JSON.stringify(full).includes("nested-private"));
+ await assert.rejects(providers.context(jira,"DEMO-1/../../"),/티켓 키/);
+});
+test("comment permissions are partial, while full-context rate limits propagate",async()=>{
+ let throttle=false;
+ const providers=createProviders(async url=>url.pathname.endsWith('/field')?new Response('[]'):url.pathname.endsWith('/comment')?new Response('{}',{status:throttle?429:403,headers:{'Content-Type':'application/json','Retry-After':'90'}}):new Response(JSON.stringify({id:1,key:'DEMO-1',fields:{}})));
+ assert.equal((await providers.context(jira,'DEMO-1')).comments.unavailable,true);
+ throttle=true;await assert.rejects(providers.context(jira,'DEMO-1'),cause=>cause.status===429 && cause.retryAfterMs===90000);
+});

@@ -1,6 +1,7 @@
 "use strict";
 
 const { mergeRequestLinks, mergeRequestReference } = require("./work-links.cjs");
+const { documentText } = require("./document-content.cjs");
 
 const ISSUE_KEY = /\b[A-Z][A-Z0-9_]*-\d+\b/g;
 const MAX_PAGES = 2;
@@ -32,6 +33,28 @@ function documentLinks(description) {
     if (Array.isArray(node.marks)) queue.push(...node.marks);
   }
   return [...links.values()];
+}
+
+function normalizedIssue(row, account, reference, origins = []) {
+  const fields = row.fields || {};
+  return {
+    id: String(row.id), key: row.key, accountId: account.id,
+    title: String(fields.summary || row.key), status: String(fields.status?.name || "상태 미확인"),
+    statusCategory: fields.status?.statusCategory?.key || "unknown",
+    assignee: fields.assignee?.displayName || "담당자 없음",
+    assignedToMe: Boolean(account.userId && fields.assignee?.accountId === account.userId),
+    reportedByMe: Boolean(account.userId && fields.reporter?.accountId === account.userId),
+    referencedByMe: Boolean(account.userId && reference.ids.some(id => {
+      const users = Array.isArray(fields[id]) ? fields[id] : [fields[id]];
+      return users.some(user => user?.accountId === account.userId);
+    })),
+    watching: fields.watches?.isWatching === true, referenceKnown: reference.known,
+    priority: fields.priority?.name || "", updatedAt: fields.updated || "",
+    url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
+    links: documentLinks(fields.description),
+    mergeRequestLinks: mergeRequestLinks(fields.description, origins).map(link => ({ ...link, source: "description" })),
+
+  };
 }
 
 function createWorkProvider(request) {
@@ -66,24 +89,7 @@ function createWorkProvider(request) {
       if (!Array.isArray(result?.issues)) throw new Error("Jira 업무 응답 형식이 예상과 달라요.");
       for (const row of result.issues) {
         if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(row.key)) continue;
-        const fields = row.fields || {};
-        issues.set(row.key, {
-          id: String(row.id), key: row.key, accountId: account.id,
-          title: String(fields.summary || row.key), status: String(fields.status?.name || "상태 미확인"),
-          statusCategory: fields.status?.statusCategory?.key || "unknown",
-          assignee: fields.assignee?.displayName || "담당자 없음",
-          assignedToMe: Boolean(account.userId && fields.assignee?.accountId === account.userId),
-          reportedByMe: Boolean(account.userId && fields.reporter?.accountId === account.userId),
-          referencedByMe: Boolean(account.userId && reference.ids.some(id => {
-            const users = Array.isArray(fields[id]) ? fields[id] : [fields[id]];
-            return users.some(user => user?.accountId === account.userId);
-          })),
-          watching: fields.watches?.isWatching === true, referenceKnown: reference.known,
-          priority: fields.priority?.name || "", updatedAt: fields.updated || "",
-          url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
-          links: documentLinks(fields.description),
-          mergeRequestLinks: mergeRequestLinks(fields.description, context.gitlabOrigins || []).map(link => ({ ...link, source: "description" })),
-        });
+        issues.set(row.key, normalizedIssue(row, account, reference, context.gitlabOrigins));
       }
       if (result.isLast !== false && !result.nextPageToken) break;
       if (!result.nextPageToken || result.nextPageToken === nextPageToken) throw new Error("Jira 업무 페이지를 이어서 읽지 못했어요.");
@@ -125,7 +131,7 @@ function createWorkProvider(request) {
     if (!account.userId) throw new Error("GitLab 계정 정보를 갱신한 뒤 다시 확인해 주세요.");
     const rows = new Map();
     let truncated = false;
-    for (const filter of [{}, { reviewer_id: account.userId }]) {
+    for (const filter of context.onlyLinked ? [{}] : [{}, { reviewer_id: account.userId }]) {
       for (let page = 1; page <= MAX_PAGES; page++) {
         const params = new URLSearchParams({ scope: "all", state: "opened", order_by: "updated_at", sort: "desc", per_page: "100", page: String(page), ...filter });
         const result = await request(account, `/api/v4/merge_requests?${params}`);
@@ -177,7 +183,7 @@ function createWorkProvider(request) {
       const authoredByMe = String(row.author?.id) === account.userId;
       const canonical = mergeRequestReference(row.web_url, [origin]);
       const linkedIssues = (explicit.get(canonical?.url) || []).map(ref => ref.issueUrl);
-      const relevant = linkedIssues.length || reviewerAssigned || authoredByMe || linkedKeys.some(key => relevantKeys.has(key));
+      const relevant = linkedIssues.length || linkedKeys.some(key => relevantKeys.has(key)) || (!context.onlyLinked && (reviewerAssigned || authoredByMe));
       if (!relevant) continue;
       const endpoint = `/api/v4/projects/${encodeURIComponent(row.project_id)}/merge_requests/${encodeURIComponent(row.iid)}`;
       let reviewState = reviewerAssigned ? "unknown" : null;
@@ -204,7 +210,40 @@ function createWorkProvider(request) {
     }
     return { issues: [], mergeRequests, truncated, detailLimited, linksUnavailable };
   }
-  return (account, keys = [], context = {}) => account.provider === "atlassian" ? jira(account, keys, context) : gitlab(account, keys, context);
+  const work = (account, keys = [], context = {}) => account.provider === "atlassian" ? jira(account, keys, context) : gitlab(account, keys, context);
+  work.context = async (account, key, context = {}) => {
+    if (account.provider !== "atlassian" || !/^[A-Z][A-Z0-9_]{0,49}-\d{1,15}$/.test(key)) throw new Error("올바른 Jira 계정과 티켓 키가 필요해요.");
+    const reference = await references(account);
+    const fields = ["summary","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
+    const root = `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/issue/${encodeURIComponent(key)}`;
+    const row = await request(account, `${root}?${new URLSearchParams({fields})}`, {baseUrl:"https://api.atlassian.com"});
+    if (row?.key !== key || !row.fields) throw new Error("요청한 Jira 티켓의 응답을 확인하지 못했어요.");
+    const issue = normalizedIssue(row, account, reference, context.gitlabOrigins);
+    const description = documentText(row.fields.description);
+    let comments = {items:[],total:null,truncated:false,unavailable:false};
+    const links = new Map(issue.links.map(link=>[link.url,link]));
+    try {
+      const result = await request(account, `${root}/comment?${new URLSearchParams({maxResults:"50",orderBy:"-created"})}`, {baseUrl:"https://api.atlassian.com"});
+      if (!Array.isArray(result?.comments)) throw new Error("Jira 댓글 응답 형식이 예상과 달라요.");
+      comments = {items:result.comments.slice(0,50).map(comment=>{
+        const id = String(comment.id);
+        const url = `${issue.url}?focusedCommentId=${encodeURIComponent(id)}`;
+        for (const link of documentLinks(comment.body)) if (links.size < 16) links.set(link.url,link);
+        for (const link of mergeRequestLinks(comment.body,context.gitlabOrigins || [])) {
+          const existing=issue.mergeRequestLinks.find(item=>item.url===link.url);
+          if (existing && !existing.commentUrl) Object.assign(existing,{source:"comment",commentUrl:url});
+          else if (!existing && issue.mergeRequestLinks.length<100) issue.mergeRequestLinks.push({...link,source:"comment",commentUrl:url});
+        }
+        return {id,url,authorName:String(comment.author?.displayName || ""),createdAt:comment.created || "",updatedAt:comment.updated || "",...documentText(comment.body,4000)};
+      }),total:Number.isInteger(result.total)?result.total:result.comments.length,truncated:result.total>Math.min(result.comments.length,50) || result.comments.length>50,unavailable:false};
+    } catch(cause) {
+      if (![401,403,404].includes(cause.status)) throw cause;
+      comments = {...comments,unavailable:true,error:cause.message};
+    }
+    issue.links=[...links.values()];
+    return {issue,description,comments};
+  };
+  return work;
 }
 
 module.exports = { createWorkProvider, issueKeys, documentLinks };

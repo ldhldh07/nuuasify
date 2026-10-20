@@ -110,6 +110,7 @@ test("GitLab pending and done todos use server read state and correct endpoint",
           id: calls.length,
           state: String(url).includes("state=done") ? "done" : "pending",
           body: "Review",
+          action_name: "directly_addressed",
           target_url: "https://gitlab.example.com/item",
           created_at: "2026-01-01",
         },
@@ -126,6 +127,7 @@ test("GitLab pending and done todos use server read state and correct endpoint",
     result.items.map((item) => item.read),
     [false, true],
   );
+  assert.equal(result.items[0].eventType,"directly_addressed");
   await providers.markRead(gitlab, ["1"], true);
   assert.match(calls.at(-1)[0], /\/todos\/1\/mark_as_done$/);
 });

@@ -62,3 +62,11 @@ test("work passes configured GitLab origins to Jira and freshly extracted links 
   assert.equal(calls[1].context.references[0].issueUrl,"https://team.atlassian.net/browse/DEMO-1");
   assert.ok(!JSON.stringify(calls).includes("synthetic-private"));
 });
+
+test("an in-flight successful work fetch cannot clear a newer shared context retry deadline",async()=>{
+ const {service,providers}=fixture();let finish;
+ providers.work=async account=>account.id==='a'?new Promise(resolve=>finish=()=>resolve({issues:[],mergeRequests:[]})):{issues:[],mergeRequests:[]};
+ const pending=service.refresh();await Promise.resolve();await Promise.resolve();
+ service.deferAccount('a',{retryAfterMs:400000});finish();await pending;
+ assert.equal(service.retryAt('a'),401000);
+});

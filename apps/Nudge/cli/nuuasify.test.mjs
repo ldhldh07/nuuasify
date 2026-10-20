@@ -33,6 +33,12 @@ test("CLI parses explicit read actions and rejects ambiguous or invalid argument
   assert.throws(() => parseArguments(["list", "--query"]), /Missing value/);
   assert.throws(() => parseArguments(["delete-all"]), /Unknown command/);
   assert.deepEqual(parseArguments(["work", "--all", "--query", "예약", "--limit", "5", "--refresh"]), { command: "work", params: { all: true, query: "예약", limit: 5, refresh: true } });
+  assert.deepEqual(parseArguments(["brief", "--refresh", "--limit", "3"]),{command:"brief",params:{refresh:true,limit:3}});
+  assert.equal(parseArguments(["work","--attention"]).params.attention,true);
+  assert.deepEqual(parseArguments(["context","demo-1","--full","--account","a"]),{command:"context",params:{full:true,accountId:"a",key:"DEMO-1"}});
+  assert.throws(()=>parseArguments(["context","DEMO-1","--account","a"]),/requires --full/);
+  assert.throws(()=>parseArguments(["brief","--query","x"]),/not supported/);
+  assert.throws(()=>parseArguments(["work","--attention","--reviews"]),/cannot be combined/);
   assert.deepEqual(parseArguments(["work", "--reviews"]), {command:"work",params:{reviews:true}});
   assert.throws(()=>parseArguments(["work","--reviews","--all"]),/cannot be combined/);
   assert.deepEqual(parseArguments(["context", "demo-1", "--site", "team.atlassian.net"]), { command: "context", params: { key: "DEMO-1", site: "team.atlassian.net" } });
@@ -70,6 +76,7 @@ test("real CLI subprocess and symlink exchange JSON with the running local serve
     createControlHandler({
       service,
       getWork: async () => ({ online: true, accounts: [{ provider: "atlassian", issues: [{ key: "DEMO-1", title: "Work", assignedToMe: true, statusCategory: "indeterminate", url: "https://team.atlassian.net/browse/DEMO-1" }] }] }),
+      getFullContext:async key=>({work:{online:true,accounts:[{provider:"atlassian",lastSyncAt:1234,issues:[{key,title:"Outside",url:`https://team.atlassian.net/browse/${key}`}]}]},description:{text:"Full description",truncated:false},comments:{items:[],total:0,truncated:false,unavailable:false},fetchedAt:1234,stale:false}),
       version: "test",
       openExternal: async () => {},
       show() {},
@@ -109,6 +116,10 @@ test("real CLI subprocess and symlink exchange JSON with the running local serve
     const context = JSON.parse((await execute(process.execPath, [link, "context", "DEMO-1"], { env })).stdout);
     assert.equal(context.result.card.issue.assignedToMe, true);
     assert.equal(context.result.readOnly, true);
+    const brief=JSON.parse((await execute(process.execPath,[link,"brief","--limit","1"],{env})).stdout);
+    assert.equal(brief.result.summary.work,1);assert.equal(brief.result.sections.work.items.length,1);
+    const attention=JSON.parse((await execute(process.execPath,[link,"work","--attention"],{env})).stdout);
+    assert.equal(attention.result.view,"attention");assert.equal(attention.result.total,0);
     assert.equal(writes.length, 1);
   } finally {
     await server.close();

@@ -21,7 +21,7 @@ function cardView(card, expanded) {
     ${card.followUp ? `<div class="work-followup"><strong>${html(card.followUp.label)}</strong><p>연결된 MR이 병합됐어요. 작업도 끝났다면 Jira 상태를 확인해 주세요.</p>${link("Jira 상태 확인", card.followUp.url)}</div>` : ""}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${card.mergeRequests.map(mergeRequestView).join("")}
-    <div class="work-links">${link("티켓 열기", card.url)}${(issue?.links || []).map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}${card.notifications.length ? `<button class="work-link" data-work-expand="${html(card.id)}" aria-expanded="${expanded}">알림 ${card.notifications.length}${card.unread ? ` · 미읽음 ${card.unread}` : ""} ${expanded ? "접기" : "펼치기"}</button>` : ""}</div>
+    ${issue?.links?.length || card.notifications.length ? `<div class="work-links">${(issue?.links || []).map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}${card.notifications.length ? `<button class="work-link" data-work-expand="${html(card.id)}" aria-expanded="${expanded}">알림 ${card.notifications.length}${card.unread ? ` · 미읽음 ${card.unread}` : ""} ${expanded ? "접기" : "펼치기"}</button>` : ""}</div>` : ""}
     ${expanded ? `<div class="work-events">${card.notifications.map(item => `<div>${link(item.title, item.url, "work-event-link")}<small>${html(item.actorName || "")}${item.actorName ? " · " : ""}${timeAgo(item.timestamp)}</small></div>`).join("")}<button class="work-link" data-work-expand="${html(card.id)}" aria-expanded="true">알림 접기</button></div>` : ""}
   </article>`;
 }

@@ -221,3 +221,24 @@ test("work CLI review mode is separate and rejects conflicting options", async (
   assert.equal(result.view,"reviews");assert.equal(result.total,1);assert.equal(result.totalReviews,1);
   await assert.rejects(handler({command:"work",params:{all:true,reviews:true}}),/함께/);
 });
+
+test("brief and attention group explicit facts with bounded public data and no writes",async()=>{
+ const {state,calls}=fixture();
+ state.notifications=[{id:"mention",accountId:"a",product:"jira",read:false,eventType:"mention",url:"https://team.atlassian.net/browse/DEMO-1",token:"mention-secret"},{id:"read",read:true,eventType:"mention"}];
+ const work={online:true,accounts:[{provider:"atlassian",lastSyncAt:1234,issues:[1,2].map(id=>({key:`DEMO-${id}`,title:"Task",url:`https://team.atlassian.net/browse/DEMO-${id}`,assignedToMe:true,statusCategory:"indeterminate"}))},{provider:"gitlab",lastSyncAt:1234,mergeRequests:[{id:"mr",accountId:"g",iid:1,title:"Review",linkedKeys:["DEMO-1"],url:"https://git.example.com/a/b/-/merge_requests/1",state:"opened",pipelineStatus:"failed",reviewerAssigned:true,reviewState:"unreviewed",token:"mr-secret"}]}]};
+ const handler=createControlHandler({service:{snapshot:()=>state},getWork:async()=>work});
+ const attention=await handler({command:"work",params:{attention:true}});
+ assert.equal(attention.total,1);assert.deepEqual(attention.items[0].attention.map(a=>a.kind),["review-request","pipeline-failed"]);
+ const brief=await handler({command:"brief",params:{limit:1}});
+ assert.deepEqual(brief.summary,{work:2,reviews:1,unreadMentions:1,attention:1});
+ assert.equal(brief.sections.work.truncated,true);assert.equal(brief.sections.mentions.items[0].id,"mention");
+ assert.ok(!JSON.stringify(brief).includes("mention-secret"));assert.ok(!JSON.stringify(brief).includes("mr-secret"));assert.deepEqual(calls,[]);
+});
+test("full context can return an uncached ticket and whitelists description/comments/source fields",async()=>{
+ const {state}=fixture();let options;
+ const handler=createControlHandler({service:{snapshot:()=>state},getFullContext:async(key,opts)=>{options=opts;return {work:{online:true,accounts:[{accountId:"a",provider:"atlassian",lastSyncAt:1234,issues:[{key,title:"Outside cache",url:`https://team.atlassian.net/browse/${key}`,assignedToMe:true,statusCategory:"indeterminate",token:"issue-secret"}]}]},description:{text:"Business description",truncated:false,token:"body-secret"},comments:{items:[{id:"1",text:"A comment",token:"comment-secret"}],total:1,truncated:false,unavailable:false},fetchedAt:1234,stale:false};}});
+ const result=await handler({command:"context",params:{key:"DEMO-99",full:true,accountId:"a"}});
+ assert.equal(result.card.key,"DEMO-99");assert.equal(result.description.text,"Business description");assert.equal(result.externalContent,true);assert.equal(options.accountId,"a");
+ assert.doesNotMatch(JSON.stringify(result),/issue-secret|body-secret|comment-secret/);
+ await assert.rejects(handler({command:"context",params:{key:"DEMO-1",accountId:"a"}}),/--full/);
+});

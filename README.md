@@ -1,8 +1,19 @@
 # nuuasify
 
-Jira·Confluence와 GitLab 알림을 모으는 개인용 macOS 메뉴바 앱입니다.
+Jira·Confluence·GitLab의 알림과 업무를 한곳에 모으는 개인용 macOS 메뉴바 앱입니다. NUUA 업무 흐름에 맞춰 티켓·MR 연결과 내 역할 표시를 제공하며, 로컬 CLI로 에이전트에서도 같은 정보를 조회할 수 있습니다.
 
-앱 소스와 자세한 사용 안내는 [apps/Nudge](apps/Nudge/README.md)에 있습니다.
+## 주요 기능
+
+- Jira·Confluence·GitLab 알림, 검색·제품 필터·미읽음 보기와 읽음 처리
+- 내 업무 / 리뷰 요청 / 전체 티켓, 담당자·보고자·참조자 배지
+- 댓글의 MR 링크와 티켓 키 연결, MR·파이프라인 상태와 Jira 상태 확인 안내
+- Jira 댓글 30초 / Confluence 페이지 업데이트 2분 묶음
+- 초기 로딩 스켈레톤, 현재 데스크탑에서 열리는 메뉴바 창
+- 에이전트용 읽기 전용 업무 조회·상세 컨텍스트·브리핑 CLI
+
+## 시작하기
+
+검증 환경은 macOS와 Node.js 22, Electron 44.9.0입니다.
 
 ```sh
 cd apps/Nudge
@@ -10,6 +21,28 @@ npm ci
 npm start
 ```
 
-이 저장소에는 앱 소스만 포함합니다. 실제 알림 캡처, 회사 업무 기록, REA 원본 추출물, 계정 저장 파일, 인증 토큰, 환경 변수, 설치용 빌드는 포함하지 않습니다. 다른 컴퓨터에서는 앱을 빌드한 뒤 계정을 다시 연결해야 합니다.
+앱에서 계정을 연결합니다. 설치용 앱 만들기와 다른 Mac에서 사용하는 방법은 [설치 가이드](apps/Nudge/README.md#설치와-업데이트)를 참고하세요.
 
-NUUA용 서버 주소와 브랜드를 참고한 개인 설정은 소스에 남아 있습니다. 프라이빗 개인 백업이며 회사 공식 배포물은 아닙니다.
+설치된 앱과 CLI가 있다면:
+
+```sh
+nuuasify brief --refresh
+nuuasify work --attention
+nuuasify context DEMO-2424 --full
+```
+
+`DEMO-2424`는 실제 티켓 키로 바꿉니다. CLI는 실행 중인 앱의 계정을 사용하며 일반 명령 결과는 JSON입니다.
+
+## 문서
+
+- [설치·계정 연결·화면 사용](apps/Nudge/README.md)
+- [CLI 명령과 에이전트 사용 사례](apps/Nudge/README.md#cli)
+- [조회 범위·캐시·재시도 정책](apps/Nudge/README.md#조회-범위와-캐시)
+- [문제 해결](apps/Nudge/README.md#문제-해결)
+- [서드파티 고지](apps/Nudge/THIRD_PARTY_NOTICES.md)
+
+## 저장소 범위
+
+이 프라이빗 저장소는 nuuasify 앱 소스만 보관합니다. 다른 워크스페이스 프로젝트, 실제 업무 캡처·기록, REA 원본 추출물, 계정 저장 파일, 인증 토큰, 환경 변수와 설치용 빌드는 포함하지 않습니다.
+
+다른 Mac에서는 빌드 후 계정을 다시 연결합니다. NUUA용 기본 서버 주소와 브랜드를 참고한 개인 설정은 소스에 남아 있으며, 회사 공식 배포물은 아닙니다.

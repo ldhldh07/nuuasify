@@ -176,6 +176,10 @@ function createProviders(fetcher = globalThis.fetch) {
       }
       return fetchWork({ ...account, siteHostname: account.siteHostname || COMPANY_HOSTNAME }, issueKeys, context);
     },
+    async context(account, key, context = {}) {
+      if (account.provider === "atlassian" && !account.siteCloudId) account = {...account,siteCloudId:companySite(await graphql(account,SITE_QUERY)).cloudId};
+      return fetchWork.context({...account,siteHostname:account.siteHostname || COMPANY_HOSTNAME},key,context);
+    },
     async profile(account) {
       if (account.provider === "atlassian") {
         const data = await graphql(account, ME_QUERY);
@@ -265,6 +269,8 @@ function createProviders(fetcher = globalThis.fetch) {
                 id: String(row.id),
                 accountId: account.id,
                 product: "gitlab",
+                eventType: String(row.action_name || ""),
+                actorName: String(row.author?.name || ""),
                 title: plainText(row.target?.title || row.body || "새 할 일"),
                 description: plainText(
                   [row.project?.name_with_namespace, row.author?.name]

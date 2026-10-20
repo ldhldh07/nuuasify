@@ -11,8 +11,9 @@ nuuasify status
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200]
 nuuasify refresh
-nuuasify work [--all|--reviews] [--query TEXT] [--limit 1..200] [--refresh]
-nuuasify context ISSUE_KEY [--site HOST] [--refresh]
+nuuasify work [--all|--reviews|--attention] [--query TEXT] [--limit 1..200] [--refresh]
+nuuasify context ISSUE_KEY [--full] [--site HOST] [--account ID] [--refresh]
+nuuasify brief [--limit 1..200] [--refresh]
 nuuasify open NOTIFICATION_ID [--account ID]
 nuuasify read|unread NOTIFICATION_ID... --account ID
 nuuasify show|hide
@@ -21,9 +22,12 @@ open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
 The desktop app must be running. List/status return the current cache.
 work returns my assigned work and unread mentions; --reviews selects review requests.
---all includes all collected ticket/MR cards.
-context reads an existing ticket card. --site selects a Jira host for duplicate keys.
-Work/context are read-only and share the app cache. --refresh respects cooldowns.
+--all includes all collected ticket/MR cards; --attention selects explicit follow-ups.
+context reads an existing ticket card; --full also fetches description/recent comments
+for tickets outside that list. Select a connected Jira host/account with --site/--account.
+brief groups current work, reviews, unread explicit mentions and attention items.
+Business queries are read-only; --full uses a separate bounded cache.
+--refresh respects cooldowns and server retry deadlines.
 Use --help for this message. All commands emit JSON; errors exit with code 1.
 `;
 
@@ -38,6 +42,7 @@ export function parseArguments(argv) {
       "refresh",
       "work",
       "context",
+      "brief",
       "open",
       "read",
       "unread",
@@ -58,14 +63,15 @@ export function parseArguments(argv) {
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (value === "--json") continue;
-    if (["--all", "--reviews"].includes(value) && command === "work") {
-      params[value === "--all" ? "all" : "reviews"] = true;
+    if (["--all", "--reviews", "--attention"].includes(value) && command === "work") {
+      params[value.slice(2)] = true;
       continue;
     }
-    if (value === "--refresh" && ["work", "context"].includes(command)) {
+    if (value === "--refresh" && ["work", "context", "brief"].includes(command)) {
       params.refresh = true;
       continue;
     }
+    if (value === "--full" && command === "context") { params.full = true; continue; }
     if (value === "--unread" && command === "list") {
       params.unread = true;
       continue;
@@ -76,7 +82,8 @@ export function parseArguments(argv) {
         !(
           (command === "list" && key !== "site") ||
           (command === "work" && ["query", "limit"].includes(key)) ||
-          (command === "context" && key === "site") ||
+          (command === "context" && ["site", "accountId"].includes(key)) ||
+          (command === "brief" && key === "limit") ||
           (key === "accountId" && ["open", "read", "unread"].includes(command))
         )
       )
@@ -110,7 +117,8 @@ export function parseArguments(argv) {
     (!Number.isInteger(params.limit) || params.limit < 1 || params.limit > 200)
   )
     throw new Error("--limit must be 1..200.");
-  if (params.all && params.reviews) throw new Error("--all and --reviews cannot be combined.");
+  if ([params.all,params.reviews,params.attention].filter(Boolean).length>1) throw new Error("--all, --reviews and --attention cannot be combined.");
+  if (command === "context" && params.accountId && !params.full) throw new Error("context --account requires --full.");
   return { command, params };
 }
 

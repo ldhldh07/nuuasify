@@ -361,6 +361,8 @@ else {
         notifications: () => service.snapshot().notifications,
         isOnline: () => service.online,
       });
+      const {ContextService} = require("./context-service.cjs");
+      const contextService = new ContextService(store,providers,workService,{isOnline:()=>service.online});
       workService.on("change", state => {
         if (window && !window.isDestroyed()) window.webContents.send("nudge:work-changed", state);
       });
@@ -378,6 +380,7 @@ else {
         createControlHandler({
           service,
           getWork: loadWork,
+          getFullContext: (key,options) => contextService.get(key,options),
           openExternal,
           show: showWindow,
           hide: hideWindow,

@@ -41,24 +41,32 @@ class WorkService extends EventEmitter {
       (issue.mergeRequestLinks || []).map(link => ({ ...link, issueUrl: issue.url, key: issue.key }))));
     return { gitlabOrigins, references };
   }
+  retryAt(accountId) { return this.requests.get(accountId)?.nextRetryAt || 0; }
+  deferAccount(accountId, cause) {
+    const status = this.requests.get(accountId) || {failures:0,lastAttemptAt:null,nextRetryAt:0};
+    status.failures++;
+    const serverDelay = Number.isFinite(cause.retryAfterMs) ? Math.max(0,cause.retryAfterMs) : 0;
+    status.nextRetryAt = this.now() + Math.max(serverDelay,Math.min(60000*2**Math.min(status.failures-1,3),300000));
+    this.requests.set(accountId,status);
+    return status.nextRetryAt;
+  }
   async syncAccount(account, minAgeMs) {
     if (!this.isOnline()) return;
     if (this.inflight.has(account.id)) return this.inflight.get(account.id);
     const status = this.requests.get(account.id) || { failures: 0, nextRetryAt: 0, lastAttemptAt: null };
     this.requests.set(account.id, status);
     if (this.now() < status.nextRetryAt || (status.lastAttemptAt !== null && this.now() - status.lastAttemptAt < minAgeMs)) return;
+    const failuresAtStart = status.failures;
     const exists = () => this.store.accounts().some(entry => entry.id === account.id);
     const task = Promise.resolve().then(async () => {
       try {
         const result = await this.providers.work(this.store.credentials(account.id), this.keys(), this.linkContext());
         if (!exists()) return;
         this.cache.set(account.id, { ...result, lastSyncAt: this.now(), error: null });
-        status.failures = 0; status.nextRetryAt = 0;
+        if (status.failures === failuresAtStart) {status.failures = 0; status.nextRetryAt = 0;}
       } catch (cause) {
         if (!exists()) return;
-        status.failures++;
-        const serverDelay = Number.isFinite(cause.retryAfterMs) ? Math.max(0, cause.retryAfterMs) : 0;
-        status.nextRetryAt = this.now() + Math.max(serverDelay, Math.min(60000 * 2 ** Math.min(status.failures - 1, 3), 300000));
+        this.deferAccount(account.id, cause);
         this.cache.set(account.id, { ...this.cache.get(account.id), error: cause.message });
       } finally {
         status.lastAttemptAt = this.now(); this.inflight.delete(account.id); this.publish();
