@@ -1,0 +1,83 @@
+import { icon } from "../shared/ui/icons.js";
+import { renderInbox } from "../features/inbox/view.js";
+import { renderWorkboard } from "../features/work/view.js";
+import { renderSettings } from "../features/settings/view.js";
+import { renderAccounts } from "../features/accounts/view.js";
+import { renderFilters } from "../features/filters/view.js";
+import { renderSegmentedControl, captureSelectionPositions, animateSelectionChanges } from "../shared/ui/segmented-control.js";
+
+const NAV_ICONS = { inbox: "bell", work: "work", filters: "filter", accounts: "accounts", settings: "settings" };
+const PAGE_VIEWS = { inbox: renderInbox, work: renderWorkboard, settings: renderSettings, accounts: renderAccounts, filters: renderFilters };
+
+export function createAppView(document) {
+  const $ = selector => document.querySelector(selector);
+  let toastTimer, pageMarkup, inboxMarkup;
+  const focusKey = element => element.id || `${element.tagName}:${JSON.stringify(Object.entries(element.dataset).sort())}`;
+  $(".brand").innerHTML = icon("logo");
+  for (const button of document.querySelectorAll(".nav-button[data-view]")) button.innerHTML = icon(NAV_ICONS[button.dataset.view]);
+  for (const [id, name] of [["refreshButton", "refresh"], ["searchButton", "search"], ["clearSearchButton", "close"], ["markAllButton", "check"], ["hideButton", "close"]]) $("#" + id).innerHTML = icon(name);
+  return {
+    render(model) {
+      const previousPositions = captureSelectionPositions(document);
+      const activeElement = document.activeElement;
+      const shouldRestoreFocus = $("#content").contains(activeElement) || $("#inboxModes").contains(activeElement);
+      const focusedKey = shouldRestoreFocus ? focusKey(activeElement) : null;
+      const focusPeers = focusedKey ? [...document.querySelectorAll("#content button, #content a, #content input, #content select, #inboxModes button")].filter(element => focusKey(element) === focusedKey) : [];
+      const focusedIndex = focusPeers.indexOf(activeElement);
+      $("#viewTitle").textContent = model.title;
+      $("#totalCount").textContent = model.unread.isLoading ? "" : model.unread.count;
+      $("#totalCount").classList.toggle("skeleton", model.unread.isLoading);
+      $("#totalCount").classList.toggle("skeleton-count", model.unread.isLoading);
+      $("#totalCount").setAttribute("aria-label", model.unread.label);
+      $("#totalCount").hidden = model.unread.isHidden;
+      $("#demoBadge").hidden = !model.isDemo;
+      $("#exitDemoButton").hidden = !model.isDemo;
+      $("#inboxModes").hidden = !model.inboxMode.isVisible;
+      const nextInboxMarkup = renderSegmentedControl({ name: "inbox", label: "알림 보기", className: "inbox-modes", value: model.inboxMode.selected, isDisabled: !model.inboxMode.isVisible,
+        options: [{ value: "all", label: "전체", id: "allNotificationsButton" }, { value: "unread", label: "미읽음", id: "unreadButton" }],
+      });
+      if (nextInboxMarkup !== inboxMarkup) { $("#inboxModes").innerHTML = nextInboxMarkup; inboxMarkup = nextInboxMarkup; }
+      $("#refreshButton").classList.toggle("spin", model.isRefreshing);
+      $("#refreshButton").setAttribute("aria-busy", String(model.isRefreshing));
+      $("#syncStatus").textContent = model.syncLabel;
+      $("#statusDot").className = `status-dot ${model.connectionStatus}`;
+      $("#searchButton").hidden = !model.search.canSearch;
+      $("#searchButton").classList.toggle("active", model.search.isOpen);
+      $("#searchButton").setAttribute("aria-expanded", String(model.search.isOpen));
+      $("#searchRow").hidden = !model.search.canSearch || !model.search.isOpen;
+      $("#searchInput").placeholder = model.search.placeholder;
+      if ($("#searchInput").value !== model.search.query) $("#searchInput").value = model.search.query;
+      $("#clearSearchButton").hidden = !model.search.query;
+      $("#markAllButton").hidden = !model.canMarkAllRead;
+      for (const button of document.querySelectorAll("[data-view]")) {
+        const isCurrent = button.dataset.view === model.view;
+        button.classList.toggle("active", isCurrent);
+        if (isCurrent) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
+      const scrollTop = $("#content").scrollTop;
+      const nextPageMarkup = PAGE_VIEWS[model.page.kind](model.page.model);
+      if (nextPageMarkup !== pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; pageMarkup = nextPageMarkup; }
+      $("#content").scrollTop = scrollTop;
+      if (focusedKey && !activeElement.isConnected) {
+        const candidates = [...document.querySelectorAll("#content button, #content a, #content input, #content select, #inboxModes button")]
+          .filter(element => focusKey(element) === focusedKey && !element.disabled && element.getClientRects().length);
+        candidates[Math.min(focusedIndex, candidates.length - 1)]?.focus({ preventScroll: true });
+      }
+      animateSelectionChanges(document, previousPositions);
+    },
+    notify(message) {
+      $("#toast").textContent = message;
+      $("#toast").hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { $("#toast").hidden = true; }, 3500);
+    },
+    focusSearch() { $("#searchInput").focus(); },
+    focusNotification(item) {
+      const row = [...document.querySelectorAll(".notification")].find(row => row.dataset.itemId === item.id && row.dataset.accountId === item.accountId);
+      row?.querySelector(".open-notification")?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "nearest" });
+    },
+    dispose() { clearTimeout(toastTimer); },
+  };
+}

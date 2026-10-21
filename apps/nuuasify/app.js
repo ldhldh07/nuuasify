@@ -161,8 +161,8 @@ document.querySelector('#watchButton')?.addEventListener('click', () => {
   showToast('필터를 누르고 알림을 클릭해 보세요.');
 });
 
-if (window.nudge) {
-  window.nudge
+if (window.nuuasify) {
+  window.nuuasify
     .getRuntime()
     .then(({ appVersion, electronVersion }) => {
       const runtimeVersion = document.querySelector('#runtimeVersion');
@@ -174,8 +174,8 @@ if (window.nudge) {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && window.nudge) {
-    window.nudge.hide();
+  if (event.key === 'Escape' && window.nuuasify) {
+    window.nuuasify.hide();
     return;
   }
   if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;

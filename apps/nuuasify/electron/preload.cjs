@@ -6,35 +6,40 @@ async function invoke(channel, ...args) {
   if (!result.ok) throw new Error(result.error);
   return result.value;
 }
-contextBridge.exposeInMainWorld("nudge", {
-  getState: () => invoke("nudge:state"),
-  addAccount: (input) => invoke("nudge:account-add", input),
-  removeAccount: (id) => invoke("nudge:account-remove", id),
-  refresh: () => invoke("nudge:refresh"),
-  getWork: (manual = false) => invoke("nudge:work", manual),
+contextBridge.exposeInMainWorld("nuuasify", {
+  getState: () => invoke("nuuasify:state"),
+  addAccount: (input) => invoke("nuuasify:account-add", input),
+  removeAccount: (id) => invoke("nuuasify:account-remove", id),
+  refresh: () => invoke("nuuasify:refresh"),
+  getWork: (manual = false) => invoke("nuuasify:work", manual),
+  getTicketContext: input => invoke("nuuasify:ticket-context", input),
+  testNotification: () => invoke("nuuasify:test-notification"),
+  ensureNotificationPermission: () => invoke("nuuasify:notification-enable"),
+  openNotificationSettings: () => invoke("nuuasify:notification-settings"),
   onWorkChange: (callback) => {
     const listener = (_event, state) => callback(state);
-    ipcRenderer.on("nudge:work-changed", listener);
-    return () => ipcRenderer.removeListener("nudge:work-changed", listener);
+    ipcRenderer.on("nuuasify:work-changed", listener);
+    return () => ipcRenderer.removeListener("nuuasify:work-changed", listener);
   },
-  updateSettings: (patch) => invoke("nudge:settings", patch),
+  updateSettings: (patch) => invoke("nuuasify:settings", patch),
   markRead: (accountId, ids, read) =>
-    invoke("nudge:read", { accountId, ids, read }),
-  openExternal: (url) => invoke("nudge:open", url),
-  setLaunchAtLogin: (enabled) => invoke("nudge:login", enabled),
-  getRuntime: () => invoke("nudge:get-runtime"),
-  hide: () => ipcRenderer.send("nudge:hide"),
-  ready: () => ipcRenderer.send("nudge:ready"),
-  setOnline: (online) => ipcRenderer.send("nudge:online", online),
-  setDialogOpen: (open) => ipcRenderer.send("nudge:dialog", open),
+    invoke("nuuasify:read", { accountId, ids, read }),
+  openExternal: (url) => invoke("nuuasify:open", url),
+  setLaunchAtLogin: (enabled) => invoke("nuuasify:login", enabled),
+  installCli: () => invoke("nuuasify:install-cli"),
+  getRuntime: () => invoke("nuuasify:get-runtime"),
+  hide: () => ipcRenderer.send("nuuasify:hide"),
+  ready: () => ipcRenderer.send("nuuasify:ready"),
+  setOnline: (online) => ipcRenderer.send("nuuasify:online", online),
+  setDialogOpen: (open) => ipcRenderer.send("nuuasify:dialog", open),
   onShow: (callback) => {
     const listener = () => callback();
-    ipcRenderer.on("nudge:shown", listener);
-    return () => ipcRenderer.removeListener("nudge:shown", listener);
+    ipcRenderer.on("nuuasify:shown", listener);
+    return () => ipcRenderer.removeListener("nuuasify:shown", listener);
   },
   onChange: (callback) => {
     const listener = (_event, state) => callback(state);
-    ipcRenderer.on("nudge:changed", listener);
-    return () => ipcRenderer.removeListener("nudge:changed", listener);
+    ipcRenderer.on("nuuasify:changed", listener);
+    return () => ipcRenderer.removeListener("nuuasify:changed", listener);
   },
 });

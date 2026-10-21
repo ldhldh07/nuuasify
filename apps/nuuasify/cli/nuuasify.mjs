@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import net from "node:net";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { realpathSync, existsSync } from "node:fs";
 
 export const HELP = `nuuasify — local agent CLI (JSON output)
 
 nuuasify status
+nuuasify doctor
+nuuasify start
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200]
 nuuasify refresh
@@ -20,7 +24,9 @@ nuuasify show|hide
 
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
-The desktop app must be running. List/status return the current cache.
+The desktop app must be running. Use start to launch it in the background.
+doctor reports local installation/connection health without exposing account data.
+List/status return the current cache.
 work returns my assigned work and unread mentions; --reviews selects review requests.
 --all includes all collected ticket/MR cards; --attention selects explicit follow-ups.
 context reads an existing ticket card; --full also fetches description/recent comments
@@ -38,6 +44,8 @@ export function parseArguments(argv) {
   if (
     ![
       "status",
+      "doctor",
+      "start",
       "list",
       "refresh",
       "work",
@@ -122,7 +130,7 @@ export function parseArguments(argv) {
   return { command, params };
 }
 
-export function sendCommand(request, socketPath) {
+export function sendCommand(request, socketPath, timeoutMs = 180000) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     let buffer = Buffer.alloc(0);
@@ -144,7 +152,7 @@ export function sendCommand(request, socketPath) {
         ),
       ),
     );
-    socket.setTimeout(180000, () =>
+    socket.setTimeout(timeoutMs, () =>
       fail(
         new Error(
           "Request timed out. The operation may still be running; check status before retrying.",
@@ -185,6 +193,31 @@ export function sendCommand(request, socketPath) {
   });
 }
 
+const execute = promisify(execFile);
+const appPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+async function connectionStatus(socketPath) {
+  try {
+    const status = await sendCommand({ command: "status", params: {} }, socketPath, 2000);
+    return { appRunning: true, appVersion: status.version || status.appVersion || null };
+  } catch { return { appRunning: false, appVersion: null }; }
+}
+async function startApp(socketPath) {
+  if ((await connectionStatus(socketPath)).appRunning) return { appRunning: true, started: false };
+  if (!appPath.endsWith(".app") || !existsSync(path.join(appPath, "Contents/MacOS/nuuasify")))
+    throw new Error("Install the desktop app and its CLI first.");
+  const launchEnvironment = { ...process.env };
+  // The CLI is running in Electron's Node mode. The GUI must not inherit it.
+  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_REPL_EXTERNAL_MODULE"])
+    delete launchEnvironment[key];
+  await execute("/usr/bin/open", ["-g", "-a", appPath, "--args", "--background"], { env: launchEnvironment });
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if ((await connectionStatus(socketPath)).appRunning) return { appRunning: true, started: true };
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  throw new Error("App did not become ready. Open nuuasify to check macOS permissions and account setup.");
+}
+
 async function main() {
   try {
     const request = parseArguments(process.argv.slice(2));
@@ -196,9 +229,13 @@ async function main() {
       process.env.NUUASIFY_SOCKET_PATH ||
       path.join(
         os.homedir(),
-        "Library/Application Support/Nudge/agent/control.sock",
+        "Library/Application Support/nuuasify/agent/control.sock",
       );
-    const result = await sendCommand(request, socketPath);
+    let result;
+    if (request.command === "doctor") {
+      result = { platform: process.platform, appInstalled: appPath.endsWith(".app") && existsSync(path.join(appPath, "Contents/MacOS/nuuasify")), standaloneRuntime: Boolean(process.versions.electron), ...(await connectionStatus(socketPath)) };
+    } else if (request.command === "start") result = await startApp(socketPath);
+    else result = await sendCommand(request, socketPath);
     process.stdout.write(JSON.stringify({ ok: true, result }) + "\n");
   } catch (error) {
     process.stdout.write(

@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-const assets = fileURLToPath(new URL("../assets/", import.meta.url));
+const assets = fileURLToPath(new URL("../assets", import.meta.url));
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "nuuasify-icons-"));
 const iconset = path.join(directory, "nuuasify.iconset");
 await fs.mkdir(iconset);

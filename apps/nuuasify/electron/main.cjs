@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const fs = require("node:fs");
 const os = require("node:os");
 const {
@@ -16,29 +17,31 @@ const {
   powerMonitor,
   Notification,
 } = require("electron");
-const { getPopoverPosition } = require("./window-position.cjs");
-const { AccountStore } = require("./account-store.cjs");
-const { WorkService } = require("./work-service.cjs");
-const { createTrayIconSelector } = require("./tray-icon.cjs");
-const { createProviders } = require("./providers.cjs");
-const { NotificationService } = require("./notification-service.cjs");
+const { registerDesktopBridge } = require("./ipc/desktop-bridge.cjs");
+const { getMenuBarPopoverPosition } = require("./platform/window-position.cjs");
+const { AccountStore } = require("./storage/account-store.cjs");
+const { WorkService } = require("./services/work-service.cjs");
+const { createTrayIconSelector } = require("./platform/tray-icon.cjs");
+const { createProviders } = require("./services/providers.cjs");
+const { NotificationService } = require("./services/notification-service.cjs");
 const {
   createControlHandler,
   startControlServer,
-} = require("./control-server.cjs");
+} = require("./ipc/control-server.cjs");
 
-// Keep the original Chromium keychain identity and data directory across rebrands.
-// Display names come from the bundle and UI; changing this can orphan saved tokens.
-app.setName("Nudge");
+let disposeBridge;
+const identity = require("../identity.json");
+const {resolveDataDirectory} = require("./platform/data-directory.cjs");
+// Existing ciphertext keeps its original macOS encryption identity.
+app.setName(identity.encryptionAppName);
 app.setPath(
   "userData",
-  process.env.NUDGE_TEST_USER_DATA ||
-    path.join(app.getPath("appData"), "Nudge"),
+  resolveDataDirectory(app.getPath("appData"),{override:process.env.NUUASIFY_TEST_USER_DATA}),
 );
 const WINDOW_SIZE = { width: 500, height: 400 };
 const diagnosticPath =
-  process.env.NUDGE_DIAGNOSTIC_LOG ||
-  path.join(os.tmpdir(), "nudge-runtime.log");
+  process.env.NUUASIFY_DIAGNOSTIC_LOG ||
+  path.join(os.tmpdir(), "nuuasify-runtime.log");
 let window;
 let tray;
 let selectTrayIcon;
@@ -47,6 +50,7 @@ let service;
 let workService;
 let isQuitting = false;
 let blurTimer;
+let positionTimer;
 let focusGraceUntil = 0;
 let settingsDialogOpen = false;
 let controlServer;
@@ -77,14 +81,20 @@ function log(message, details) {
   );
 }
 
+function popoverPosition() {
+  return getMenuBarPopoverPosition(tray.getBounds(),WINDOW_SIZE,screen.getAllDisplays(),screen.getDisplayNearestPoint(screen.getCursorScreenPoint()));
+}
 function positionWindow() {
-  const bounds = tray.getBounds();
-  const display = screen.getDisplayNearestPoint({
-    x: Math.round(bounds.x + bounds.width / 2),
-    y: Math.round(bounds.y + bounds.height / 2),
-  });
-  const position = getPopoverPosition(bounds, WINDOW_SIZE, display.workArea);
-  window.setPosition(position.x, position.y, false);
+  const position = popoverPosition();
+  const [x,y]=window.getPosition();
+  if (x!==position.x || y!==position.y) window.setPosition(position.x, position.y, false);
+  return position;
+}
+function settleWindowPosition(attempt=0) {
+  clearTimeout(positionTimer);
+  if (!window || window.isDestroyed() || !window.isVisible()) return;
+  const position=positionWindow();
+  if (!position.anchoredToTray && attempt < 10) positionTimer=setTimeout(()=>settleWindowPosition(attempt+1),100);
 }
 
 function showWindow() {
@@ -98,13 +108,16 @@ function showWindow() {
   clearTimeout(blurTimer);
   focusGraceUntil = Date.now() + 250;
   positionWindow();
-  window.webContents.send("nudge:shown");
+  window.webContents.send("nuuasify:shown");
   window.show();
+  // Cocoa panels may receive their screen/workspace only when first shown.
+  settleWindowPosition();
   window.focus();
   if (syncStarted) void service.refreshOnOpen();
 }
 
 function hideWindow() {
+  clearTimeout(positionTimer);
   showWhenReady = false;
   window?.hide();
 }
@@ -145,7 +158,7 @@ function updateTray(state) {
 }
 
 function loginAtStartup(enabled) {
-  if (!process.env.NUDGE_TEST_USER_DATA)
+  if (!process.env.NUUASIFY_TEST_USER_DATA)
     app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
   service?.publish();
 }
@@ -174,69 +187,25 @@ function contextMenu() {
   ]);
 }
 
-function allowRenderer(event) {
-  if (
-    event.sender !== window.webContents ||
-    event.senderFrame !== window.webContents.mainFrame
-  )
-    throw new Error("허용하지 않은 요청이에요.");
-}
-
-function handle(channel, callback) {
-  ipcMain.handle(channel, async (event, ...args) => {
-    allowRenderer(event);
-    try {
-      return { ok: true, value: await callback(...args) };
-    } catch (cause) {
-      return { ok: false, error: cause.message };
-    }
-  });
-}
-
 async function loadWork(manual = false) {
   workService.start();
   // Cold starts need the initial feed's ticket keys before enriching cards.
   await service.refreshOnOpen();
   return workService.refresh({ minAgeMs: manual === true ? 10000 : 120000 });
 }
-function registerBridge() {
-  handle("nudge:state", () => ({
-    ...service.snapshot(),
-    openAtLogin: app.getLoginItemSettings().openAtLogin,
-  }));
-  handle("nudge:account-add", (input) => service.addAccount(input));
-  handle("nudge:account-remove", (id) => service.removeAccount(String(id)));
-  handle("nudge:refresh", () => service.refresh());
-  handle("nudge:work", loadWork);
-  handle("nudge:settings", (patch) => service.updateSettings(patch || {}));
-  handle("nudge:read", ({ accountId, ids, read }) =>
-    service.markRead(accountId, ids, read),
-  );
-  handle("nudge:login", (enabled) => {
-    loginAtStartup(enabled === true);
-    return app.getLoginItemSettings().openAtLogin;
-  });
-  handle("nudge:open", openExternal);
-  handle("nudge:get-runtime", () => ({ appVersion: app.getVersion() }));
-  ipcMain.on("nudge:hide", (event) => {
-    allowRenderer(event);
-    hideWindow();
-  });
-  ipcMain.on("nudge:online", (event, online) => {
-    allowRenderer(event);
-    onlineWhenReady = online === true;
-    if (syncStarted) void service.setOnline(onlineWhenReady);
-  });
-  ipcMain.on("nudge:ready", (event) => {
-    allowRenderer(event);
-    rendererReady = true;
-    rendererRecoveryAttempts = 0;
-    log("renderer-ready");
-    finishWindowPreparation();
-  });
-  ipcMain.on("nudge:dialog", (event, open) => {
-    allowRenderer(event);
-    settingsDialogOpen = open === true;
+function showDesktopNotification(body) {
+  if (!Notification.isSupported()) throw new Error("이 환경에서는 macOS 알림을 지원하지 않아요.");
+  const notification = new Notification({title:"nuuasify",body,silent:true});
+  notification.on("click",showWindow);
+  notification.on("show",()=>log("desktop-notification-shown"));
+  notification.on("failed",(_event,error)=>log("desktop-notification-failed",{message:String(error)}));
+  notification.show();
+}
+async function installCli() {
+  if (!app.isPackaged) throw new Error("설치한 nuuasify 앱에서 CLI를 설치할 수 있어요.");
+  const installer = await import(pathToFileURL(path.join(process.resourcesPath, "scripts/install-cli.mjs")).href);
+  return installer.installCli({ appPath: path.resolve(path.dirname(app.getPath("exe")), "../.."),
+    ...(process.env.NUUASIFY_TEST_USER_DATA ? { binDirectory: path.join(app.getPath("userData"), "test-bin"), profilePath: false } : {}),
   });
 }
 
@@ -246,8 +215,10 @@ function createWindow() {
     fs.existsSync(path.join(process.resourcesPath, "ui", "desktop.html"))
       ? path.join(process.resourcesPath, "ui")
       : path.join(__dirname, "..");
+  const {x,y}=popoverPosition();
   window = new BrowserWindow({
     ...WINDOW_SIZE,
+    x,y,
     title: "nuuasify",
     show: false,
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
@@ -276,8 +247,8 @@ function createWindow() {
       skipTransformProcessType: true,
     });
   }
-  showWhenReady = Boolean(process.env.NUDGE_TEST_USER_DATA) ||
-    !app.getLoginItemSettings().wasOpenedAtLogin;
+  showWhenReady = Boolean(process.env.NUUASIFY_TEST_USER_DATA) ||
+    (!app.getLoginItemSettings().wasOpenedAtLogin && !process.argv.includes("--background"));
   window.on("ready-to-show", () => {
     firstPaintReady = true;
     log("renderer-first-paint");
@@ -348,7 +319,7 @@ function createWindow() {
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 else {
-  app.on("second-instance", showWindow);
+  app.on("second-instance", (_event, argv = []) => { if (!argv.includes("--background")) showWindow(); });
   app.on("activate", showWindow);
   app
     .whenReady()
@@ -361,10 +332,10 @@ else {
         notifications: () => service.snapshot().notifications,
         isOnline: () => service.online,
       });
-      const {ContextService} = require("./context-service.cjs");
+      const {ContextService} = require("./services/context-service.cjs");
       const contextService = new ContextService(store,providers,workService,{isOnline:()=>service.online});
       workService.on("change", state => {
-        if (window && !window.isDestroyed()) window.webContents.send("nudge:work-changed", state);
+        if (window && !window.isDestroyed()) window.webContents.send("nuuasify:work-changed", state);
       });
       selectTrayIcon = createTrayIconSelector(nativeImage, path.join(__dirname, "../assets"));
       currentTrayIcon = selectTrayIcon(0);
@@ -373,19 +344,27 @@ else {
         window.isVisible() || showWhenReady ? hideWindow() : showWindow(),
       );
       tray.on("right-click", () => tray.popUpContextMenu(contextMenu()));
+      const controlHandler = createControlHandler({
+        service, getWork:loadWork, getFullContext:(key,options)=>contextService.get(key,options),
+        openExternal, show:showWindow, hide:hideWindow, version:app.getVersion(),
+      });
       createWindow();
-      registerBridge();
+      const notificationPermissions = require("./platform/notification-permission.cjs");
+      disposeBridge = registerDesktopBridge({ ipcMain, getWebContents: () => window.webContents, service, loadWork, controlHandler,
+        desktop: {
+          getLoginState: () => app.getLoginItemSettings().openAtLogin,
+          setLaunchAtLogin: loginAtStartup, notify: showDesktopNotification,
+          ensureNotificationPermission: () => notificationPermissions.ensureNotificationPermission({ getPermission: notificationPermissions.nativePermission, openSettings: url => shell.openExternal(url) }),
+          openNotificationSettings: () => shell.openExternal(notificationPermissions.SETTINGS_URL),
+          openExternal, getRuntime: () => ({ appVersion: app.getVersion() }), installCli, hide: hideWindow,
+          setOnline(online) { onlineWhenReady = online; if (syncStarted) void service.setOnline(online); },
+          ready() { rendererReady = true; rendererRecoveryAttempts = 0; log("renderer-ready"); finishWindowPreparation(); },
+          setDialogOpen(open) { settingsDialogOpen = open; },
+        },
+      });
       void startControlServer(
         path.join(app.getPath("userData"), "agent/control.sock"),
-        createControlHandler({
-          service,
-          getWork: loadWork,
-          getFullContext: (key,options) => contextService.get(key,options),
-          openExternal,
-          show: showWindow,
-          hide: hideWindow,
-          version: app.getVersion(),
-        }),
+        controlHandler,
       )
         .then(async (server) => {
           if (isQuitting) await server.close();
@@ -398,7 +377,7 @@ else {
         updateTray(state);
         workService.publish();
         if (!window.isDestroyed())
-          window.webContents.send("nudge:changed", {
+          window.webContents.send("nuuasify:changed", {
             ...state,
             openAtLogin: app.getLoginItemSettings().openAtLogin,
           });
@@ -408,13 +387,7 @@ else {
           store.settings().desktopNotifications &&
           Notification.isSupported()
         ) {
-          const notification = new Notification({
-            title: "nuuasify",
-            body: `${items.length}개의 새 알림이 있어요.`,
-            silent: true,
-          });
-          notification.on("click", showWindow);
-          notification.show();
+          showDesktopNotification(`${items.length}개의 새 알림이 있어요.`);
         }
       });
       for (const event of ["resume", "unlock-screen"])
@@ -431,6 +404,7 @@ else {
 }
 app.on("before-quit", () => {
   isQuitting = true;
+  disposeBridge?.();
   clearTimeout(syncStartTimer);
   service?.stop();
   workService?.stop();
@@ -438,5 +412,6 @@ app.on("before-quit", () => {
     ?.close()
     .catch((cause) => log("cli-close-failed", { message: cause.message }));
   clearTimeout(blurTimer);
+  clearTimeout(positionTimer);
 });
 app.on("window-all-closed", () => {});

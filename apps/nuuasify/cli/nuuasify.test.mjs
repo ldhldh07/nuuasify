@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const {
   createControlHandler,
   startControlServer,
-} = require("../electron/control-server.cjs");
+} = require("../electron/ipc/control-server.cjs");
 const execute = promisify(execFile);
 const cli = fileURLToPath(new URL("./nuuasify.mjs", import.meta.url));
 
@@ -142,4 +142,25 @@ test("CLI reports a missing desktop app as JSON and a nonzero exit code", async 
       return true;
     },
   );
+});
+
+test("doctor works with no running app and start reuses an existing app without opening a window", async t => {
+  assert.deepEqual(parseArguments(["doctor"]), { command: "doctor", params: {} });
+  assert.deepEqual(parseArguments(["start"]), { command: "start", params: {} });
+  assert.throws(() => parseArguments(["doctor", "--account", "a"]), /not supported/);
+  const directory = await fs.mkdtemp("/tmp/nuuasify-doctor-");
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const socketPath = `${directory}/control.sock`;
+  const env = { ...process.env, NUUASIFY_SOCKET_PATH: socketPath };
+  const offline = JSON.parse((await execute(process.execPath, [cli, "doctor"], { env })).stdout);
+  assert.equal(offline.ok, true);
+  assert.equal(offline.result.appRunning, false);
+  const server = await startControlServer(socketPath, async () => ({ version: "test-version", accounts: [{ token: "must-not-appear" }] }));
+  t.after(() => server.close());
+  const online = JSON.parse((await execute(process.execPath, [cli, "doctor"], { env })).stdout);
+  assert.equal(online.result.appRunning, true);
+  assert.equal(online.result.appVersion, "test-version");
+  assert.doesNotMatch(JSON.stringify(online), /must-not-appear/);
+  const started = JSON.parse((await execute(process.execPath, [cli, "start"], { env })).stdout);
+  assert.deepEqual(started.result, { appRunning: true, started: false });
 });

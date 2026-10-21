@@ -1,0 +1,78 @@
+import { escapeHtml as html } from "../../shared/format.js";
+import { RELATIONSHIP_LABELS } from "../../../domain/workboard.js";
+import { skeletonList } from "../../shared/ui/loading.js";
+import { renderSegmentedControl } from "../../shared/ui/segmented-control.js";
+import { icon } from "../../shared/ui/icons.js";
+
+const pipelineLabels = { success: "빌드 성공", failed: "빌드 실패", running: "빌드 중", pending: "빌드 대기", canceled: "빌드 취소", skipped: "빌드 생략", manual: "수동 작업 대기" };
+function link(label, url, className = "work-link") {
+  return url ? `<a href="${html(url)}" class="${className}" data-work-url="${html(url)}">${html(label)}</a>` : "";
+}
+function disclosure(label, cardId, expanded) {
+  return `<button class="work-disclosure" data-work-expand="${html(cardId)}" aria-expanded="${expanded}"${label ? "" : ` aria-label="활동 ${expanded ? "접기" : "펼치기"}"`}>${label ? `<span class="work-disclosure-label">${html(label)}</span> ` : ""}<span class="work-disclosure-action">${expanded ? "접기" : "펼치기"}</span>${icon("chevron")}</button>`;
+}
+function activityHeader(card, expanded, activity) {
+  const refreshLabel = activity.refreshLabel;
+  return `<div class="work-disclosure-row"><h3 class="work-disclosure-label">활동</h3>${expanded ? `<div class="timeline-toolbar"><span>최신순</span>${card.key ? `<button class="timeline-refresh${activity.isRefreshing ? " spin" : ""}" data-timeline-retry="${html(card.id)}" aria-label="${refreshLabel}" title="${refreshLabel}" aria-busy="${activity.isBusy}" ${activity.isBusy ? "disabled" : ""}>${icon("refresh")}</button>` : ""}</div>` : ""}${disclosure("",card.id,expanded)}</div>`;
+}
+function timelineView(card, activity) {
+  if (activity.status === "loading") return `<section class="work-timeline" aria-label="티켓 활동 타임라인" aria-busy="true"><div class="timeline-loading" role="status" aria-label="활동을 가져오고 있어요"><span class="skeleton skeleton-title"></span><span class="skeleton skeleton-subtitle"></span></div></section>`;
+  let previousDay = "";
+  const items = activity.items.map(item => {
+    const date = new Date(item.timestamp);
+    const day = date.toLocaleDateString("ko-KR",{year:"numeric",month:"long",day:"numeric"});
+    const heading = previousDay !== day ? `<li class="timeline-date">${html(day)}</li>` : "";
+    previousDay = day;
+    return `${heading}<li class="timeline-event" data-event-kind="${html(item.kind)}"><span class="timeline-dot" aria-hidden="true"></span><div class="timeline-event-meta"><span class="timeline-source">${item.product === "gitlab" ? "GitLab" : "Jira"}</span><strong>${html(item.label)}</strong><time datetime="${html(item.timestamp)}" title="${html(date.toLocaleString("ko-KR"))}">${html(date.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false}))}</time></div>${item.url ? link(item.title,item.url,"timeline-title") : `<span class="timeline-title">${html(item.title)}</span>`}${item.actorName ? `<span class="timeline-actor">${html(item.actorName)}</span>` : ""}</li>`;
+  }).join("");
+  return `<section class="work-timeline" aria-label="티켓 활동 타임라인" aria-busy="${activity.isBusy}">
+    ${activity.error ? `<p class="timeline-warning" role="alert">${html(activity.error)}</p>` : ""}
+    ${activity.warnings.length ? `<p class="timeline-note">${html(activity.warnings.join(" "))}</p>` : ""}
+    ${items ? `<ol class="timeline-list">${items}</ol>` : '<p class="timeline-note">확인할 활동이 없어요.</p>'}
+    ${disclosure("",card.id,true)}</section>`;
+}
+function ticketIdentity(card) {
+  const current = card.url ? link(card.key, card.url, "work-key") : '<strong class="work-key">연결 티켓 없는 MR</strong>';
+  const parent = card.issue?.parent;
+  if (!parent?.url) return current;
+  const label = parent.title && parent.title !== parent.key ? `${parent.key} · ${parent.title}` : parent.key;
+  return `<nav class="work-breadcrumb" aria-label="티켓 계층"><a href="${html(parent.url)}" class="work-parent-link" data-work-url="${html(parent.url)}" title="${html(label)}">${html(label)}</a>${icon("chevron")}${current}</nav>`;
+}
+function mergeRequestView(mr) {
+  const status = mr.draft ? "초안" : { opened: "열림", merged: "병합됨", closed: "닫힘" }[mr.state] || "상태 미확인";
+  const evidence = {work:"MR 제목이나 브랜치에 이 티켓 번호가 포함되어 있어요.","comment-mention":"이 티켓의 댓글에서 언급된 MR이에요.","description-link":"이 티켓의 설명에 연결된 MR이에요.","body-mention":"MR 본문에서 이 티켓이 언급됐어요.",reference:"참고 링크로 연결된 MR이에요."}[mr.relationship];
+  const relationship = evidence ? mr.relationship === "work" ? "메인 작업 MR" : "참고 MR" : "";
+  return `<div class="work-mr" data-mr-relationship="${html(mr.relationship || "")}"><div class="work-mr-heading">${link(`${mr.project || "GitLab"} !${mr.iid}`, mr.url)}<span class="work-status">${html(status)}</span>${relationship ? `<span class="work-mr-relationship" title="${html(evidence)}">${html(relationship)}</span>` : ""}</div>${link(mr.title, mr.url, "work-mr-title")}<div class="work-mr-details">${mr.metadataKnown !== false ? `<span>${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}` : ""}</div></div>`;
+}
+function mergeRequestsView(card, referencesExpanded) {
+  const main = card.mergeRequests.filter(mr=>mr.relationship === "work" || mr.relationship === "unlinked");
+  const references = card.mergeRequests.filter(mr=>!["work","unlinked"].includes(mr.relationship));
+  return `${main.length ? `<div class="work-main-mrs">${main.map(mergeRequestView).join("")}</div>` : ""}${references.length ? `<section class="work-reference-mrs"><button class="work-reference-toggle" data-work-references="${html(card.id)}" aria-expanded="${referencesExpanded}"><span>참고 MR <span class="work-reference-count">${references.length}</span></span>${icon("chevron")}</button><div class="work-reference-list" ${referencesExpanded ? "" : "hidden"}>${references.map(mergeRequestView).join("")}</div></section>` : ""}`;
+}
+function cardView(card) {
+  const { isExpanded: expanded, activity: timeline, areReferencesExpanded: referencesExpanded } = card;
+  const issue = card.issue;
+  const directRoles = card.relationships.filter(kind => kind !== "watcher");
+  const roles = directRoles.length ? directRoles : card.relationships;
+  return `<article class="work-card" data-work-card="${html(card.id)}">
+    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
+    <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
+    ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? ` · 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
+    ${card.followUp ? `<div class="work-followup"><strong>${html(card.followUp.label)}</strong><p>연결된 MR이 병합됐어요. 작업도 끝났다면 Jira 상태를 확인해 주세요.</p>${link("Jira 상태 확인", card.followUp.url)}</div>` : ""}
+    ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
+    ${mergeRequestsView(card,referencesExpanded)}
+    ${issue?.links?.length ? `<div class="work-links">${issue.links.map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}</div>` : ""}
+    ${activityHeader(card,expanded,timeline)}
+    ${expanded ? timelineView(card,timeline) : ""}
+  </article>`;
+}
+export function renderWorkboard(model) {
+  const tabs = renderSegmentedControl({ name: "work", label: "업무 보기", value: model.mode, className: "work-tabs", isBusy: model.isCountLoading, options: model.tabs });
+  const content = model.status === "loading" ? skeletonList("work", "담당 업무와 리뷰 요청을 가져오고 있어요.")
+    : model.status === "ready" ? model.cards.map(cardView).join("")
+    : `<div class="work-empty"><strong>${html(model.emptyTitle)}</strong><p>${html(model.emptyDescription)}</p></div>`;
+  return `<section class="workboard" aria-label="업무 목록">${tabs}
+    ${model.errors.map(message => `<p class="error-message" role="alert">${html(message)}</p>`).join("")}
+    ${model.warnings.map(message => `<p class="work-warning">${html(message)}</p>`).join("")}
+    ${content}</section>`;
+}

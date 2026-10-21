@@ -1,0 +1,76 @@
+import { handleSegmentedKeydown } from "../shared/ui/segmented-control.js";
+
+export function bindAppEvents({ document, api, store, session, notifications, work, preferences, accounts, view }) {
+  const $ = selector => document.querySelector(selector);
+  const disposers = [];
+  function listen(element, event, listener) {
+    element.addEventListener(event, listener);
+    disposers.push(() => element.removeEventListener(event, listener));
+  }
+  for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => session.navigate(button.dataset.view));
+  listen($("#inboxModes"), "click", event => {
+    const button = event.target.closest("[data-segment-value]");
+    if (button && store.getState().view === "inbox") notifications.selectMode(button.dataset.segmentValue === "unread");
+  });
+  function handleContentClick(event) {
+    const button = event.target.closest("button, a[data-work-url], a[data-open]");
+    if (!button || button.disabled) return;
+    if (button.matches("a")) event.preventDefault();
+    const { segmentValue, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
+    if (segmentValue && button.closest('[data-segmented-control="work"]')) work.selectMode(segmentValue);
+    else if (workReferences) work.toggleReferences(workReferences);
+    else if (workExpand) work.toggleTimeline(workExpand);
+    else if (timelineRetry) void work.loadTimeline(timelineRetry, true);
+    else if (workUrl) void work.open(workUrl);
+    else if (group) notifications.toggleGroup(group);
+    else if (bundle) notifications.toggleBundle(account, bundle);
+    else if (bundleRead) void notifications.markBundleRead(account, bundleRead);
+    else if (read) void notifications.toggleRead(account, read);
+    else if (open) void notifications.open(account, open);
+    else if (remove) void accounts.remove(remove);
+    else if (action === "connect") accounts.open();
+    else if (action === "demo") session.enterDemo();
+    else if (action === "apply-filter") session.navigate("inbox");
+    else if (action === "clear-filter") session.clearProducts();
+    else if (action === "test-notification") void preferences.sendTestNotification();
+    else if (action === "notification-settings") void preferences.openNotificationSettings();
+    else if (action === "install-cli") void preferences.installCli();
+  }
+  listen($("#content"), "click", handleContentClick);
+  listen($("#content"), "change", event => {
+    if (event.target.dataset.product) session.selectProduct(event.target.dataset.product, event.target.checked);
+    if (event.target.dataset.setting) void preferences.changeSetting(event.target.dataset.setting, event.target.checked);
+  });
+  listen($("#refreshButton"), "click", session.refresh);
+  listen($("#hideButton"), "click", () => api?.hide());
+  listen($("#markAllButton"), "click", notifications.markAllRead);
+  listen($("#exitDemoButton"), "click", session.exitDemo);
+  listen($("#searchButton"), "click", () => { session.toggleSearch(); if (store.getState().searchOpen) view.focusSearch(); });
+  listen($("#searchInput"), "input", event => session.setQuery(event.target.value));
+  listen($("#clearSearchButton"), "click", () => { session.setQuery(""); view.focusSearch(); });
+  function handlePrefetchIntent(event) {
+    const trigger = event.target.closest('[data-view="work"], [data-work-expand]');
+    if (!trigger || (event.relatedTarget && trigger.contains(event.relatedTarget))) return;
+    if (trigger.dataset.workExpand) void work.loadTimeline(trigger.dataset.workExpand);
+    else void work.load();
+  }
+  listen(document, "pointerover", handlePrefetchIntent);
+  listen(document, "focusin", handlePrefetchIntent);
+  listen(document, "keydown", event => {
+    if ($("#accountDialog").open) return;
+    if (handleSegmentedKeydown(event)) return;
+    if (event.key === "Escape") { api?.hide(); return; }
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || store.getState().view !== "inbox") return;
+    const key = event.key.toLowerCase();
+    if (key === "e") void notifications.markFocusedRead();
+    else if (key === "enter" && !["BUTTON", "A"].includes(document.activeElement.tagName)) notifications.activateFocused();
+    else if (key === "j" || key === "k") {
+      const item = notifications.moveFocus(key === "j" ? "next" : "previous");
+      if (item) view.focusNotification(item);
+    }
+  });
+  const window = document.defaultView;
+  listen(window, "online", () => api?.setOnline(true));
+  listen(window, "offline", () => api?.setOnline(false));
+  return () => { for (const dispose of disposers) dispose(); };
+}

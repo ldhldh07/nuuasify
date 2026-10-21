@@ -24,3 +24,6 @@ credentials.json
 *.dmg
 *.zip
 *.app/
+
+# Locally compiled universal Node-API module
+native/*.node

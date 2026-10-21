@@ -17,6 +17,8 @@ const productionEntries = new Set([
   'desktop.html',
   'desktop.css',
   'desktop',
+  'domain',
+  'identity.json',
   'styles.css',
   'electron',
   'assets',
@@ -58,7 +60,7 @@ function visit(directory, relativeDirectory = '') {
     if (!relativeDirectory && !productionEntries.has(entry.name)) {
       continue;
     }
-    if ((relativeDirectory === 'electron' && entry.name.endsWith('.test.cjs')) || entry.name.endsWith('.test.mjs')) {
+    if (entry.name.endsWith('.test.cjs') || entry.name.endsWith('.test.mjs')) {
       continue;
     }
     const absolutePath = path.join(directory, entry.name);

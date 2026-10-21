@@ -7,19 +7,22 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const root = fileURLToPath(new URL("../", import.meta.url));
-const output = path.resolve(root, "../../artifacts/nudge-rea-verification");
+const root = fileURLToPath(new URL("..", import.meta.url));
+const output = path.resolve(root, "../../artifacts/nuuasify-rea-verification");
 await fs.mkdir(output, { recursive: true });
-const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nudge-smoke-"));
+const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nuuasify-smoke-"));
 const errors = [];
+const uiOnly=process.env.NUUASIFY_SMOKE_UI_ONLY === "1";
+if (uiOnly && process.env.NUUASIFY_MIGRATION_FIXTURE) throw new Error("UI-only smoke cannot verify an encryption migration fixture.");
+const compatibility = JSON.parse(await fs.readFile(path.join(root,"identity.json"),"utf8"));
 let app;
 const executablePath =
-  process.env.NUDGE_SMOKE_EXECUTABLE || require("electron");
-const args = process.env.NUDGE_SMOKE_EXECUTABLE ? [] : [root];
+  process.env.NUUASIFY_SMOKE_EXECUTABLE || require("electron");
+const args = process.env.NUUASIFY_SMOKE_EXECUTABLE ? [] : [root];
 const env = {
   ...process.env,
-  NUDGE_TEST_USER_DATA: profile,
-  NUDGE_DIAGNOSTIC_LOG: path.join(output, "runtime.log"),
+  NUUASIFY_TEST_USER_DATA: profile,
+  NUUASIFY_DIAGNOSTIC_LOG: path.join(output, "runtime.log"),
 };
 delete env.ELECTRON_RUN_AS_NODE;
 async function waitFor(check, label) {
@@ -29,8 +32,24 @@ async function waitFor(check, label) {
     await new Promise((resolve) => setTimeout(resolve, 80));
   }
 }
+async function assertIconCentered(locator) {
+  const delta=await locator.evaluate(button=>{
+    const box=button.getBoundingClientRect(),icon=button.querySelector("svg").getBoundingClientRect();
+    return {x:Math.abs((box.left+box.right-icon.left-icon.right)/2),y:Math.abs((box.top+box.bottom-icon.top-icon.bottom)/2)};
+  });
+  assert.ok(delta.x<=0.5 && delta.y<=0.5,JSON.stringify(delta));
+}
+async function assertSegmentIndicator(page, selector = ".work-tabs") {
+  await waitFor(()=>page.locator(`${selector} .segmented-indicator`).evaluate(el=>el.getAnimations().length===0),'tab selection settles');
+  const delta=await page.locator(selector).evaluate(tabs=>{
+    const background=tabs.querySelector('.segmented-indicator').getBoundingClientRect();
+    const selected=tabs.querySelector('[aria-pressed="true"]').getBoundingClientRect();
+    return {left:Math.abs(background.left-selected.left),width:Math.abs(background.width-selected.width),top:Math.abs(background.top-selected.top),height:Math.abs(background.height-selected.height)};
+  });
+  assert.ok(Object.values(delta).every(value=>value<=0.5),JSON.stringify(delta));
+}
 async function launch() {
-  const logOffset = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8").catch(() => "")).length;
+  const logOffset = (await fs.readFile(env.NUUASIFY_DIAGNOSTIC_LOG, "utf8").catch(() => "")).length;
   app = await electron.launch({ executablePath, args, env, timeout: 30000 });
   const page = await app.firstWindow();
   page.on("pageerror", (error) => errors.push(error.message));
@@ -41,7 +60,7 @@ async function launch() {
     () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()),
     "prepared UI becomes visible",
   );
-  await waitFor(async () => (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8"))
+  await waitFor(async () => (await fs.readFile(env.NUUASIFY_DIAGNOSTIC_LOG, "utf8"))
     .slice(logOffset).includes("background-sync-started"), "background sync starts after UI");
   return page;
 }
@@ -55,8 +74,42 @@ try {
     userData: app.getPath("userData"),
     appVersion: app.getVersion(),
   }));
-  assert.equal(identity.name, "Nudge");
+  assert.equal(identity.name, compatibility.encryptionAppName);
   assert.equal(identity.userData, profile);
+  if (process.env.NUUASIFY_SMOKE_EXECUTABLE) {
+    const permission=await app.evaluate(({app})=>{
+      const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+      return require("./native/notification-permission.node").getPermission(false);
+    });
+    assert.ok(["authorized","denied","not-determined","provisional"].includes(permission),`native notification query: ${permission}`);
+  }
+  // The first frame and subsequent menu-bar opens must share one native anchor.
+  const initialPosition=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].getPosition());
+  const placement=await app.evaluate(({app,Tray,BrowserWindow,screen})=>{
+    const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const {getMenuBarPopoverPosition}=require("./electron/platform/window-position.cjs");
+    const original=Tray.prototype.getBounds;
+    let tray;
+    Tray.prototype.getBounds=function(){tray=this;return original.call(this);};
+    try {app.emit("second-instance",{},[],process.cwd());} finally {Tray.prototype.getBounds=original;}
+    globalThis.positionTestTray=tray;
+    const popup=BrowserWindow.getAllWindows()[0];
+    const expected=getMenuBarPopoverPosition(tray.getBounds(),popup.getBounds(),screen.getAllDisplays(),screen.getDisplayNearestPoint(screen.getCursorScreenPoint()));
+    return {actual:popup.getPosition(),expected:[expected.x,expected.y]};
+  });
+  assert.deepEqual(placement.actual,placement.expected);
+  assert.deepEqual(initialPosition,placement.expected);
+  const missingTrayPosition=await app.evaluate(({app,BrowserWindow,screen})=>{
+    globalThis.originalTrayBounds=globalThis.positionTestTray.getBounds;
+    globalThis.positionTestTray.getBounds=()=>({x:0,y:0,width:0,height:0});
+    app.emit("second-instance",{},[],process.cwd());
+    const area=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const popup=BrowserWindow.getAllWindows()[0],bounds=popup.getBounds();
+    return {actual:popup.getPosition(),expected:[Math.max(area.x+8,area.x+area.width-bounds.width-8),area.y+8]};
+  });
+  assert.deepEqual(missingTrayPosition.actual,missingTrayPosition.expected);
+  await app.evaluate(()=>{globalThis.positionTestTray.getBounds=globalThis.originalTrayBounds;});
+  await waitFor(()=>app.evaluate(({BrowserWindow},expected)=>JSON.stringify(BrowserWindow.getAllWindows()[0].getPosition())===JSON.stringify(expected),placement.expected),"initial tray layout settles to the same anchor");
   // Use the real native reopen event and original service method, without a live account.
   const openRefreshes = await app.evaluate(({ app, BrowserWindow }) => {
     const require = process
@@ -64,7 +117,7 @@ try {
       .createRequire(`${app.getAppPath()}/package.json`);
     const {
       NotificationService,
-    } = require("./electron/notification-service.cjs");
+    } = require("./electron/services/notification-service.cjs");
     const original = NotificationService.prototype.refreshOnOpen;
     let calls = 0;
     NotificationService.prototype.refreshOnOpen = function (...args) {
@@ -80,9 +133,9 @@ try {
     }
   });
   assert.equal(openRefreshes, 1);
-  if (process.env.NUDGE_MIGRATION_FIXTURE) {
+  if (process.env.NUUASIFY_MIGRATION_FIXTURE) {
     const fixture = JSON.parse(
-      await fs.readFile(process.env.NUDGE_MIGRATION_FIXTURE, "utf8"),
+      await fs.readFile(process.env.NUUASIFY_MIGRATION_FIXTURE, "utf8"),
     );
     const decrypted = await app.evaluate(
       ({ safeStorage }, cipher) =>
@@ -142,6 +195,52 @@ try {
   });
   await page.getByRole("button", { name: "취소", exact: true }).click();
   assert.equal(await page.locator("#tokenInput").inputValue(), "");
+  // Real account form -> validation/service/store using synthetic providers only.
+  await app.evaluate(({ app }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const { NotificationService } = require("./electron/services/notification-service.cjs");
+    const original = NotificationService.prototype.addAccount;
+    NotificationService.prototype.addAccount = async function(input) {
+      const providers = this.providers, encryption = this.store.encryption;
+      this.providers = {
+        profile: async () => ({ userId: "session-user", name: "Session Test" }),
+        notifications: async () => ({ items: [], truncated: false }),
+      };
+      this.store.encryption = new Proxy({}, { get() { throw new Error("Session mode touched Keychain"); } });
+      try { return await original.call(this, input); }
+      finally { this.providers = providers; this.store.encryption = encryption; }
+    };
+  });
+  await page.getByRole("button", { name: "계정 연결하기", exact: true }).click();
+  await page.locator("#providerInput").selectOption("gitlab");
+  await page.locator("#serverInput").fill("https://git.example.invalid");
+  await page.locator("#tokenInput").fill("nuuasify-session-canary");
+  await page.locator("#storageInput").selectOption("session");
+  assert.match(await page.locator("#storageHint").innerText(), /저장하지 않습니다/);
+  await page.getByRole("button", { name: "연결하기", exact: true }).click();
+  await page.locator("#accountDialog").waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "계정 관리", exact: true }).click();
+  assert.match(await page.locator("#content").innerText(), /종료 시 연결 해제/);
+  assert.equal(await page.locator("#tokenInput").inputValue(), "");
+  assert.doesNotMatch(JSON.stringify(await page.evaluate(() => window.nuuasify.getState())), /nuuasify-session-canary|encryptedToken/);
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await page.getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true }).check();
+  assert.doesNotMatch(await fs.readFile(path.join(profile, "accounts.json"), "utf8"), /nuuasify-session-canary|session-user/);
+  await page.screenshot({ path: path.join(output, "distribution-session-settings.png") });
+  if (process.env.NUUASIFY_SMOKE_EXECUTABLE) {
+    await page.getByRole("button", { name: "CLI 설치", exact: true }).click();
+    await waitFor(async () => (await page.locator("#cliInstallResult").innerText()).includes("설치됨:"), "CLI install button");
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const cliPath = path.join(profile, "test-bin", "nuuasify");
+    const result = await promisify(execFile)(cliPath, ["doctor"], { env: { ...process.env, PATH: "/usr/bin:/bin", NUUASIFY_SOCKET_PATH: path.join(profile,"agent/control.sock") } });
+    const doctor = JSON.parse(result.stdout);
+    assert.equal(doctor.result.standaloneRuntime, true);
+    assert.equal(doctor.result.appRunning, true);
+  }
+  await app.close();
+  page = await launch();
+  assert.equal((await page.evaluate(() => window.nuuasify.getState())).accounts.length, 0);
   await page.getByRole("button", { name: /샘플 알림으로/ }).click();
   assert.equal(await page.locator(".product-header").count(), 3);
   assert.equal(await page.locator(".notification").count(), 5);
@@ -151,13 +250,39 @@ try {
   assert.equal(await page.locator('.product-header[aria-expanded="true"]').count(), 3);
   assert.doesNotMatch(await page.locator("body").innerText(), /mattermost/i);
   assert.match(await page.locator("#syncStatus").innerText(), /데모/);
+  await assertIconCentered(page.locator(".read-button:visible").first());
   await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
+  const inboxMotion = await page.locator('#allNotificationsButton').evaluate(button => {
+    button.click();
+    const animation = document.querySelector('.inbox-modes .segmented-indicator').getAnimations()[0];
+    return animation?.effect.getKeyframes().map(frame => frame.transform) || [];
+  });
+  assert.equal(inboxMotion.length, 2); assert.notEqual(inboxMotion[0], inboxMotion[1]);
+  await assertSegmentIndicator(page, '.inbox-modes');
+  assert.equal(await page.locator('.product-header[aria-expanded="false"]').count(), 3);
+  await page.locator('#allNotificationsButton').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('#unreadButton').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'unreadButton');
+  await assertSegmentIndicator(page, '.inbox-modes');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.keyboard.press('Home');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'allNotificationsButton');
+  assert.equal(await page.locator('.inbox-modes .segmented-indicator').evaluate(el => el.getAnimations().length), 0);
+  await page.keyboard.press('End');
+  assert.equal(await page.locator('#unreadButton').getAttribute('aria-pressed'), 'true');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.locator('.inbox-modes').screenshot({ path: path.join(output, '27-inbox-segmented-control.png') });
+
   await page.getByRole("button", { name: "필터", exact: true }).click();
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.equal(await page.locator("#unreadButton").getAttribute("aria-pressed"), "false");
   await page.locator("#unreadButton").dispatchEvent("click");
-  await page.locator('[data-product="jira"]').check();
+  await page.locator('[data-product="jira"]').focus();
+  await page.keyboard.press('Space');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.product), 'jira');
+  assert.equal(await page.locator('[data-product="jira"]').isChecked(), true);
   await page.screenshot({ path: path.join(output, "06-filter-disabled-unread.png") });
   await page.getByRole("button", { name: "목록 보기", exact: true }).click();
   assert.equal(await page.locator("#unreadButton").isEnabled(), true);
@@ -201,7 +326,7 @@ try {
   assert.equal(await page.locator(".notification").count(), 4);
   await page.locator("#allNotificationsButton").click();
   assert.equal(await page.locator(".notification").count(), 5);
-  await page.evaluate(() => window.nudge.updateSettings({unreadOnly:false}));
+  await page.evaluate(() => window.nuuasify.updateSettings({unreadOnly:false}));
   await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
   await waitFor(()=>app.evaluate(({BrowserWindow})=>!BrowserWindow.getAllWindows()[0].isVisible()),"native hidden before unread reopen");
   await app.evaluate(({app})=>app.emit("second-instance",{},[],process.cwd()));
@@ -218,6 +343,38 @@ try {
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.match(await page.locator(".settings-footnote").innerText(), /30초/);
+  await app.evaluate(({Notification})=>{
+    globalThis.originalNotificationShow=Notification.prototype.show;
+    globalThis.testNotificationRequests=[];
+    Notification.prototype.show=function(){globalThis.testNotificationRequests.push({title:this.title,body:this.body,silent:this.silent});};
+  });
+  await page.getByRole("button",{name:"테스트 알림 보내기",exact:true}).click();
+  assert.deepEqual(await app.evaluate(()=>globalThis.testNotificationRequests),[{title:"nuuasify",body:"테스트 알림이에요. 새 업무 알림도 여기에 표시됩니다.",silent:true}]);
+  await app.evaluate(({Notification})=>{Notification.prototype.show=globalThis.originalNotificationShow;});
+  await app.evaluate(({app,shell})=>{
+    const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const permissions=require("./electron/platform/notification-permission.cjs");
+    globalThis.permissionOriginal={native:permissions.nativePermission,open:shell.openExternal};
+    globalThis.permissionStatus="authorized";globalThis.permissionOpened=[];
+    permissions.nativePermission=async()=>globalThis.permissionStatus;
+    shell.openExternal=async url=>{globalThis.permissionOpened.push(url);};
+  });
+  const notificationToggle=page.getByRole("checkbox",{name:"새 알림을 macOS에 표시",exact:true});
+  await notificationToggle.check();
+  assert.deepEqual(await app.evaluate(()=>globalThis.permissionOpened),[]);
+  await notificationToggle.uncheck();
+  await app.evaluate(()=>{globalThis.permissionStatus="denied";});
+  await notificationToggle.check();
+  await waitFor(()=>app.evaluate(()=>globalThis.permissionOpened.length===1),"denied notification permission opens system settings");
+  assert.equal((await app.evaluate(()=>globalThis.permissionOpened))[0],`x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=${compatibility.bundleId}`);
+  await page.getByRole("button",{name:"macOS 알림 설정",exact:true}).click();
+  assert.equal(await app.evaluate(()=>globalThis.permissionOpened.length),2);
+  await notificationToggle.uncheck();
+  await app.evaluate(({app,shell})=>{
+    const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    require("./electron/platform/notification-permission.cjs").nativePermission=globalThis.permissionOriginal.native;
+    shell.openExternal=globalThis.permissionOriginal.open;
+  });
   await page
     .getByRole("checkbox", { name: "다른 창을 눌러도 유지", exact: true })
     .check();
@@ -229,6 +386,21 @@ try {
     "settings saved",
   );
   await page.screenshot({ path: path.join(output, "04-settings.png") });
+  await app.evaluate(({ app }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const service = require("./electron/services/notification-service.cjs").NotificationService;
+    globalThis.originalUpdateSettings = service.prototype.updateSettings;
+    service.prototype.updateSettings = () => { throw new Error("합성 설정 저장 오류"); };
+  });
+  await page.locator('[data-setting="keepWindowOnBlur"]').click();
+  await page.getByRole('status').filter({ hasText: '합성 설정 저장 오류' }).waitFor();
+  assert.equal(await page.locator('[data-setting="keepWindowOnBlur"]').isChecked(), true);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.setting), 'keepWindowOnBlur');
+  await app.evaluate(({ app }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    require("./electron/services/notification-service.cjs").NotificationService.prototype.updateSettings = globalThis.originalUpdateSettings;
+  });
+
   await page.getByRole("button", { name: "계정 관리", exact: true }).click();
   assert.match(
     await page.locator("#content").innerText(),
@@ -241,7 +413,7 @@ try {
     /연결된 계정 없음/,
   );
   await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
       accounts: ["one", "two"].map(id => ({ id, name: "Same user", provider: "gitlab", baseUrl: `https://${id}.example.invalid`, lastSyncAt: 1234 })),
       notifications: ["one", "two"].map(id => ({ id, accountId: id, product: "gitlab", title: `Review ${id}`, read: false, timestamp: new Date().toISOString() })),
       online: true,
@@ -252,7 +424,7 @@ try {
   assert.deepEqual(await page.locator(".account-host").allTextContents(), ["one.example.invalid", "two.example.invalid"]);
   await page.screenshot({ path: path.join(output, "19-multi-account-service.png") });
   await app.evaluate(async ({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
       accounts: [
         {
           id: "synthetic",
@@ -290,7 +462,7 @@ try {
   assert.match(await page.locator("#syncStatus").innerText(), /오프라인/);
   assert.match(await page.locator("#content .error-message").innerText(), /^GitLab · /);
   await page.screenshot({ path: path.join(output, "05-offline-error.png") });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
     accounts: [{ id: "unavailable", name: "Test", provider: "gitlab", error: "서비스에 연결할 수 없어요." }],
     notifications: [], online: true,
   }));
@@ -299,7 +471,7 @@ try {
   // Cached empty inboxes keep the same layout throughout background polling.
   for (const syncing of [false, true, false]) {
     await app.evaluate(({ BrowserWindow }, syncing) => {
-      BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+      BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
         accounts: [{ id: "cached-empty", name: "Test", provider: "gitlab", lastSyncAt: 1234, syncing }],
         notifications: [], online: true,
       });
@@ -312,7 +484,7 @@ try {
     assert.match(await page.locator("#content").innerText(), /모두 확인했어요/);
   }
   await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
       accounts: [{ id: "initial-empty", name: "Test", provider: "gitlab", lastSyncAt: null, syncing: true }],
       notifications: [], online: true,
     });
@@ -326,10 +498,10 @@ try {
   await page.screenshot({path:path.join(output,"17-inbox-loading-skeleton.png")});
   // These writes and external links stay inside the temporary synthetic profile.
   await page.locator("#allNotificationsButton").click();
-  await page.evaluate(() => window.nudge.updateSettings({ markAsReadOnOpen: false }));
+  await page.evaluate(() => window.nuuasify.updateSettings({ markAsReadOnOpen: false }));
   await app.evaluate(({ app, BrowserWindow, shell }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
-    const { NotificationService } = require("./electron/notification-service.cjs");
+    const { NotificationService } = require("./electron/services/notification-service.cjs");
     globalThis.bundleReadOriginal = NotificationService.prototype.markRead;
     globalThis.bundleOpenOriginal = shell.openExternal;
     globalThis.bundleWrites = [];
@@ -352,7 +524,7 @@ try {
       return { ...this.snapshot(), ...globalThis.bundleFixture };
     };
     shell.openExternal = async (url) => { globalThis.bundleOpened.push(url); };
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", globalThis.bundleFixture);
   });
   await page.locator("[data-bundle]").waitFor({state:"attached"});
   const jiraService = page.locator('[data-group="product:jira"]');
@@ -361,10 +533,10 @@ try {
   await page.locator("[data-bundle]").waitFor();
   await page.locator("#allNotificationsButton").click();
   assert.equal(await jiraService.getAttribute("aria-expanded"), "true");
-  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed",globalThis.bundleFixture));
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed",globalThis.bundleFixture));
   assert.equal(await jiraService.getAttribute("aria-expanded"), "true");
   await jiraService.click();
-  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed",globalThis.bundleFixture));
+  await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed",globalThis.bundleFixture));
   assert.equal(await jiraService.getAttribute("aria-expanded"), "false");
   await jiraService.click();
   assert.equal(await page.locator(".bundle-summary").count(), 1);
@@ -395,7 +567,7 @@ try {
   await page.keyboard.press("e");
   await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "keyboard bundle read");
   await page.evaluate(() => { window.testRefreshIcon = document.querySelector("#refreshButton .icon"); });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", {
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
     ...globalThis.bundleFixture,
     accounts: globalThis.bundleFixture.accounts.map(account => ({ ...account, syncing: true })),
   }));
@@ -409,12 +581,12 @@ try {
       eventType: "page-update", title: "샘플 작성자 님이 페이지를 업데이트했습니다", subjectTitle: `샘플 문서 ${i}`,
       url: `https://team.example.invalid/wiki/spaces/DEMO/pages/${100 + i}`, timestamp: new Date(started + seconds * 1000).toISOString(), read: i === 1,
     })) };
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", globalThis.bundleFixture);
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", globalThis.bundleFixture);
   });
   await waitFor(() => page.locator(".bundle-title").innerText().then(text => text.includes("페이지 업데이트 4개")), "Confluence multi-page bundle");
   assert.equal(await page.locator('[data-group="product:confluence"]').getAttribute("aria-expanded"),"false");
   await page.locator('[data-group="product:confluence"]').click();
-  assert.match(await page.locator(".bundle-note").innerText(), /2분 이내/);
+  assert.equal(await page.locator(".bundle-note").innerText(), "읽지 않음 3개");
   await page.locator("[data-bundle]").click();
   assert.equal(await page.locator(".bundle-children .notification:visible").count(), 4);
   await page.locator(".bundle-children .open-notification").first().click();
@@ -428,31 +600,43 @@ try {
   await app.evaluate(() => { globalThis.bundleFixture = globalThis.jiraBundleFixture; });
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
-    require("./electron/notification-service.cjs").NotificationService.prototype.markRead = globalThis.bundleReadOriginal;
+    require("./electron/services/notification-service.cjs").NotificationService.prototype.markRead = globalThis.bundleReadOriginal;
     shell.openExternal = globalThis.bundleOpenOriginal;
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { accounts: [], notifications: [], online: true });
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", { accounts: [], notifications: [], online: true });
   });
   // Work queries and opened links use synthetic state inside this temporary app.
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
-    const { WorkService } = require("./electron/work-service.cjs");
-    const { NotificationService } = require("./electron/notification-service.cjs");
-    globalThis.workOriginal = { refresh: WorkService.prototype.refresh, snapshot: WorkService.prototype.snapshot, open: shell.openExternal, feed: NotificationService.prototype.refreshOnOpen };
+    const { WorkService } = require("./electron/services/work-service.cjs");
+    const { NotificationService } = require("./electron/services/notification-service.cjs");
+    globalThis.workOriginal = { context:require("./electron/services/context-service.cjs").ContextService.prototype.get, refresh: WorkService.prototype.refresh, snapshot: WorkService.prototype.snapshot, open: shell.openExternal, feed: NotificationService.prototype.refreshOnOpen };
     NotificationService.prototype.refreshOnOpen = () => new Promise(resolve => { globalThis.finishWorkFeed = resolve; });
-    const issue = (key, patch = {}) => ({ key, title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
+    const issue = (key, patch = {}) => ({ key, accountId:"bundle-test", title: "Synthetic task", url: `https://team.example.invalid/browse/${key}`, assignedToMe: true, assignee: "Test", status: "진행 중", statusCategory: "indeterminate", links: [], ...patch });
     globalThis.workFixture = { loaded: true, online: true, accounts: [
       { accountId: "bundle-test", provider: "atlassian", lastSyncAt: Date.now(), issues: [issue("DEMO-2424", { parent: {key:"DEMO-100",title:"Parent initiative with a longer summary that should truncate cleanly",url:"https://team.example.invalid/browse/DEMO-100"}, referencedByMe: true, mergeRequestLinks: [{url:"https://git.example.invalid/team/web/-/merge_requests/1",iid:1,project:"team/web",source:"comment",commentUrl:"https://team.example.invalid/browse/DEMO-2424?focusedCommentId=42"}] }), issue("DEMO-999", { assignedToMe: false, reportedByMe: true, statusCategory: "done", status: "완료" })] },
       { accountId: "work-gitlab", provider: "gitlab", lastSyncAt: Date.now(), mergeRequests: [
-        { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", state:"opened", metadataKnown:true, url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
-        { id:"historical", accountId:"work-gitlab", iid:3, project:"example-web", title:"Historical MR", state:"merged", linkedKeys:["DEMO-2424"], reviewerAssigned:true, reviewState:"unreviewed", url:"https://git.example.invalid/team/web/-/merge_requests/3" },
+        { id: "linked", accountId: "work-gitlab", iid: 1, project: "example-web", title: "Linked MR", primaryKeys:["DEMO-2424"], state:"opened", metadataKnown:true, url: "https://git.example.invalid/team/web/-/merge_requests/1", linkedKeys: ["DEMO-2424"], reviewerAssigned: true, reviewState: "unreviewed", pipelineStatus: "success" },
+        { id:"historical", accountId:"work-gitlab", iid:3, project:"example-web", title:"Historical MR", source:"comment", primaryKeys:["DEMO-2453"], state:"merged", linkedKeys:["DEMO-2424"], reviewerAssigned:true, reviewState:"unreviewed", url:"https://git.example.invalid/team/web/-/merge_requests/3" },
         { id: "unlinked", accountId: "work-gitlab", iid: 2, project: "example-ds", title: "Standalone MR", url: "https://git.example.invalid/team/web/-/merge_requests/2", linkedKeys: [], reviewerAssigned: true, reviewState: "unknown" },
       ] },
     ] };
+    const now = Date.now();
+    globalThis.workFixture.accounts[1].mergeRequests[0].createdAt = new Date(now-3600000).toISOString();
+    Object.assign(globalThis.workFixture.accounts[1].mergeRequests[1],{createdAt:new Date(now-7200000).toISOString(),mergedAt:new Date(now-600000).toISOString(),mergedByName:"김개발"});
+    globalThis.timelineCalls=[];
+    globalThis.timelineMode="pending";
+    require("./electron/services/context-service.cjs").ContextService.prototype.get = async (key,options) => {
+      globalThis.timelineCalls.push({key,options});
+      if (globalThis.timelineMode === "error") throw new Error("합성 상세 조회 오류");
+      if (globalThis.timelineMode === "pending") await new Promise(resolve=>{globalThis.finishTimeline=resolve;});
+      return {work:globalThis.workFixture,description:{text:"Ticket body",truncated:false},comments:{items:[{id:"timeline-comment",url:"https://team.example.invalid/browse/DEMO-2424?focusedCommentId=timeline-comment",text:"예약 취소 케이스 확인했어요.\nMR에 반영했습니다.",authorName:"김개발",createdAt:new Date(now-1800000).toISOString()}],total:1,truncated:false,unavailable:false},
+        changes:{items:[{id:"status-1",from:"진행 중",to:"리뷰 중",timestamp:new Date(now-1200000).toISOString(),authorName:"임개발"}],total:1,truncated:false,unavailable:globalThis.timelineMode==="partial"},fetchedAt:Date.now(),stale:false};
+    };
     WorkService.prototype.snapshot = () => globalThis.workFixture;
     WorkService.prototype.refresh = () => new Promise(resolve => { globalThis.finishWork = () => resolve(globalThis.workFixture); });
     globalThis.workOpened = [];
     shell.openExternal = async url => { globalThis.workOpened.push(url); };
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { ...globalThis.bundleFixture, notifications: globalThis.bundleFixture.notifications.map(item => ({ ...item, read: true })) });
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", { ...globalThis.bundleFixture, notifications: globalThis.bundleFixture.notifications.map(item => ({ ...item, read: true })) });
   });
   await page.getByRole("button", { name: "업무", exact: true }).click();
   await page.getByRole("status", { name:"담당 업무와 리뷰 요청을 가져오고 있어요.", exact:true }).waitFor();
@@ -467,30 +651,49 @@ try {
   assert.equal(await app.evaluate(() => typeof globalThis.finishWork), "undefined");
   await app.evaluate(() => globalThis.finishWorkFeed());
   await waitFor(() => app.evaluate(() => typeof globalThis.finishWork === "function"), "work starts after initial feed");
-  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed",{...globalThis.workFixture,accounts:[globalThis.workFixture.accounts[0],{provider:"gitlab",lastSyncAt:null,loading:true,mergeRequests:[]}]}));
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed",{...globalThis.workFixture,accounts:[globalThis.workFixture.accounts[0],{provider:"gitlab",lastSyncAt:null,loading:true,mergeRequests:[]}]}));
   await waitFor(()=>page.locator(".work-card").count().then(n=>n===1),"partial Jira work stays visible while GitLab loads");
   assert.equal(await page.locator(".work-tabs .skeleton-count").count(),3);
   assert.equal(await page.locator(".skeleton-card").count(),0);
   await app.evaluate(() => globalThis.finishWork());
   await waitFor(() => page.locator(".work-card").count().then(n => n === 1), "my work excludes review-only cards");
   assert.equal(await page.locator(".work-tabs .skeleton-count").count(),0);
-  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed",{...globalThis.workFixture,accounts:globalThis.workFixture.accounts.map(account=>({...account,loading:true}))}));
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed",{...globalThis.workFixture,accounts:globalThis.workFixture.accounts.map(account=>({...account,loading:true}))}));
   assert.equal(await page.locator(".work-card").count(),1);
   assert.equal(await page.locator(".work-tabs .skeleton-count").count(),0);
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
-  await page.locator('[data-work-mode="reviews"]').click();
+  const tabMotion=await page.locator('.work-tabs [data-segment-value="reviews"]').evaluate(button=>{
+    button.click();
+    const animation=document.querySelector('.work-tabs .segmented-indicator').getAnimations()[0];
+    return animation ? animation.effect.getKeyframes().map(frame=>frame.transform) : [];
+  });
+  assert.equal(tabMotion.length,2);assert.notEqual(tabMotion[0],tabMotion[1]);
+  await assertSegmentIndicator(page);
   assert.equal(await page.locator(".work-card").count(),2);
   assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
   assert.doesNotMatch(await page.locator(".workboard").innerText(), /Historical MR/);
   await page.screenshot({path:path.join(output,"15-review-requests.png")});
-  await page.locator('[data-work-mode="mine"]').click();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('.work-tabs [data-segment-value="mine"]').click();
+  assert.equal(await page.locator('.work-tabs .segmented-indicator').evaluate(el=>el.getAnimations().length),0);
+  await assertSegmentIndicator(page);
+  await page.emulateMedia({reducedMotion:'no-preference'});
   assert.match(await page.locator(".workboard").innerText(), /빌드 성공/);
   assert.match(await page.locator(".work-tabs").innerText(), /내 업무/);
   assert.doesNotMatch(await page.locator(".work-tabs").innerText(), /내 차례/);
   await page.screenshot({ path: path.join(output, "10-work-my-turn.png") });
-  await page.locator('[data-work-mode="tickets"]').click();
+  await page.locator('.work-tabs [data-segment-value="mine"]').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('.work-tabs [aria-pressed="true"]').getAttribute('data-segment-value'), 'reviews');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.segmentValue), 'reviews');
+  await page.keyboard.press('Home');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.segmentValue), 'mine');
+
+  await page.locator('.work-tabs [data-segment-value="tickets"]').click();
+  await assertSegmentIndicator(page);
+  await page.locator('.work-tabs').screenshot({path:path.join(output,'26-work-segmented-control.png')});
   assert.equal(await page.locator(".work-card").count(), 3);
   assert.equal(await page.locator(".work-card-heading [data-role=reporter]").count(), 1);
   assert.equal(await page.locator(".work-card-heading [data-role=reference]").count(), 1);
@@ -502,13 +705,25 @@ try {
   await workCard.locator(".work-parent-link").click();
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeParent);
   assert.equal(await workCard.locator(".work-parent-link").evaluate(el => el.scrollWidth > el.clientWidth), true);
-  await workCard.locator("button.work-key").click();
+  await workCard.locator("a.work-key").click();
   await workCard.locator(".work-title-link").click();
   assert.deepEqual(await app.evaluate(() => globalThis.workOpened), ["https://team.example.invalid/browse/DEMO-100", ...Array(2).fill("https://team.example.invalid/browse/DEMO-2424")]);
   assert.equal(await workCard.locator(".work-mr").count(), 2);
+  assert.equal(await workCard.locator('[data-mr-relationship="work"]').count(),1);
+  assert.equal(await workCard.locator('[data-mr-relationship="comment-mention"]').count(),1);
+  assert.equal(await workCard.locator('.work-main-mrs [data-mr-relationship="work"]').count(),1);
+  assert.match(await workCard.locator('.work-main-mrs').innerText(),/메인 작업 MR/);
+  const referenceToggle=workCard.locator('.work-reference-toggle');
+  assert.equal(await referenceToggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await workCard.locator('.work-reference-list').isHidden(),true);
+  await page.locator('#toast').waitFor({state:'hidden'});
+  await page.screenshot({path:path.join(output,'22-main-mr-and-collapsed-references.png')});
+  await referenceToggle.click();
+  assert.equal(await workCard.locator('.work-reference-list').isVisible(),true);
+  assert.match(await workCard.locator('[data-mr-relationship="comment-mention"]').innerText(),/참고 MR/);
   assert.doesNotMatch(await workCard.innerText(), /댓글에서 연결/);
   assert.match(await workCard.innerText(), /병합됨/);
-  await workCard.getByRole("button", { name:"Linked MR", exact:true }).click();
+  await workCard.getByRole("link", { name:"Linked MR", exact:true }).click();
   assert.equal(await workCard.getByRole("button", { name:"연결 댓글", exact:true }).count(),0);
   assert.deepEqual((await app.evaluate(() => globalThis.workOpened)).slice(3), ["https://git.example.invalid/team/web/-/merge_requests/1"]);
   const writesBeforeWork = await app.evaluate(() => globalThis.bundleWrites.length);
@@ -521,25 +736,72 @@ try {
   })), { background: "rgba(0, 0, 0, 0)", border: "0px", arrow: "matrix(0, 1, -1, 0, 0, 0)" });
   await workDisclosure.hover();
   assert.deepEqual(await workDisclosure.evaluate(el => ({
-    label: getComputedStyle(el.querySelector(".work-disclosure-label")).textDecorationLine,
+    label: getComputedStyle(el.parentElement.querySelector(".work-disclosure-label")).textDecorationLine,
     action: getComputedStyle(el.querySelector(".work-disclosure-action")).textDecorationLine,
-    separated: el.querySelector(".work-disclosure-action").getBoundingClientRect().left > el.querySelector(".work-disclosure-label").getBoundingClientRect().right + 20,
+    separated: el.querySelector(".work-disclosure-action").getBoundingClientRect().left > el.parentElement.querySelector(".work-disclosure-label").getBoundingClientRect().right + 20,
   })), { label: "none", action: "underline", separated: true });
   await page.keyboard.press("Tab");
   await workDisclosure.focus();
   assert.equal(await workDisclosure.evaluate(el => el.matches(":focus-visible")), true);
   await workDisclosure.press("Enter");
-  assert.equal(await workCard.locator(".work-events > div").count(), 4);
+  await workCard.getByRole("status",{name:"활동을 가져오고 있어요",exact:true}).waitFor();
+  await waitFor(()=>app.evaluate(()=>typeof globalThis.finishTimeline === "function"),"lazy timeline fetch starts");
+  assert.equal(await workCard.locator('.timeline-list, .timeline-date, .timeline-event, .work-timeline .work-disclosure').count(),0);
+  await page.screenshot({path:path.join(output,"23-timeline-initial-skeleton-only.png")});
+  await app.evaluate(()=>{globalThis.timelineMode="success";globalThis.finishTimeline();});
+  await workCard.locator('[data-event-kind="status"]').waitFor();
+  assert.equal(await referenceToggle.getAttribute("aria-expanded"),"true");
+  await assertIconCentered(workCard.locator(".timeline-refresh"));
+  assert.equal(await workCard.locator(".work-disclosure-row .timeline-refresh").count(),1);
+  assert.equal(await workCard.locator(".work-timeline > .timeline-refresh").count(),0);
+  assert.equal(await workCard.locator('[data-event-kind="comment"]').count(),0);
+  assert.equal(await workCard.locator('[data-event-kind="notification"]').count(),0);
+  assert.equal(await workCard.locator('[data-event-kind="mr-merged"]').count(),0);
+  assert.equal(await workCard.locator('[data-event-kind="mr-created"]').count(),1);
+  assert.match(await workCard.locator(".work-timeline").innerText(),/진행 중 → 리뷰 중/);
+  const eventTimes = await workCard.locator(".timeline-event time").evaluateAll(elements=>elements.map(el=>Date.parse(el.dateTime)));
+  assert.deepEqual(eventTimes,[...eventTimes].sort((a,b)=>b-a));
+  assert.equal(await workCard.locator(".work-timeline").evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  assert.deepEqual(await app.evaluate(()=>globalThis.timelineCalls[0]),{key:"DEMO-2424",options:{site:"team.example.invalid",accountId:"bundle-test",refresh:false}});
+  await workCard.locator('[data-event-kind="status"] .timeline-title').click();
+  assert.equal((await app.evaluate(()=>globalThis.workOpened)).at(-1),"https://team.example.invalid/browse/DEMO-2424");
   assert.equal(await workDisclosure.getAttribute("aria-expanded"), "true");
-  const bottomDisclosure = workCard.getByRole("button", { name:"알림 접기", exact:true });
+  const bottomDisclosure = workCard.locator('.work-timeline [aria-label="활동 접기"]');
   assert.deepEqual(await bottomDisclosure.evaluate(el => ({
     background: getComputedStyle(el).backgroundColor,
     arrow: getComputedStyle(el.querySelector("svg")).transform,
   })), { background: "rgba(0, 0, 0, 0)", arrow: "matrix(0, -1, 1, 0, 0, 0)" });
   await page.screenshot({ path: path.join(output, "18-work-text-disclosure.png") });
+  assert.equal(await workCard.locator(".work-disclosure-row > .work-disclosure-label").count(),1);
+  assert.equal(await workCard.locator(".work-timeline .timeline-heading").count(),0);
+  await workCard.locator(".work-disclosure-row").scrollIntoViewIfNeeded();
+  await page.screenshot({path:path.join(output,"21-single-activity-header.png")});
+  await bottomDisclosure.focus();
   await bottomDisclosure.press("Space");
-  assert.equal(await workCard.locator(".work-events").count(), 0);
+  assert.equal(await workDisclosure.evaluate(el => el === document.activeElement), true);
+  assert.equal(await workCard.locator(".work-timeline").count(), 0);
   assert.equal(await workDisclosure.getAttribute("aria-expanded"), "false");
+  await workDisclosure.click();
+  assert.equal(await app.evaluate(()=>globalThis.timelineCalls.length),1);
+  await app.evaluate(()=>{globalThis.timelineMode="pending";globalThis.finishTimeline=undefined;});
+  await workCard.getByRole("button",{name:"활동 새로고침",exact:true}).click();
+  await waitFor(()=>app.evaluate(()=>typeof globalThis.finishTimeline === "function"),"timeline refresh starts");
+  assert.equal(await workCard.locator('.timeline-loading').count(),0);
+  assert.equal(await workCard.locator('[data-event-kind="status"]').count(),1);
+  assert.equal(await workCard.locator('.timeline-refresh').getAttribute('aria-busy'),'true');
+  assert.equal(await workCard.locator('.timeline-refresh').isDisabled(),true);
+  await page.screenshot({path:path.join(output,"24-timeline-refresh-keeps-content.png")});
+  await app.evaluate(()=>{globalThis.timelineMode="success";globalThis.finishTimeline();});
+  await waitFor(()=>workCard.locator('.timeline-refresh').getAttribute('aria-busy').then(v=>v==='false'),"timeline refresh completes");
+  await app.evaluate(()=>{globalThis.timelineMode="error";});
+  await workCard.getByRole("button",{name:"활동 새로고침",exact:true}).click();
+  await workCard.getByText(/합성 상세 조회 오류/).waitFor();
+  assert.equal(await workCard.locator('[data-event-kind="status"]').count(),1);
+  await app.evaluate(()=>{globalThis.timelineMode="partial";});
+  await workCard.getByRole("button",{name:"다시 확인",exact:true}).click();
+  await workCard.getByText(/상태 변경 이력을 가져오지 못했어요/).waitFor();
+  assert.equal(await workCard.locator('[data-event-kind="mr-created"]').count(),1);
+  await workCard.locator('.work-timeline [aria-label="활동 접기"]').click();
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   if (await page.locator("#searchRow").isHidden()) await page.locator("#searchButton").click();
   await page.locator("#searchInput").fill("example-ds");
@@ -549,31 +811,32 @@ try {
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[1].mergeRequests[0].state="merged";
     globalThis.workFixture.accounts[1].error = "업무 조회 권한을 확인해 주세요.";
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:work-changed", globalThis.workFixture);
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await page.getByText(/GitLab 업무 · 업무 조회 권한/).waitFor();
-  await workCard.getByRole("button",{name:"Jira 상태 확인",exact:true}).click();
+  await workCard.getByRole("link",{name:"Jira 상태 확인",exact:true}).click();
   assert.equal((await app.evaluate(()=>globalThis.workOpened)).at(-1),"https://team.example.invalid/browse/DEMO-2424");
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
-    const { WorkService } = require("./electron/work-service.cjs");
-    require("./electron/notification-service.cjs").NotificationService.prototype.refreshOnOpen = globalThis.workOriginal.feed;
+    const { WorkService } = require("./electron/services/work-service.cjs");
+    require("./electron/services/notification-service.cjs").NotificationService.prototype.refreshOnOpen = globalThis.workOriginal.feed;
+    require("./electron/services/context-service.cjs").ContextService.prototype.get=globalThis.workOriginal.context;
     WorkService.prototype.refresh = globalThis.workOriginal.refresh;
     WorkService.prototype.snapshot = globalThis.workOriginal.snapshot;
     shell.openExternal = globalThis.workOriginal.open;
-    BrowserWindow.getAllWindows()[0].webContents.send("nudge:changed", { accounts: [], notifications: [], online: true });
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", { accounts: [], notifications: [], online: true });
   });
-  const encryption = await app.evaluate(({ safeStorage }) => ({
-    available: safeStorage.isEncryptionAvailable(),
-    roundtrip: safeStorage.decryptString(
-      safeStorage.encryptString("synthetic-canary"),
-    ),
-  }));
-  assert.equal(encryption.available, true);
-  assert.equal(encryption.roundtrip, "synthetic-canary");
+  if (!uiOnly) {
+    const encryption = await app.evaluate(({ safeStorage }) => ({
+      available: safeStorage.isEncryptionAvailable(),
+      roundtrip: safeStorage.decryptString(safeStorage.encryptString("synthetic-canary")),
+    }));
+    assert.equal(encryption.available, true);
+    assert.equal(encryption.roundtrip, "synthetic-canary");
+  }
   await page.keyboard.press("Escape");
   await waitFor(
     () =>
@@ -634,7 +897,7 @@ try {
     "blur hides window",
   );
   await app.evaluate(() => globalThis.testOtherWindow.close());
-  const crashLogOffset = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8")).length;
+  const crashLogOffset = (await fs.readFile(env.NUUASIFY_DIAGNOSTIC_LOG, "utf8")).length;
   const rendererCrashed = page.waitForEvent("crash");
   await app.evaluate(({ app }) => {
     app.emit("second-instance", {}, [], process.cwd());
@@ -642,7 +905,7 @@ try {
   });
   await rendererCrashed;
   await waitFor(async () => {
-    const log = (await fs.readFile(env.NUDGE_DIAGNOSTIC_LOG, "utf8")).slice(crashLogOffset);
+    const log = (await fs.readFile(env.NUUASIFY_DIAGNOSTIC_LOG, "utf8")).slice(crashLogOffset);
     return log.includes("renderer-gone") && log.includes("renderer-ready");
   }, "renderer crash recovery");
   assert.equal(await app.evaluate(() => globalThis.testPopup.webContents.executeJavaScript(
@@ -668,7 +931,8 @@ try {
         executablePath,
         appVersion: identity.appVersion,
         displayName,
-        legacyEncryptionVerified: Boolean(process.env.NUDGE_MIGRATION_FIXTURE),
+        safeStorageVerified: !uiOnly,
+        legacyEncryptionVerified: Boolean(process.env.NUUASIFY_MIGRATION_FIXTURE),
         checks: [
           "onboarding",
           "native reopen refresh",
@@ -703,7 +967,7 @@ try {
           "offline/error state",
           "XSS escaping",
           "settings persistence",
-          "macOS safeStorage",
+          ...(!uiOnly ? ["macOS safeStorage"] : []),
           "Escape hide",
           "blur hide",
           "keep-on-blur",

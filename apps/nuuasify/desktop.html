@@ -9,7 +9,7 @@
     />
     <meta name="color-scheme" content="light" />
     <title>nuuasify</title>
-    <link rel="stylesheet" href="./desktop/theme.css" />
+    <link rel="stylesheet" href="./desktop/shared/theme.css" />
     <link rel="stylesheet" href="./desktop.css" />
   </head>
   <body>
@@ -74,7 +74,7 @@
               title="보이는 알림 모두 읽기"
             ></button
             ><button
-              id="searchButton"
+              id="searchButton" aria-controls="searchRow"
               class="icon-button"
               aria-label="검색"
               title="검색"
@@ -87,22 +87,22 @@
             ></button>
           </div>
         </header>
-        <div id="inboxModes" class="inbox-modes" role="group" aria-label="알림 보기" hidden>
-          <button id="allNotificationsButton" aria-pressed="false">전체</button>
-          <button id="unreadButton" aria-pressed="true">미읽음</button>
-        </div>
+        <div id="inboxModes" class="inbox-mode-container" hidden></div>
         <div id="searchRow" class="search-row" hidden>
+          <div class="search-field">
           <input
             id="searchInput"
             type="search"
             aria-label="알림 검색"
             placeholder="알림, 문서, 프로젝트 검색"
           />
+          <button id="clearSearchButton" class="search-clear" type="button" aria-label="검색어 지우기" title="검색어 지우기" hidden></button>
+          </div>
         </div>
-        <div id="content" class="content" aria-live="polite"></div>
+        <div id="content" class="content"></div>
         <footer>
           <span class="status-dot" id="statusDot"></span
-          ><span id="syncStatus">연결된 계정 없음</span
+          ><span id="syncStatus" role="status">연결된 계정 없음</span
           ><button id="exitDemoButton" hidden>데모 끝내기</button
           ><span class="keyboard-hint"><kbd>Esc</kbd> 숨기기</span>
         </footer>
@@ -159,9 +159,11 @@
         <button type="button" class="text-button" id="tokenHelpButton">
           토큰 발급 페이지 열기 ↗
         </button>
-        <p class="field-hint">
-          토큰은 macOS 보안 저장소로 암호화해 이 기기에 저장합니다.
-        </p>
+        <label>토큰 보관<select id="storageInput" name="storage">
+          <option value="keychain">이 Mac에 안전하게 저장</option>
+          <option value="session">종료할 때까지 사용</option>
+        </select></label>
+        <p class="field-hint" id="storageHint">이 앱의 암호화 키를 macOS 키체인에 보관합니다.</p>
         <p id="accountError" class="error-message" role="alert" hidden></p>
         <div class="form-actions">
           <button type="button" class="secondary" id="cancelDialogButton">
@@ -173,6 +175,6 @@
       </form>
     </dialog>
     <div id="toast" role="status" class="toast" hidden></div>
-    <script type="module" src="./desktop/renderer.js"></script>
+    <script type="module" src="./desktop/app/renderer.js"></script>
   </body>
 </html>

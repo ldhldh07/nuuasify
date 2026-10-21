@@ -1,0 +1,7 @@
+{
+  "appName": "nuuasify",
+  "dataDirectory": "nuuasify",
+  "bundleId": "com.doohyun.nudge",
+  "encryptionAppName": "Nudge",
+  "legacyDataDirectory": "Nudge"
+}

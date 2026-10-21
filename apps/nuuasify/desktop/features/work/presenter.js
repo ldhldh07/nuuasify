@@ -1,0 +1,56 @@
+import { buildWorkboard } from "../../../domain/workboard.js";
+import { buildTicketTimeline } from "../../../domain/ticket-activity.js";
+
+const fields = (entity, names) => Object.fromEntries(names.map(name => [name, entity?.[name]]));
+
+function activityModel(card, entry) {
+  const activity = entry?.value?.timeline || buildTicketTimeline(card);
+  const warnings = [];
+  if (entry?.value?.changes?.unavailable) warnings.push("상태 변경 이력을 가져오지 못했어요.");
+  if (entry?.value?.changes?.truncated || activity.truncated) warnings.push("최근 활동 일부를 표시하고 있어요.");
+  if (activity.undated) warnings.push("시각이 없는 활동은 제외했어요.");
+  if (entry?.value?.partial && !warnings.length) warnings.push("일부 서비스의 활동을 확인하지 못했어요.");
+  const error = entry?.error || entry?.value?.error || "";
+  return {
+    status: entry?.loading && !entry.value ? "loading" : activity.items.length ? "ready" : error ? "error" : "empty",
+    items: activity.items.map(event => fields(event, ["kind", "product", "label", "timestamp", "title", "actorName", "url"])),
+    isBusy: Boolean(entry?.loading), isRefreshing: Boolean(entry?.loading && entry?.value),
+    error: error + (error && entry?.value ? " 이전 활동을 표시합니다." : ""), warnings,
+    refreshLabel: error || entry?.value?.partial ? "다시 확인" : "활동 새로고침",
+  };
+}
+
+/** Projects service entities and local view choices into a WorkboardViewModel. */
+export function selectWorkView(work, notifications, { mode = "mine", query = "", busy = false, error = "", expanded = new Set(), timelines = new Map(), expandedReferences = new Set() } = {}) {
+  const board = buildWorkboard(work, notifications, { mode, query });
+  const accounts = work.accounts || [];
+  const hasCache = accounts.some(account => account.lastSyncAt);
+  const isCountLoading = !error && work.online !== false && ((!work.loaded && !accounts.length)
+    || ((busy || accounts.some(account => account.loading)) && (!accounts.length || accounts.some(account => !account.lastSyncAt && !account.error))));
+  const errors = accounts.filter(account => account.error);
+  const warnings = [];
+  if (work.online === false) warnings.push("오프라인이에요. 마지막으로 가져온 업무를 표시합니다.");
+  if (accounts.some(account => account.truncated || account.detailLimited)) warnings.push("일부 최신 업무와 MR 상세만 표시하고 있어요. 전체 내용은 원본 서비스에서 확인해 주세요.");
+  if (accounts.some(account => account.commentsLimited)) warnings.push("댓글 연결은 최근 티켓 20개와 티켓별 최신 댓글 200개까지 확인했어요.");
+  if (accounts.some(account => account.commentsUnavailable)) warnings.push("일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.");
+  if (accounts.some(account => account.linksUnavailable)) warnings.push("일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.");
+  const hasError = Boolean(error || errors.length);
+  return {
+    mode, isCountLoading,
+    tabs: [{ value: "mine", label: "내 업무", count: board.mine }, { value: "reviews", label: "리뷰 요청", count: board.reviews }, { value: "tickets", label: "전체 티켓", count: board.total }]
+      .map(option => ({ ...option, count: error && !hasCache ? "—" : option.count, isCountLoading })),
+    status: isCountLoading && !hasCache ? "loading" : board.cards.length ? "ready" : hasError ? "error" : "empty",
+    errors: [error, ...errors.map(account => `${account.provider === "gitlab" ? "GitLab" : "Jira"} 업무 · ${account.error}${account.nextRetryAt ? " 잠시 후 자동으로 다시 확인해요." : ""}`)].filter(Boolean),
+    warnings,
+    emptyTitle: query ? "일치하는 업무가 없어요" : hasError ? "업무를 확인하지 못했어요" : mode === "mine" ? "표시할 내 업무가 없어요" : mode === "reviews" ? "대기 중인 리뷰 요청이 없어요" : "표시할 티켓이 없어요",
+    emptyDescription: hasError ? "위의 연결 안내를 확인해 주세요." : mode === "mine" ? "내 담당 업무와 미읽은 멘션이 여기에 모여요." : mode === "reviews" ? "나에게 검토가 요청된 MR이 여기에 모여요." : "Jira 업무와 알림의 티켓을 모아 보여드려요.",
+    cards: board.cards.map(card => ({
+      ...fields(card, ["id", "key", "title", "url", "relationships"]),
+      actions: card.actions.map(action => fields(action, ["kind", "label"])),
+      followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
+      issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,
+      mergeRequests: card.mergeRequests.map(mr => fields(mr, ["iid", "project", "title", "url", "state", "draft", "relationship", "metadataKnown", "pipelineStatus", "pipelineUrl"])),
+      isExpanded: expanded.has(card.id), areReferencesExpanded: expandedReferences.has(card.id), activity: activityModel(card, timelines.get(card.id)),
+    })),
+  };
+}

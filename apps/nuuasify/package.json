@@ -1,23 +1,31 @@
 {
   "name": "nuuasify-desktop",
   "productName": "nuuasify",
-  "version": "0.7.4",
+  "version": "0.12.0",
   "private": true,
   "description": "NUUA 업무를 위한 Jira·Confluence·GitLab 메뉴바 인박스",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",
-    "dev": "NUDGE_KEEP_OPEN=1 electron .",
-    "test": "node --test electron/*.test.cjs desktop/*.test.mjs cli/*.test.mjs",
+    "dev": "NUUASIFY_KEEP_OPEN=1 electron .",
+    "test": "node --test \"electron/**/*.test.cjs\" \"desktop/**/*.test.mjs\" \"domain/*.test.mjs\" \"cli/*.test.mjs\" \"scripts/*.test.mjs\"",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --mac",
     "smoke": "node scripts/smoke-electron.mjs",
     "icons": "node scripts/build-icons.mjs",
-    "install-cli": "node scripts/install-cli.mjs"
+    "install-cli": "node scripts/install-cli.mjs",
+    "release": "node scripts/release.mjs",
+    "release:check": "node scripts/release-check.mjs",
+    "pack:local": "electron-builder --dir --mac --arm64 -c.mac.identity=- -c.mac.notarize=false",
+    "native": "node scripts/build-native.mjs",
+    "prestart": "npm run native",
+    "predev": "npm run native",
+    "presmoke": "npm run native"
   },
   "devDependencies": {
     "electron": "44.9.0",
     "electron-builder": "26.17.0",
+    "node-api-headers": "1.9.0",
     "playwright-core": "1.58.2"
   },
   "build": {
@@ -32,8 +40,13 @@
       "electron/**/*",
       "assets/**/*",
       "desktop/**/*",
-      "!desktop/*.test.mjs",
-      "!electron/*.test.cjs"
+      "!desktop/**/*.test.mjs",
+      "!electron/**/*.test.cjs",
+      "THIRD_PARTY_NOTICES.md",
+      "native/*.node",
+      "identity.json",
+      "domain/**/*",
+      "!domain/*.test.mjs"
     ],
     "mac": {
       "icon": "assets/nuuasify.icns",
@@ -44,7 +57,8 @@
       ],
       "extendInfo": {
         "LSUIElement": true
-      }
+      },
+      "hardenedRuntime": true
     },
     "dmg": {
       "title": "nuuasify ${version}"
@@ -54,7 +68,19 @@
       {
         "from": "cli/nuuasify.mjs",
         "to": "cli/nuuasify.mjs"
+      },
+      {
+        "from": "scripts",
+        "to": "scripts",
+        "filter": [
+          "install-cli.mjs",
+          "install-cli.sh"
+        ]
       }
+    ],
+    "beforePack": "scripts/before-pack.cjs",
+    "asarUnpack": [
+      "native/*.node"
     ]
   },
   "type": "module",
