@@ -530,10 +530,11 @@ h2 {
 .work-tabs span { padding-left: 3px; font-size: 10px; }
 .work-warning { background: var(--color-warning-soft); color: var(--color-warning-label); padding: 8px; border-radius: 4px; font-size: 10px; line-height: 1.5; }
 .work-card { margin-top: 9px; border: 1px solid var(--color-line); border-radius: 7px; padding: 11px; background: var(--color-canvas); }
-.work-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.work-card-heading > .work-status { flex-shrink: 0; white-space: nowrap; }
+.work-card-heading { --work-heading-height: 23px; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.work-card-heading > .work-status { display: inline-flex; align-items: center; min-height: var(--work-heading-height); flex-shrink: 0; white-space: nowrap; }
 .work-card-identity { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.work-breadcrumb { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.work-card-identity > .work-key { display: inline-flex; align-items: center; min-height: var(--work-heading-height); }
+.work-breadcrumb { display: flex; align-items: center; gap: 4px; min-height: var(--work-heading-height); min-width: 0; max-width: 100%; line-height: 14px; }
 .work-breadcrumb .icon { width: 11px; height: 11px; color: var(--color-text-muted); flex-shrink: 0; }
 .work-parent-link { min-width: 0; max-width: 190px; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); font-size: 10px; text-align: left; }
 .work-parent-link:hover { text-decoration: underline; text-underline-offset: 3px; }
