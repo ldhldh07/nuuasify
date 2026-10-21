@@ -8,6 +8,21 @@ const renderWorkboard = (work, notifications, options) => renderWorkView(selectW
 const issue = (key, patch = {}) => ({ key, title: "Task", url: `https://team.atlassian.net/browse/${key}`, assignedToMe: true, statusCategory: "indeterminate", ...patch });
 const mr = (patch = {}) => ({ id: "m", accountId: "g", iid: 1, title: "MR", linkedKeys: ["DEMO-1"], reviewerAssigned: true, reviewState: "unreviewed", ...patch });
 const work = (issues = [], mergeRequests = []) => ({ accounts: [{ provider: "atlassian", issues }, { provider: "gitlab", mergeRequests }] });
+test("work aggregation accepts frozen inputs and produces repeatable results", () => {
+  const freeze = value => {
+    if (value && typeof value === "object") {
+      Object.values(value).forEach(freeze);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  const data = freeze(work([issue("DEMO-1")], [mr()]));
+  const notifications = freeze([{ id: "n", accountId: "a", product: "jira", read: false,
+    url: "https://team.atlassian.net/browse/DEMO-1", timestamp: "2026-10-21T00:00:00Z" }]);
+  const before = structuredClone({ data, notifications });
+  assert.deepEqual(buildWorkboard(data, notifications), buildWorkboard(data, notifications));
+  assert.deepEqual({ data, notifications }, before);
+});
 test("read notifications do not complete assigned work; exact ticket keys combine MR and all original events", () => {
   const notifications = [0, 1].map(id => ({ id, product: "jira", title: "Comment", url: `https://team.atlassian.net/browse/DEMO-1?focusedCommentId=${id}`, read: true }));
   const board = buildWorkboard(work([issue("DEMO-1"), issue("DEMO-12", { assignedToMe: false })], [mr()]), notifications);
