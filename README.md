@@ -16,12 +16,12 @@ Jira·Confluence·GitLab의 알림과 업무를 한곳에 모으는 개인용 ma
 검증 환경은 macOS와 Node.js 22, Electron 44.9.0입니다.
 
 ```sh
-cd apps/Nudge
+cd apps/nuuasify
 npm ci
 npm start
 ```
 
-앱에서 계정을 연결합니다. 설치용 앱 만들기와 다른 Mac에서 사용하는 방법은 [설치 가이드](apps/Nudge/README.md#설치와-업데이트)를 참고하세요.
+앱에서 계정을 연결합니다. 설치용 앱 만들기와 다른 Mac에서 사용하는 방법은 [설치 가이드](apps/nuuasify/README.md#설치와-업데이트)를 참고하세요.
 
 설치된 앱과 CLI가 있다면:
 
@@ -35,11 +35,11 @@ nuuasify context DEMO-2424 --full
 
 ## 문서
 
-- [설치·계정 연결·화면 사용](apps/Nudge/README.md)
-- [CLI 명령과 에이전트 사용 사례](apps/Nudge/README.md#cli)
-- [조회 범위·캐시·재시도 정책](apps/Nudge/README.md#조회-범위와-캐시)
-- [문제 해결](apps/Nudge/README.md#문제-해결)
-- [서드파티 고지](apps/Nudge/THIRD_PARTY_NOTICES.md)
+- [설치·계정 연결·화면 사용](apps/nuuasify/README.md)
+- [CLI 명령과 에이전트 사용 사례](apps/nuuasify/README.md#cli)
+- [조회 범위·캐시·재시도 정책](apps/nuuasify/README.md#조회-범위와-캐시)
+- [문제 해결](apps/nuuasify/README.md#문제-해결)
+- [서드파티 고지](apps/nuuasify/THIRD_PARTY_NOTICES.md)
 
 ## 저장소 범위
 

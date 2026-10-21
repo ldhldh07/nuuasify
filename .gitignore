@@ -4,7 +4,7 @@
 !/README.md
 !/apps/
 /apps/*
-!/apps/Nudge/
+!/apps/nuuasify/
 
 .DS_Store
 .workflow/
