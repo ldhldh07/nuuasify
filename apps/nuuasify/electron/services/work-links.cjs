@@ -7,7 +7,7 @@ function mergeRequestReference(value, origins) {
     const match = url.pathname.match(/^\/(.+)\/-\/merge_requests\/(\d+)\/?$/);
     if (!match || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) < 1) return null;
     const parts = match[1].split("/").map(part => decodeURIComponent(part));
-    if (parts.some(part => !part || part === "." || part === "../.." || /[\\/?#\s]/.test(part))) return null;
+    if (parts.some(part => !part || part === "." || part === ".." || /[\\/?#\s]/.test(part))) return null;
     return { url: `${url.origin}/${parts.map(encodeURIComponent).join("/")}/-/merge_requests/${match[2]}`, project: parts.join("/"), iid: Number(match[2]) };
   } catch { return null; }
 }
