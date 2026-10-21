@@ -17,10 +17,10 @@ const notifications = createNotificationController(dependencies);
 const preferences = createPreferencesController(dependencies);
 const accounts = createAccountDialog({ ...dependencies, document });
 const session = createSessionController({ ...dependencies, work, accounts });
-const unsubscribe = store.subscribe(state => view.render(selectAppView(state)));
+const unsubscribe = store.subscribe(state => view.render(selectAppView(state, Date.now())));
 const unbindEvents = bindAppEvents({ document, api, store, session, notifications, work, preferences, accounts, view });
 const stopSession = session.start();
-view.render(selectAppView(store.getState()));
+view.render(selectAppView(store.getState(), Date.now()));
 void session.hydrate();
 if (api) {
   api.setOnline(navigator.onLine);

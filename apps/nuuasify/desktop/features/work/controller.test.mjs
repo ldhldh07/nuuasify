@@ -16,6 +16,7 @@ test("work prefetch and navigation coalesce, honor freshness, and manual refresh
   const pending = deferred(); let calls = 0, clock = 1000;
   const { store, controller } = setup({ getWork: () => { calls++; return pending.promise; } }, () => clock);
   const first = controller.load(), second = controller.load();
+  await Promise.resolve();
   assert.equal(calls, 1); assert.equal(store.getState().workBusy, true);
   pending.resolve(fixture); await Promise.all([first, second]);
   await controller.load(); assert.equal(calls, 1);
@@ -27,6 +28,7 @@ test("account changes quarantine old work and activity responses without clearin
   const oldWork = deferred(), newWork = deferred(), oldActivity = deferred(); let calls = 0;
   const { store, controller } = setup({ getWork: () => (++calls === 1 ? oldWork.promise : newWork.promise), getTicketContext: () => oldActivity.promise });
   const first = controller.load(), detail = controller.loadTimeline("https://team.atlassian.net:DEMO-1");
+  await Promise.resolve();
   store.applyServerSnapshot({ accounts: [{ id: "b" }] });
   const second = controller.load();
   oldWork.resolve(fixture); oldActivity.resolve({ timeline: { items: [] } });
@@ -54,6 +56,14 @@ test("activity prefetch is deduplicated, failures retain cached data and failed 
   assert.equal(store.getState().timelines.get(key).error, "offline");
   fail = false; await controller.loadTimeline(key, true);
   assert.equal(store.getState().timelines.get(key).error, "");
+});
+
+test("queued work is discarded if its account was removed before the request starts", async () => {
+  const { store, controller } = setup({ getWork: () => assert.fail("removed account requested") });
+  const request = controller.load();
+  store.applyServerSnapshot({ accounts: [] });
+  await request;
+  assert.equal(store.getState().workBusy, false);
 });
 
 test("activity cache evicts older resolved entries while retaining in-flight requests", async () => {

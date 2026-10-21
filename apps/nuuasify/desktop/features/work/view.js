@@ -17,12 +17,11 @@ function activityHeader(card, expanded, activity) {
 }
 function timelineView(card, activity) {
   if (activity.status === "loading") return `<section class="work-timeline" aria-label="티켓 활동 타임라인" aria-busy="true"><div class="timeline-loading" role="status" aria-label="활동을 가져오고 있어요"><span class="skeleton skeleton-title"></span><span class="skeleton skeleton-subtitle"></span></div></section>`;
-  let previousDay = "";
-  const items = activity.items.map(item => {
+  const dayLabel = timestamp => new Date(timestamp).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+  const items = activity.items.map((item, index, events) => {
     const date = new Date(item.timestamp);
-    const day = date.toLocaleDateString("ko-KR",{year:"numeric",month:"long",day:"numeric"});
-    const heading = previousDay !== day ? `<li class="timeline-date">${html(day)}</li>` : "";
-    previousDay = day;
+    const day = dayLabel(item.timestamp);
+    const heading = index === 0 || dayLabel(events[index - 1].timestamp) !== day ? `<li class="timeline-date">${html(day)}</li>` : "";
     return `${heading}<li class="timeline-event" data-event-kind="${html(item.kind)}"><span class="timeline-dot" aria-hidden="true"></span><div class="timeline-event-meta"><span class="timeline-source">${item.product === "gitlab" ? "GitLab" : "Jira"}</span><strong>${html(item.label)}</strong><time datetime="${html(item.timestamp)}" title="${html(date.toLocaleString("ko-KR"))}">${html(date.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit",hour12:false}))}</time></div>${item.url ? link(item.title,item.url,"timeline-title") : `<span class="timeline-title">${html(item.title)}</span>`}${item.actorName ? `<span class="timeline-actor">${html(item.actorName)}</span>` : ""}</li>`;
   }).join("");
   return `<section class="work-timeline" aria-label="티켓 활동 타임라인" aria-busy="${activity.isBusy}">

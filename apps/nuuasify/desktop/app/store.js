@@ -13,30 +13,35 @@ export function createAppState({ hasBridge = false, online = true } = {}) {
 
 export { currentSnapshot, inboxModePatch, toggleMembership } from "../shared/state.js";
 
-const accountIdentity = accounts => accounts.map(account => account.id).sort().join(",");
+const accountIdentity = accounts => accounts.map(account => account.id).toSorted().join(",");
 
-export function createAppStore(initialState) {
-  let state = initialState;
-  const listeners = new Set();
-  function update(patch) {
-    const changes = typeof patch === "function" ? patch(state) : patch;
+/** The single stateful boundary: callers provide immutable state transitions. */
+class AppStore {
+  #state;
+  #listeners = new Set();
+  constructor(initialState) { this.#state = initialState; }
+  getState = () => this.#state;
+  update = patch => {
+    const changes = typeof patch === "function" ? patch(this.#state) : patch;
     if (!changes) return;
-    state = { ...state, ...changes };
-    for (const listener of listeners) listener(state);
-  }
-  return {
-    getState: () => state,
-    update,
-    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    applyServerSnapshot(snapshot) {
-      const accountsChanged = snapshot.accounts && accountIdentity(snapshot.accounts) !== accountIdentity(state.live.accounts);
-      update({ live: { ...state.live, ...snapshot }, hydrated: true,
-        ...(accountsChanged ? {
-          accountGeneration: state.accountGeneration + 1, timelines: new Map(),
-          work: { accounts: [], loaded: false, online: snapshot.online ?? state.live.online },
-          workRequested: false, workBusy: false, workError: "", workLoadedAt: 0,
-        } : {}),
-      });
-    },
+    this.#state = { ...this.#state, ...changes };
+    this.#listeners.forEach(listener => listener(this.#state));
+  };
+  subscribe = listener => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+  applyServerSnapshot = snapshot => this.update(state => serverSnapshotPatch(state, snapshot));
+}
+
+function serverSnapshotPatch(state, snapshot) {
+  const accountsChanged = snapshot.accounts && accountIdentity(snapshot.accounts) !== accountIdentity(state.live.accounts);
+  return { live: { ...state.live, ...snapshot }, hydrated: true,
+    ...(accountsChanged ? {
+      accountGeneration: state.accountGeneration + 1, timelines: new Map(),
+      work: { accounts: [], loaded: false, online: snapshot.online ?? state.live.online },
+      workRequested: false, workBusy: false, workError: "", workLoadedAt: 0,
+    } : {}),
   };
 }
+export const createAppStore = initialState => new AppStore(initialState);

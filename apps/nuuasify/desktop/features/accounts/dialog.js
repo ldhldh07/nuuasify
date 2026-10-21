@@ -1,8 +1,9 @@
+import { createRequestGate } from "../../shared/request-gate.js";
 import { inboxModePatch } from "../../shared/state.js";
 
 export function createAccountDialog({ document, api, store, notify }) {
   const $ = selector => document.querySelector(selector);
-  let isSaving = false;
+  const submissions = createRequestGate();
   const disposers = [];
   function listen(selector, event, listener) {
     const element = $(selector);
@@ -20,40 +21,39 @@ export function createAccountDialog({ document, api, store, notify }) {
     $("#accountDialog").showModal();
     api.setDialogOpen(true);
   }
-  function close() {
-    if (isSaving) return;
+  function closeDialog() {
     $("#accountDialog").close();
     $("#tokenInput").value = "";
     $("#storageInput").value = "keychain";
     updateStorageHint();
     api?.setDialogOpen(false);
   }
+  function close() { if (!submissions.isPending("connect")) closeDialog(); }
   async function handleSubmit(event) {
     event.preventDefault();
-    if (isSaving) return;
-    const credentials = Object.fromEntries(new FormData(event.target));
-    isSaving = true;
-    $("#connectButton").disabled = true;
-    $("#connectButton").textContent = "계정 확인 중…";
-    $("#accountError").hidden = true;
-    try {
-      const snapshot = await api.addAccount(credentials);
-      store.applyServerSnapshot(snapshot);
-      store.update(state => ({ ...inboxModePatch(state, true, { reset: true }),
-        demo: null, view: "inbox", products: [], query: "" }));
-      isSaving = false;
-      close();
-      notify(snapshot.accounts.some(account => account.error) ? "계정을 저장했어요. 연결 상태를 확인해 주세요." : "계정을 연결했어요.");
-    } catch (cause) {
-      $("#accountError").textContent = cause.message;
-      $("#accountError").hidden = false;
-    } finally {
-      credentials.token = "";
-      $("#tokenInput").value = "";
-      isSaving = false;
-      $("#connectButton").disabled = false;
-      $("#connectButton").textContent = "연결하기";
-    }
+    if (submissions.isPending("connect")) return;
+    return submissions.run("connect", async () => {
+      const credentials = Object.fromEntries(new FormData(event.target));
+      $("#connectButton").disabled = true;
+      $("#connectButton").textContent = "계정 확인 중…";
+      $("#accountError").hidden = true;
+      try {
+        const snapshot = await api.addAccount(credentials);
+        store.applyServerSnapshot(snapshot);
+        store.update(state => ({ ...inboxModePatch(state, true, { reset: true }),
+          demo: null, view: "inbox", products: [], query: "" }));
+        closeDialog();
+        notify(snapshot.accounts.some(account => account.error) ? "계정을 저장했어요. 연결 상태를 확인해 주세요." : "계정을 연결했어요.");
+      } catch (cause) {
+        $("#accountError").textContent = cause.message;
+        $("#accountError").hidden = false;
+      } finally {
+        credentials.token = "";
+        $("#tokenInput").value = "";
+        $("#connectButton").disabled = false;
+        $("#connectButton").textContent = "연결하기";
+      }
+    });
   }
   listen("#closeDialogButton", "click", close);
   listen("#cancelDialogButton", "click", close);

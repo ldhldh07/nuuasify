@@ -5,11 +5,12 @@ const fields = (entity, names) => Object.fromEntries(names.map(name => [name, en
 
 function activityModel(card, entry) {
   const activity = entry?.value?.timeline || buildTicketTimeline(card);
-  const warnings = [];
-  if (entry?.value?.changes?.unavailable) warnings.push("상태 변경 이력을 가져오지 못했어요.");
-  if (entry?.value?.changes?.truncated || activity.truncated) warnings.push("최근 활동 일부를 표시하고 있어요.");
-  if (activity.undated) warnings.push("시각이 없는 활동은 제외했어요.");
-  if (entry?.value?.partial && !warnings.length) warnings.push("일부 서비스의 활동을 확인하지 못했어요.");
+  const sourceWarnings = [
+    entry?.value?.changes?.unavailable && "상태 변경 이력을 가져오지 못했어요.",
+    (entry?.value?.changes?.truncated || activity.truncated) && "최근 활동 일부를 표시하고 있어요.",
+    activity.undated && "시각이 없는 활동은 제외했어요.",
+  ].filter(Boolean);
+  const warnings = entry?.value?.partial && !sourceWarnings.length ? ["일부 서비스의 활동을 확인하지 못했어요."] : sourceWarnings;
   const error = entry?.error || entry?.value?.error || "";
   return {
     status: entry?.loading && !entry.value ? "loading" : activity.items.length ? "ready" : error ? "error" : "empty",
@@ -28,12 +29,13 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
   const isCountLoading = !error && work.online !== false && ((!work.loaded && !accounts.length)
     || ((busy || accounts.some(account => account.loading)) && (!accounts.length || accounts.some(account => !account.lastSyncAt && !account.error))));
   const errors = accounts.filter(account => account.error);
-  const warnings = [];
-  if (work.online === false) warnings.push("오프라인이에요. 마지막으로 가져온 업무를 표시합니다.");
-  if (accounts.some(account => account.truncated || account.detailLimited)) warnings.push("일부 최신 업무와 MR 상세만 표시하고 있어요. 전체 내용은 원본 서비스에서 확인해 주세요.");
-  if (accounts.some(account => account.commentsLimited)) warnings.push("댓글 연결은 최근 티켓 20개와 티켓별 최신 댓글 200개까지 확인했어요.");
-  if (accounts.some(account => account.commentsUnavailable)) warnings.push("일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.");
-  if (accounts.some(account => account.linksUnavailable)) warnings.push("일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.");
+  const warnings = [
+    work.online === false && "오프라인이에요. 마지막으로 가져온 업무를 표시합니다.",
+    accounts.some(account => account.truncated || account.detailLimited) && "일부 최신 업무와 MR 상세만 표시하고 있어요. 전체 내용은 원본 서비스에서 확인해 주세요.",
+    accounts.some(account => account.commentsLimited) && "댓글 연결은 최근 티켓 20개와 티켓별 최신 댓글 200개까지 확인했어요.",
+    accounts.some(account => account.commentsUnavailable) && "일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.",
+    accounts.some(account => account.linksUnavailable) && "일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.",
+  ].filter(Boolean);
   const hasError = Boolean(error || errors.length);
   return {
     mode, isCountLoading,

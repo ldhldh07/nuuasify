@@ -1,12 +1,13 @@
+import { createRequestGate } from "../../shared/request-gate.js";
 import { currentSnapshot, inboxModePatch, toggleMembership } from "../../shared/state.js";
 import { findSelectedBundle, isGroupExpanded, selectNotifications, selectVisibleInboxRows } from "./presenter.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
 import { isNotificationBundle } from "./model.js";
 
 export function createNotificationController({ api, store, notify }) {
-  let isReadPending = false;
+  const mutations = createRequestGate();
   async function markRead(accountId, ids, read) {
-    if (isReadPending) return;
+    if (mutations.isPending("read")) return;
     const state = store.getState();
     if (state.demo) {
       store.update({ demo: { ...state.demo, notifications: state.demo.notifications.map(item =>
@@ -14,12 +15,12 @@ export function createNotificationController({ api, store, notify }) {
       return;
     }
     const generation = state.accountGeneration;
-    isReadPending = true;
+    return mutations.run("read", async () => {
     try {
       const snapshot = await api.markRead(accountId, ids, read);
       if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
     } catch (cause) { notify(cause.message); }
-    finally { isReadPending = false; }
+    });
   }
   const findNotification = (accountId, id) => currentSnapshot(store.getState()).notifications.find(item => item.accountId === accountId && item.id === id);
   function toggleBundle(accountId, id) {
@@ -29,7 +30,7 @@ export function createNotificationController({ api, store, notify }) {
   return {
     markRead, toggleBundle,
     selectMode(unreadOnly) { store.update(state => inboxModePatch(state, unreadOnly)); },
-    toggleGroup(key) { store.update(state => ({ groupExpansion: new Map(state.groupExpansion).set(key, !isGroupExpanded(state, key)) })); },
+    toggleGroup(key) { store.update(state => ({ groupExpansion: new Map([...state.groupExpansion, [key, !isGroupExpanded(state, key)]]) })); },
     async toggleRead(accountId, id) { const item = findNotification(accountId, id); if (item) await markRead(accountId, [id], !item.read); },
     async markBundleRead(accountId, id) {
       const bundle = findSelectedBundle(store.getState(), accountId, id);

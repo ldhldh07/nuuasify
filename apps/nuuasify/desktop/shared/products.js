@@ -6,5 +6,5 @@ export const PRODUCTS = {
 };
 const productPriority = new Map(Object.keys(PRODUCTS).map((product, index) => [product, index]));
 export function orderProducts(products) {
-  return [...new Set(products)].sort((a, b) => (productPriority.get(a) ?? 99) - (productPriority.get(b) ?? 99) || a.localeCompare(b));
+  return [...new Set(products)].toSorted((a, b) => (productPriority.get(a) ?? 99) - (productPriority.get(b) ?? 99) || a.localeCompare(b));
 }

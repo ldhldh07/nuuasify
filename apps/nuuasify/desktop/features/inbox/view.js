@@ -1,6 +1,6 @@
 import { icon } from "../../shared/ui/icons.js";
 import { PRODUCTS } from "../../shared/products.js";
-import { escapeHtml as html, timeAgo } from "../../shared/format.js";
+import { escapeHtml as html } from "../../shared/format.js";
 import { skeletonList } from "../../shared/ui/loading.js";
 import { productIcon } from "../../shared/ui/product-icon.js";
 
@@ -14,13 +14,13 @@ function notificationRow(card) {
   const linkTag = card.url ? "a" : "button";
   return `<article class="notification ${card.read ? "read" : ""} ${card.isFocused ? "keyboard-focus" : ""}" data-item-id="${html(card.id)}" data-account-id="${html(card.accountId)}">
     ${productIcon(card.product)}<${linkTag} ${card.url ? `href="${html(card.url)}"` : ""} class="open-notification" data-open="${html(card.id)}" data-account="${html(card.accountId)}"><span class="notification-title">${html(card.title)}</span><span class="notification-description">${html(card.description)}</span></${linkTag}>
-    <div class="notification-right"><time datetime="${html(card.timestamp)}">${timeAgo(card.timestamp)}</time><button class="read-button" data-read="${html(card.id)}" data-account="${html(card.accountId)}" ${card.canReopen ? "" : "disabled"} aria-label="${card.canReopen ? (card.read ? "읽지 않음으로 표시" : "읽음으로 표시") : "GitLab 완료 항목"}" title="${card.canReopen ? (card.read ? "읽지 않음으로 되돌리기" : "읽음 처리") : "GitLab에서 완료한 항목이에요"}">${icon(card.read ? card.canReopen ? "undo" : "check" : "mark-read")}</button></div></article>`;
+    <div class="notification-right"><time datetime="${html(card.timestamp)}">${html(card.timeLabel)}</time><button class="read-button" data-read="${html(card.id)}" data-account="${html(card.accountId)}" ${card.canReopen ? "" : "disabled"} aria-label="${card.canReopen ? (card.read ? "읽지 않음으로 표시" : "읽음으로 표시") : "GitLab 완료 항목"}" title="${card.canReopen ? (card.read ? "읽지 않음으로 되돌리기" : "읽음 처리") : "GitLab에서 완료한 항목이에요"}">${icon(card.read ? card.canReopen ? "undo" : "check" : "mark-read")}</button></div></article>`;
 }
 function bundleRow(card) {
   const childrenId = `bundle-${encodeURIComponent(card.accountId)}-${encodeURIComponent(card.id)}`;
   return `<section class="comment-bundle"><article class="notification bundle-summary ${card.read ? "read" : ""} ${card.isFocused ? "keyboard-focus" : ""}" data-item-id="${html(card.id)}" data-account-id="${html(card.accountId)}">
     ${productIcon(card.product)}<button class="open-notification" data-bundle="${html(card.id)}" data-account="${html(card.accountId)}" aria-expanded="${card.isExpanded}" aria-controls="${html(childrenId)}" title="${html(card.tooltip)}"><span class="notification-title bundle-title">${html(card.title)}${icon("chevron")}</span><span class="notification-description" title="${html(card.description)}">${html(card.description)}</span><span class="bundle-note">${card.unreadCount ? `읽지 않음 ${card.unreadCount}개` : "모두 읽음"}</span></button>
-    <div class="notification-right"><time datetime="${html(card.timestamp)}">${timeAgo(card.timestamp)}</time><button class="read-button" data-bundle-read="${html(card.id)}" data-account="${html(card.accountId)}" aria-label="묶음 ${card.items.length}개 모두 ${card.read ? "읽지 않음" : "읽음"}으로 표시" title="${card.read ? "묶음 전체 읽지 않음으로 되돌리기" : "묶음 전체 읽음 처리"}">${icon(card.read ? "undo" : "mark-read")}</button></div></article>
+    <div class="notification-right"><time datetime="${html(card.timestamp)}">${html(card.timeLabel)}</time><button class="read-button" data-bundle-read="${html(card.id)}" data-account="${html(card.accountId)}" aria-label="묶음 ${card.items.length}개 모두 ${card.read ? "읽지 않음" : "읽음"}으로 표시" title="${card.read ? "묶음 전체 읽지 않음으로 되돌리기" : "묶음 전체 읽음 처리"}">${icon(card.read ? "undo" : "mark-read")}</button></div></article>
     <div id="${html(childrenId)}" class="bundle-children" ${card.isExpanded ? "" : "hidden"}>${card.items.map(notificationRow).join("")}</div></section>`;
 }
 function groupView(group) {
@@ -31,13 +31,13 @@ function groupView(group) {
 }
 export function renderInbox(model) {
   const alerts = model.accountAlerts.map(account => `${account.error ? `<p class="error-message" role="alert">${html(account.label)} · ${html(account.error)}</p>` : ""}${account.isTruncated ? `<div class="demo-notice">${html(account.name)} · 최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>` : ""}`).join("");
-  let content;
-  switch (model.status) {
-    case "welcome": return welcome();
-    case "loading": content = skeletonList("inbox", "알림을 가져오고 있어요"); break;
-    case "ready": content = model.groups.map(groupView).join(""); break;
-    case "error": content = ""; break;
-    case "empty": content = emptyState(model.hasFilter ? "일치하는 알림이 없어요" : "모두 확인했어요", model.hasFilter ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요."); break;
-  }
+  if (model.status === "welcome") return welcome();
+  const screens = {
+    loading: () => skeletonList("inbox", "알림을 가져오고 있어요"),
+    ready: () => model.groups.map(groupView).join(""),
+    error: () => "",
+    empty: () => emptyState(model.hasFilter ? "일치하는 알림이 없어요" : "모두 확인했어요", model.hasFilter ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요."),
+  };
+  const content = screens[model.status]();
   return `${model.isDemo ? '<div class="demo-notice">샘플 알림이에요. 실제 서비스에 연결되어 있지 않습니다.</div>' : ""}${alerts}${content}`;
 }

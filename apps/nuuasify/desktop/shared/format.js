@@ -7,7 +7,7 @@ export function escapeHtml(value) {
       ],
   );
 }
-export function timeAgo(timestamp, now = Date.now()) {
+export function timeAgo(timestamp, now) {
   const delta = Math.max(0, now - new Date(timestamp).getTime());
   if (!Number.isFinite(delta)) return "";
   if (delta < 60000) return "방금";

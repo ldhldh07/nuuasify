@@ -7,7 +7,5 @@ export function inboxModePatch(state, unreadOnly, { reset = false } = {}) {
 }
 
 export function toggleMembership(members, value) {
-  const next = new Set(members);
-  next.has(value) ? next.delete(value) : next.add(value);
-  return next;
+  return new Set(members.has(value) ? [...members].filter(member => member !== value) : [...members, value]);
 }

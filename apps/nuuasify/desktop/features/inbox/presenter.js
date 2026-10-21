@@ -11,10 +11,10 @@ export function selectNotifications(state) {
   });
 }
 
-export function selectInboxView(state) {
+export function selectInboxView(state, now = 0) {
   const snapshot = currentSnapshot(state);
   const notifications = selectNotifications(state);
-  const cardOptions = { isDemo: Boolean(state.demo), focusedKey: state.focusedKey, expandedBundles: state.expandedBundles };
+  const cardOptions = { now, isDemo: Boolean(state.demo), focusedKey: state.focusedKey, expandedBundles: state.expandedBundles };
   const isLoading = isInitialInboxLoading(snapshot, { hydrated: state.hydrated, demo: Boolean(state.demo) });
   const hasErrors = snapshot.accounts.some(account => account.error);
   const status = !snapshot.accounts.length ? isLoading ? "loading" : "welcome"

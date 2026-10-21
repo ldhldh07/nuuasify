@@ -1,3 +1,4 @@
+import { createRequestGate } from "../../shared/request-gate.js";
 import { buildWorkboard } from "../../../domain/workboard.js";
 import { currentSnapshot, toggleMembership } from "../../shared/state.js";
 
@@ -6,18 +7,14 @@ const MAX_TIMELINES = 25;
 const FAILED_PREFETCH_RETRY_MS = 10000;
 
 function withTimeline(timelines, key, entry) {
-  const next = new Map(timelines);
-  next.delete(key);
-  next.set(key, entry);
-  for (const [cachedKey, cached] of next) {
-    if (next.size <= MAX_TIMELINES) break;
-    if (cachedKey !== key && !cached.loading) next.delete(cachedKey);
-  }
-  return next;
+  const entries = [...timelines].filter(([cachedKey]) => cachedKey !== key);
+  const expiredKeys = new Set(entries.filter(([, cached]) => !cached.loading)
+    .slice(0, Math.max(0, entries.length + 1 - MAX_TIMELINES)).map(([cachedKey]) => cachedKey));
+  return new Map([...entries.filter(([cachedKey]) => !expiredKeys.has(cachedKey)), [key, entry]]);
 }
 
 export function createWorkController({ api, store, notify, now = Date.now }) {
-  let activeWorkRequest;
+  const requests = createRequestGate();
   async function loadTimeline(key, refresh = false) {
     const state = store.getState();
     if (state.demo || !api?.getTicketContext) return;
@@ -38,16 +35,14 @@ export function createWorkController({ api, store, notify, now = Date.now }) {
       if (isCurrent()) store.update(state => ({ timelines: withTimeline(state.timelines, key, { ...entry, error: cause.message, loading: false }) }));
     }
   }
-  async function load(manual = false) {
+  function load(manual = false) {
     const state = store.getState();
     if (state.demo || !api || !state.live.accounts.length) return;
-    if (activeWorkRequest?.generation === state.accountGeneration) return activeWorkRequest.promise;
-    if (!manual && state.workLoadedAt && now() - state.workLoadedAt < TIMELINE_FRESH_MS) return;
-    const request = { generation: state.accountGeneration };
-    activeWorkRequest = request;
-    store.update({ workRequested: true, workBusy: true, workError: "" });
-    const isCurrent = () => activeWorkRequest === request && store.getState().accountGeneration === request.generation;
-    request.promise = (async () => {
+    if (!manual && !requests.isPending(state.accountGeneration) && state.workLoadedAt && now() - state.workLoadedAt < TIMELINE_FRESH_MS) return;
+    const isCurrent = () => store.getState().accountGeneration === state.accountGeneration;
+    return requests.run(state.accountGeneration, async () => {
+      if (!isCurrent()) return;
+      store.update({ workRequested: true, workBusy: true, workError: "" });
       try {
         const work = await api.getWork(manual);
         if (isCurrent()) store.update({ work, workLoadedAt: now() });
@@ -55,13 +50,11 @@ export function createWorkController({ api, store, notify, now = Date.now }) {
         if (isCurrent()) store.update({ workError: cause.message });
       } finally {
         if (isCurrent()) {
-          activeWorkRequest = null;
           store.update({ workBusy: false });
-          if (manual) for (const key of store.getState().expandedWork) void loadTimeline(key, true);
+          if (manual) store.getState().expandedWork.forEach(key => { void loadTimeline(key, true); });
         }
       }
-    })();
-    return request.promise;
+    });
   }
   return {
     load, loadTimeline,

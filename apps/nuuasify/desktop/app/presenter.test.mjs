@@ -4,6 +4,15 @@ import { createAppState } from "./store.js";
 import { selectAppView } from "./presenter.js";
 import { selectWorkView } from "../features/work/presenter.js";
 import { renderSegmentedControl } from "../shared/ui/segmented-control.js";
+import { notificationCard } from "../features/inbox/adapter.js";
+
+test("relative time is a projection of the supplied clock rather than ambient time", () => {
+  const notification = Object.freeze({ id: "n", accountId: "a", product: "jira", timestamp: "2026-10-21T00:00:00Z" });
+  const options = { isDemo: false, focusedKey: null, now: Date.parse("2026-10-21T00:02:00Z") };
+  assert.equal(notificationCard(notification, options).timeLabel, "2분");
+  assert.equal(notificationCard(notification, { ...options, now: options.now + 60000 }).timeLabel, "3분");
+  assert.deepEqual(notificationCard(notification, options), notificationCard(notification, options));
+});
 
 test("account and work client models project only explicit display fields, without mutating server data", () => {
   const secret = "never-display-this";
