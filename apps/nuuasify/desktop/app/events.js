@@ -16,9 +16,8 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     const button = event.target.closest("button, a[data-work-url], a[data-open]");
     if (!button || button.disabled) return;
     if (button.matches("a")) event.preventDefault();
-    const { segmentValue, workCompleted, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
+    const { segmentValue, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
     if (segmentValue && button.closest('[data-segmented-control="work"]')) work.selectMode(segmentValue);
-    else if (workCompleted) work.toggleCompleted(workCompleted);
     else if (workReferences) work.toggleReferences(workReferences);
     else if (workExpand) work.toggleTimeline(workExpand);
     else if (timelineRetry) void work.loadTimeline(timelineRetry, true);

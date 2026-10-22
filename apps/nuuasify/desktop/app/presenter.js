@@ -12,7 +12,7 @@ function pageModel(state, snapshot, now) {
     case "inbox": return selectInboxView(state, now);
     case "work": return selectWorkView(state.demo?.work || (state.hydrated && !state.live.accounts.length ? { ...state.work, loaded: true } : state.work), snapshot.notifications, {
       mode: state.workMode, query: state.query, busy: state.workBusy, error: state.workError,
-      expanded: state.expandedWork, timelines: state.demo ? new Map() : state.timelines, expandedReferences: state.expandedReferences, expandedCompleted: state.expandedCompleted,
+      expanded: state.expandedWork, timelines: state.demo ? new Map() : state.timelines, expandedReferences: state.expandedReferences,
     });
     case "settings": return { settings: state.live.settings, openAtLogin: state.live.openAtLogin, cliInstallation: state.cliInstallation };
     case "accounts": return state.live.accounts.map(account => ({

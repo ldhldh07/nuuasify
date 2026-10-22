@@ -6,7 +6,7 @@ export function createAppState({ hasBridge = false, online = true } = {}) {
     groupExpansion: new Map(), expandedBundles: new Set(), focusedKey: null,
     work: { accounts: [], loaded: false, online: true },
     workRequested: false, workBusy: false, workError: "", workLoadedAt: 0, workMode: "mine",
-    unreadOnly: true, expandedWork: new Set(), expandedReferences: new Set(), expandedCompleted: new Set(), timelines: new Map(),
+    unreadOnly: true, expandedWork: new Set(), expandedReferences: new Set(), timelines: new Map(),
     cliInstallation: { busy: false, path: "", error: "" },
   };
 }

@@ -820,20 +820,17 @@ try {
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
-  const completedToggle = workCard.locator('.work-completed-toggle');
-  assert.equal(await completedToggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(await workCard.locator('.work-main-mrs').count(), 0);
-  await completedToggle.click();
-  assert.match(await workCard.locator('.work-completed-list').innerText(), /병합됨/);
+  assert.equal(await workCard.locator('.work-main-mrs').isVisible(), true);
+  assert.match(await workCard.locator('.work-main-mrs').innerText(), /병합됨/);
+  assert.match(await workCard.locator('.work-main-mrs').innerText(), /메인 작업 MR/);
   await app.evaluate(({ BrowserWindow }) => {
     Object.assign(globalThis.workFixture.accounts[1].mergeRequests[0], { state: "closed", draft: true });
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
-  await workCard.locator('.work-completed-list .work-status').filter({hasText:"닫힘"}).waitFor();
-  assert.doesNotMatch(await workCard.locator('.work-completed-list').innerText(), /초안|메인 작업 MR/);
-  await page.screenshot({ path: path.join(output, "completed-work-mrs.png") });
-  await completedToggle.click();
-  assert.equal(await workCard.locator('.work-completed-list').isHidden(), true);
+  await workCard.locator('.work-main-mrs .work-status').filter({hasText:"닫힘"}).waitFor();
+  assert.doesNotMatch(await workCard.locator('.work-main-mrs').innerText(), /초안|메인 작업 MR/);
+  assert.equal(await workCard.locator('.work-completed-toggle').count(), 0);
+  await page.screenshot({ path: path.join(output, "visible-closed-work-mrs.png") });
 
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
