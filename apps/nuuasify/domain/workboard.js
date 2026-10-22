@@ -1,3 +1,4 @@
+import { orderMyWork } from "./work-order.js";
 import { reviewAction, mergeRequestRelationship } from "./merge-request-policy.js";
 import { ticketRoles } from "./ticket-roles.js";
 import { workFollowUp } from "./work-follow-up.js";
@@ -89,6 +90,6 @@ export function buildWorkboard(work, notifications = [], { mode = "mine", query 
   const visible = all.filter(card => mode === "mine" ? hasWork(card) : mode === "reviews" ? hasReview(card) : true)
     .map(card => mode === "reviews" ? reviewCard(card) : card);
   return { total: all.length, mine: all.filter(hasWork).length, reviews: all.filter(hasReview).length,
-    cards: visible.filter(matchesSearch(query.trim().toLowerCase())),
+    cards: (mode === "mine" ? orderMyWork(visible) : visible).filter(matchesSearch(query.trim().toLowerCase())),
   };
 }

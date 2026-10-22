@@ -665,6 +665,24 @@ try {
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
   assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.orderOriginalIssues = globalThis.workFixture.accounts[0].issues;
+    const base = globalThis.orderOriginalIssues[0];
+    globalThis.workFixture.accounts[0].issues = [...globalThis.orderOriginalIssues,
+      { ...base, key: "DEMO-801", url: "https://team.example.invalid/browse/DEMO-801", title: "Ongoing example", mergeRequestLinks: [], priority: "High" },
+      { ...base, key: "DEMO-802", url: "https://team.example.invalid/browse/DEMO-802", title: "Backlog example", mergeRequestLinks: [], status: "Backlog", statusCategory: "new", priority: "Highest" }];
+    globalThis.workFixture.accounts[1].mergeRequests[0].state = "merged";
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await waitFor(() => page.locator('.work-status-group').count().then(n => n === 3), 'my work status groups');
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['완료 확인 필요 1', '진행 중 1', '할 일·백로그 1']);
+  await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues = globalThis.orderOriginalIssues;
+    globalThis.workFixture.accounts[1].mergeRequests[0].state = "opened";
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await waitFor(() => page.locator('.work-card').count().then(n => n === 1), 'restore work fixture');
   const tabMotion=await page.locator('.work-tabs [data-segment-value="reviews"]').evaluate(button=>{
     button.click();
     const animation=document.querySelector('.work-tabs .segmented-indicator').getAnimations()[0];

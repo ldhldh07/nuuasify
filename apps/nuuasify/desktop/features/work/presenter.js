@@ -1,3 +1,4 @@
+import { WORK_GROUPS, workGroup } from "../../../domain/work-order.js";
 import { groupMergeRequests } from "./merge-request-presentation.js";
 import { buildWorkboard } from "../../../domain/workboard.js";
 import { buildTicketTimeline } from "../../../domain/ticket-activity.js";
@@ -39,6 +40,7 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
   const hasError = Boolean(error || errors.length);
   return {
     mode, isCountLoading,
+    groups: mode === "mine" ? WORK_GROUPS.map(group => ({ ...group, count: board.cards.filter(card => workGroup(card) === group.id).length })).filter(group => group.count > 0) : [],
     tabs: [{ value: "mine", label: "내 업무", count: board.mine }, { value: "reviews", label: "리뷰 요청", count: board.reviews }, { value: "tickets", label: "전체 티켓", count: board.total }]
       .map(option => ({ ...option, count: error && !hasCache ? "—" : option.count, isCountLoading })),
     status: isCountLoading && !hasCache ? "loading" : board.cards.length ? "ready" : hasError ? "error" : "empty",
@@ -48,6 +50,7 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
     emptyDescription: hasError ? "위의 연결 안내를 확인해 주세요." : mode === "mine" ? "내 담당 업무와 미읽은 멘션이 여기에 모여요." : mode === "reviews" ? "나에게 검토가 요청된 MR이 여기에 모여요." : "Jira 업무와 알림의 티켓을 모아 보여드려요.",
     cards: board.cards.map(card => ({
       ...fields(card, ["id", "key", "title", "url", "relationships"]),
+      group: workGroup(card),
       actions: card.actions.map(action => fields(action, ["kind", "label"])),
       followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
       issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,
