@@ -335,9 +335,11 @@ try {
   await page.locator("#allNotificationsButton").click();
   await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
-    .getByRole("button", { name: "보이는 알림 모두 읽기", exact: true })
+    .getByRole("button", { name: /검색·필터와 관계없이 불러온 미읽음 알림/ })
     .click();
   assert.equal(await page.locator(".notification.read").count(), 5);
+  assert.equal(await page.locator("#markAllButton").isDisabled(), true);
+  assert.equal(await page.locator("#markAllButton").innerText(), "전체 읽음");
   await page.getByRole("button", { name: "설정", exact: true }).click();
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);

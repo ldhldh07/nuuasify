@@ -2,7 +2,7 @@ export function createAppState({ hasBridge = false, online = true } = {}) {
   return {
     live: { accounts: [], notifications: [], settings: { unreadOnly: true, markAsReadOnOpen: true }, online },
     demo: null, hydrated: !hasBridge, accountGeneration: 0,
-    view: "inbox", query: "", searchOpen: false, products: [],
+    markAllBusy: false, view: "inbox", query: "", searchOpen: false, products: [],
     groupExpansion: new Map(), expandedBundles: new Set(), focusedKey: null,
     work: { accounts: [], loaded: false, online: true },
     workRequested: false, workBusy: false, workError: "", workLoadedAt: 0, workMode: "mine",

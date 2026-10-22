@@ -1,6 +1,6 @@
 import { createRequestGate } from "../../shared/request-gate.js";
 import { currentSnapshot, inboxModePatch, toggleMembership } from "../../shared/state.js";
-import { findSelectedBundle, isGroupExpanded, selectNotifications, selectVisibleInboxRows } from "./presenter.js";
+import { findSelectedBundle, isGroupExpanded, selectVisibleInboxRows } from "./presenter.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
 import { isNotificationBundle } from "./model.js";
 
@@ -37,12 +37,18 @@ export function createNotificationController({ api, store, notify }) {
       if (bundle) await markRead(accountId, bundle.items.map(item => item.id), !bundle.read);
     },
     async markAllRead() {
-      const generation = store.getState().accountGeneration;
-      const items = selectNotifications(store.getState()).filter(item => !item.read);
-      for (const accountId of new Set(items.map(item => item.accountId))) {
-        if (store.getState().accountGeneration !== generation) break;
-        await markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true);
-      }
+      const initial = store.getState();
+      if (initial.markAllBusy || mutations.isPending("read")) return;
+      const items = currentSnapshot(initial).notifications.filter(item => !item.read);
+      if (!items.length) return;
+      store.update({ markAllBusy: true });
+      try {
+        for (const accountId of new Set(items.map(item => item.accountId))) {
+          const current = store.getState();
+          if (current.accountGeneration !== initial.accountGeneration || Boolean(current.demo) !== Boolean(initial.demo)) break;
+          await markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true);
+        }
+      } finally { store.update({ markAllBusy: false }); }
     },
     async open(accountId, id) {
       const state = store.getState(), item = findNotification(accountId, id);

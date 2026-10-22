@@ -2,7 +2,7 @@ import { currentSnapshot } from "./store.js";
 import { PRODUCTS, orderProducts } from "../shared/products.js";
 import { syncLabel, isInitialInboxLoading } from "../features/inbox/model.js";
 import { timeAgo } from "../shared/format.js";
-import { selectInboxView, selectNotifications } from "../features/inbox/presenter.js";
+import { selectInboxView } from "../features/inbox/presenter.js";
 import { selectWorkView } from "../features/work/presenter.js";
 
 const PAGE_LABELS = { inbox: "알림", work: "업무", settings: "설정", accounts: "계정", filters: "필터" };
@@ -47,7 +47,8 @@ export function selectAppView(state, now = 0) {
       : snapshot.accounts.some(account => account.error) || !snapshot.online ? "error" : "",
     search: { canSearch: ["inbox", "work"].includes(state.view), isOpen: state.searchOpen, query: state.query,
       placeholder: state.view === "work" ? "티켓, 담당자, MR 검색" : "알림, 문서, 프로젝트 검색" },
-    canMarkAllRead: isInbox && selectNotifications(state).some(item => !item.read),
+    canMarkAllRead: isInbox && Boolean(snapshot.accounts.length),
+    markAllRead: { busy: state.markAllBusy, disabled: isLoading || state.markAllBusy || unreadCount === 0, count: unreadCount },
     page: { kind: state.view, model: pageModel(state, snapshot, now) },
   };
 }

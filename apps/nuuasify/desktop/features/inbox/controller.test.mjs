@@ -45,3 +45,32 @@ test("opening across account removal cannot start a read mutation for the remove
   opening.resolve(); await request;
   assert.equal(writes, 0);
 });
+
+test("mark all includes unread notifications hidden by search and product filters", async () => {
+  const calls = [];
+  const { store, controller } = setup({ markRead: async (account, ids) => {
+    calls.push([account, ids]);
+    const snapshot = store.getState().live;
+    return { ...snapshot, notifications: snapshot.notifications.map(item => item.accountId === account && ids.includes(item.id) ? { ...item, read: true } : item) };
+  } });
+  store.applyServerSnapshot({ accounts: [{ id: "a" }, { id: "b" }], notifications: [notification, { ...notification, accountId: "b", id: "2", product: "gitlab" }, { ...notification, id: "3", read: true }] });
+  store.update({ query: "no matches", products: ["jira"] });
+  await controller.markAllRead();
+  assert.deepEqual(calls, [["a", ["1"]], ["b", ["2"]]]);
+  assert.equal(store.getState().markAllBusy, false);
+  assert.ok(store.getState().live.notifications.every(item => item.read));
+});
+
+test("mark all prevents duplicate submissions and clears busy on failure", async () => {
+  const pending = deferred();
+  const calls = [];
+  const { store, controller } = setup({ markRead: (...args) => { calls.push(args); return pending.promise; } });
+  const first = controller.markAllRead();
+  assert.equal(store.getState().markAllBusy, true);
+  await controller.markAllRead();
+  assert.equal(calls.length, 1);
+  pending.reject(new Error("read failed"));
+  await first;
+  assert.equal(store.getState().markAllBusy, false);
+  assert.equal(store.getState().live.notifications[0].read, false);
+});

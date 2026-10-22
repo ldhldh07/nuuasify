@@ -20,7 +20,7 @@ class AppView {
     const $ = selector => document.querySelector(selector);
     $(".brand").innerHTML = icon("logo");
     for (const button of document.querySelectorAll(".nav-button[data-view]")) button.innerHTML = icon(NAV_ICONS[button.dataset.view]);
-    for (const [id, name] of [["refreshButton", "refresh"], ["searchButton", "search"], ["clearSearchButton", "close"], ["markAllButton", "check"], ["hideButton", "close"]]) $("#" + id).innerHTML = icon(name);
+    for (const [id, name] of [["refreshButton", "refresh"], ["searchButton", "search"], ["clearSearchButton", "close"], ["hideButton", "close"]]) $("#" + id).innerHTML = icon(name);
   }
   render(model) {
     const document = this.#document;
@@ -87,7 +87,13 @@ class AppView {
   #renderNavigation(model) {
     const document = this.#document;
     const $ = selector => document.querySelector(selector);
-    $("#markAllButton").hidden = !model.canMarkAllRead;
+    const markAll = $("#markAllButton");
+    markAll.hidden = !model.canMarkAllRead;
+    markAll.disabled = model.markAllRead.disabled;
+    markAll.setAttribute("aria-busy", String(model.markAllRead.busy));
+    markAll.textContent = model.markAllRead.busy ? "처리 중…" : "전체 읽음";
+    markAll.title = `검색·필터와 관계없이 불러온 미읽음 알림 ${model.markAllRead.count}개를 읽음 처리`;
+    markAll.setAttribute("aria-label", markAll.title);
     for (const button of document.querySelectorAll("[data-view]")) {
       const isCurrent = button.dataset.view === model.view;
       button.classList.toggle("active", isCurrent);

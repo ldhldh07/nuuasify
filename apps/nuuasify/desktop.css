@@ -869,3 +869,12 @@ button.timeline-title:hover { text-decoration: underline; text-underline-offset:
 a.open-notification:focus-visible, a[data-work-url]:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; border-radius: 3px; }
 a.work-key:hover, a.timeline-title:hover { text-decoration: underline; }
 h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
+
+.mark-all-button {
+  align-self: center; padding: 6px 10px; border: 0; border-radius: 6px;
+  background: transparent; color: inherit; font: inherit; font-size: 13px;
+  white-space: nowrap; cursor: pointer;
+}
+.mark-all-button:hover:not(:disabled) { background: var(--color-surface-hover); }
+.mark-all-button:disabled { opacity: .4; cursor: default; }
+.mark-all-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
