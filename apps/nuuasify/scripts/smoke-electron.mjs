@@ -852,6 +852,18 @@ try {
   await page.screenshot({ path: path.join(output, "closed-work-mrs-in-references.png") });
   await closedToggle.click();
   assert.equal(await workCard.locator('.work-reference-list').isHidden(), true);
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[1].linksUnavailable = true;
+    globalThis.workFixture.accounts[1].mergeRequests[1].metadataKnown = false;
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await closedToggle.click();
+  const unavailableMR = workCard.locator('[data-mr-relationship="comment-mention"]');
+  await waitFor(() => unavailableMR.locator('.work-mr-unavailable').count().then(count => count === 2), 'unavailable MR is plain text');
+  assert.equal(await unavailableMR.locator('a, [data-work-url]').count(), 0);
+  assert.equal(await page.getByText('일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.').count(), 0);
+  await page.screenshot({ path: path.join(output, "unavailable-mr-disabled.png") });
+
 
 
   await app.evaluate(({ app, shell, BrowserWindow }) => {

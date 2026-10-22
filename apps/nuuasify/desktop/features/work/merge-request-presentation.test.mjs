@@ -22,3 +22,9 @@ test("completed references stay references and unknown metadata is not archived"
   assert.deepEqual(result.active.map(mr => mr.iid), [3, 4]);
   assert.equal(result.active[1].statusLabel, "상태 미확인");
 });
+
+test("unavailable MR details have no navigation target; accessible MRs still open", () => {
+  const url = "https://git.example.com/team/web/-/merge_requests/3";
+  assert.equal(presentMergeRequest({ url, metadataKnown: false }).navigationUrl, null);
+  assert.equal(presentMergeRequest({ url, metadataKnown: true }).navigationUrl, url);
+});

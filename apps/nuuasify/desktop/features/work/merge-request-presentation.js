@@ -5,6 +5,7 @@ export function presentMergeRequest(mr) {
   const isCompleted = terminalStates.has(mr.state);
   return {
     ...mr,
+    navigationUrl: mr.metadataKnown === false ? null : mr.url,
     statusLabel: isCompleted ? { merged: "병합됨", closed: "닫힘" }[mr.state]
       : mr.state === "opened" ? mr.draft ? "초안" : "열림" : "상태 미확인",
     group: workRelationships.has(mr.relationship) && mr.state !== "closed" ? "active" : "reference",

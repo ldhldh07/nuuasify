@@ -35,7 +35,6 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
     accounts.some(account => account.truncated || account.detailLimited) && "일부 최신 업무와 MR 상세만 표시하고 있어요. 전체 내용은 원본 서비스에서 확인해 주세요.",
     accounts.some(account => account.commentsLimited) && "댓글 연결은 최근 티켓 20개와 티켓별 최신 댓글 200개까지 확인했어요.",
     accounts.some(account => account.commentsUnavailable) && "일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.",
-    accounts.some(account => account.linksUnavailable) && "일부 MR 상세에 접근하지 못했어요. 확인한 원본 링크는 표시합니다.",
   ].filter(Boolean);
   const hasError = Boolean(error || errors.length);
   return {

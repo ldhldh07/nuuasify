@@ -37,11 +37,15 @@ function ticketIdentity(card) {
   const label = parent.title && parent.title !== parent.key ? `${parent.key} · ${parent.title}` : parent.key;
   return `<nav class="work-breadcrumb" aria-label="티켓 계층"><a href="${html(parent.url)}" class="work-parent-link" data-work-url="${html(parent.url)}" title="${html(label)}">${html(label)}</a>${icon("chevron")}${current}</nav>`;
 }
+function mergeRequestLabel(label, mr, className = "work-link") {
+  return mr.navigationUrl ? link(label, mr.navigationUrl, className)
+    : `<span class="${className} work-mr-unavailable" aria-disabled="true">${html(label)}</span>`;
+}
 function mergeRequestView(mr) {
   const status = mr.statusLabel;
   const evidence = {work:"MR 제목이나 브랜치에 이 티켓 번호가 포함되어 있어요.","comment-mention":"이 티켓의 댓글에서 언급된 MR이에요.","description-link":"이 티켓의 설명에 연결된 MR이에요.","body-mention":"MR 본문에서 이 티켓이 언급됐어요.",reference:"참고 링크로 연결된 MR이에요."}[mr.relationship];
   const relationship = evidence ? mr.relationshipLabel : "";
-  return `<div class="work-mr" data-mr-relationship="${html(mr.relationship || "")}" data-mr-state="${html(mr.state || "")}"><div class="work-mr-heading">${link(`${mr.project || "GitLab"} !${mr.iid}`, mr.url)}<span class="work-status">${html(status)}</span>${relationship ? `<span class="work-mr-relationship" title="${html(evidence)}">${html(relationship)}</span>` : ""}</div>${link(mr.title, mr.url, "work-mr-title")}<div class="work-mr-details">${mr.metadataKnown !== false ? `<span>${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}` : ""}</div></div>`;
+  return `<div class="work-mr" data-mr-relationship="${html(mr.relationship || "")}" data-mr-state="${html(mr.state || "")}"><div class="work-mr-heading">${mergeRequestLabel(`${mr.project || "GitLab"} !${mr.iid}`, mr)}<span class="work-status">${html(status)}</span>${relationship ? `<span class="work-mr-relationship" title="${html(evidence)}">${html(relationship)}</span>` : ""}</div>${mergeRequestLabel(mr.title, mr, "work-mr-title")}<div class="work-mr-details">${mr.metadataKnown !== false ? `<span>${html(pipelineLabels[mr.pipelineStatus] || "빌드 상태 미확인")}</span>${mr.pipelineUrl ? link("파이프라인", mr.pipelineUrl) : ""}` : ""}</div></div>`;
 }
 function mergeRequestDisclosure(cardId, label, requests, expanded, kind) {
   if (!requests.length) return "";
