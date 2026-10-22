@@ -811,15 +811,30 @@ try {
   await page.locator("#searchButton").click();
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[1].mergeRequests[0].state="merged";
+    globalThis.workFixture.accounts[1].mergeRequests.push({ ...globalThis.workFixture.accounts[1].mergeRequests[0], id: "closed-work", iid: 91, state: "closed", draft: true, url: "https://git.example.invalid/example-web/-/merge_requests/91" });
     globalThis.workFixture.accounts[1].error = "업무 조회 권한을 확인해 주세요.";
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await page.getByText(/GitLab 업무 · 업무 조회 권한/).waitFor();
-  await workCard.getByRole("link",{name:"Jira 상태 확인",exact:true}).click();
+  await workCard.getByRole("link",{name:"Jira 열기 ↗",exact:true}).click();
   assert.equal((await app.evaluate(()=>globalThis.workOpened)).at(-1),"https://team.example.invalid/browse/DEMO-2424");
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
+  assert.equal(await workCard.locator('.work-main-mrs + .work-followup').count(), 1);
+  assert.match(await workCard.locator('.work-followup').innerText(), /작업이 끝났다면/);
+  await page.screenshot({ path: path.join(output, "post-merge-guidance.png") });
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues[0].statusCategory = "done";
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await waitFor(() => workCard.locator('.work-followup').count().then(count => count === 0), 'completed Jira hides guidance');
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues[0].statusCategory = "indeterminate";
+    globalThis.workFixture.accounts[1].mergeRequests = globalThis.workFixture.accounts[1].mergeRequests.filter(mr => mr.id !== "closed-work");
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+
   assert.equal(await workCard.locator('.work-main-mrs').isVisible(), true);
   assert.match(await workCard.locator('.work-main-mrs').innerText(), /병합됨/);
   assert.match(await workCard.locator('.work-main-mrs').innerText(), /메인 작업 MR/);

@@ -48,9 +48,12 @@ function mergeRequestDisclosure(cardId, label, requests, expanded, kind) {
   const listId = `${kind}-${cardId}`;
   return `<section class="work-${kind}-mrs"><button class="work-${kind}-toggle" data-work-${kind === "reference" ? "references" : kind}="${html(cardId)}" aria-expanded="${expanded}" aria-controls="${html(listId)}"><span>${label} <span class="work-reference-count">${requests.length}</span></span>${icon("chevron")}</button><div id="${html(listId)}" class="work-${kind}-list" ${expanded ? "" : "hidden"}>${requests.map(mergeRequestView).join("")}</div></section>`;
 }
+function followUpView(followUp) {
+  return followUp ? `<aside class="work-followup" aria-label="병합 후 Jira 상태 안내"><strong>메인 작업 MR이 병합됐어요.</strong><p>작업이 끝났다면 Jira 상태를 변경해 주세요.</p>${link("Jira 열기 ↗", followUp.url)}</aside>` : "";
+}
 function mergeRequestsView(card) {
   const { active, references } = card.mergeRequestGroups;
-  return `${active.length ? `<div class="work-main-mrs">${active.map(mergeRequestView).join("")}</div>` : ""}${mergeRequestDisclosure(card.id, references.some(mr => mr.state === "closed" && ["work", "unlinked"].includes(mr.relationship)) ? "참고 · 닫힌 MR" : "참고 MR", references, card.areReferencesExpanded, "reference")}`;
+  return `${active.length ? `<div class="work-main-mrs">${active.map(mergeRequestView).join("")}</div>` : ""}${followUpView(card.followUp)}${mergeRequestDisclosure(card.id, references.some(mr => mr.state === "closed" && ["work", "unlinked"].includes(mr.relationship)) ? "참고 · 닫힌 MR" : "참고 MR", references, card.areReferencesExpanded, "reference")}`;
 }
 function cardView(card) {
   const { isExpanded: expanded, activity: timeline } = card;
@@ -61,7 +64,6 @@ function cardView(card) {
     <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
     <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
     ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? ` · 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
-    ${card.followUp ? `<div class="work-followup"><strong>${html(card.followUp.label)}</strong><p>연결된 MR이 병합됐어요. 작업도 끝났다면 Jira 상태를 확인해 주세요.</p>${link("Jira 상태 확인", card.followUp.url)}</div>` : ""}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${mergeRequestsView(card)}
     ${issue?.links?.length ? `<div class="work-links">${issue.links.map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}</div>` : ""}

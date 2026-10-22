@@ -93,7 +93,7 @@ test("work and reviews are separate and review view only shows pending MRs", () 
 test("post-merge guidance is limited to my unfinished work when all connected MRs are merged", () => {
   const data=work([issue("DEMO-1")],[mr({state:"merged"})]);
   assert.equal(buildWorkboard(data).cards[0].followUp.kind,"jira-status-check");
-  for(const state of ["opened","closed","unknown"]) assert.equal(buildWorkboard(work([issue("DEMO-1")],[mr({state:"merged"}),mr({id:"other",url:"https://git.example.com/a/b/-/merge_requests/2",state})])).cards[0].followUp,null);
+  for(const state of ["opened","unknown"]) assert.equal(buildWorkboard(work([issue("DEMO-1")],[mr({state:"merged"}),mr({id:"other",url:"https://git.example.com/a/b/-/merge_requests/2",state})])).cards[0].followUp,null);
   assert.equal(buildWorkboard(work([issue("DEMO-1",{statusCategory:"done"})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
   assert.equal(buildWorkboard(work([issue("DEMO-1",{assignedToMe:false,reportedByMe:true})],[mr({state:"merged"})]),[],{mode:"tickets"}).cards[0].followUp,null);
 });
