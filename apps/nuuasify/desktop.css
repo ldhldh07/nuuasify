@@ -878,3 +878,9 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .mark-all-button:hover:not(:disabled) { background: var(--color-surface-hover); }
 .mark-all-button:disabled { opacity: .4; cursor: default; }
 .mark-all-button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+.work-completed-mrs { margin-top: 8px; border-top: 1px solid var(--color-line); }
+.work-completed-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 9px 0; color: var(--color-text-muted); font-size: 10px; }
+.work-completed-toggle .icon { width: 13px; height: 13px; }
+.work-completed-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.work-completed-list .work-mr-title { font-weight: 500; }

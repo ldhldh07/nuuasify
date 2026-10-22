@@ -1,3 +1,4 @@
+import { groupMergeRequests } from "./merge-request-presentation.js";
 import { buildWorkboard } from "../../../domain/workboard.js";
 import { buildTicketTimeline } from "../../../domain/ticket-activity.js";
 
@@ -22,7 +23,7 @@ function activityModel(card, entry) {
 }
 
 /** Projects service entities and local view choices into a WorkboardViewModel. */
-export function selectWorkView(work, notifications, { mode = "mine", query = "", busy = false, error = "", expanded = new Set(), timelines = new Map(), expandedReferences = new Set() } = {}) {
+export function selectWorkView(work, notifications, { mode = "mine", query = "", busy = false, error = "", expanded = new Set(), timelines = new Map(), expandedReferences = new Set(), expandedCompleted = new Set() } = {}) {
   const board = buildWorkboard(work, notifications, { mode, query });
   const accounts = work.accounts || [];
   const hasCache = accounts.some(account => account.lastSyncAt);
@@ -51,8 +52,8 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
       actions: card.actions.map(action => fields(action, ["kind", "label"])),
       followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
       issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,
-      mergeRequests: card.mergeRequests.map(mr => fields(mr, ["iid", "project", "title", "url", "state", "draft", "relationship", "metadataKnown", "pipelineStatus", "pipelineUrl"])),
-      isExpanded: expanded.has(card.id), areReferencesExpanded: expandedReferences.has(card.id), activity: activityModel(card, timelines.get(card.id)),
+      mergeRequestGroups: groupMergeRequests(card.mergeRequests.map(mr => fields(mr, ["iid", "project", "title", "url", "state", "draft", "relationship", "metadataKnown", "pipelineStatus", "pipelineUrl"]))),
+      isExpanded: expanded.has(card.id), areReferencesExpanded: expandedReferences.has(card.id), areCompletedExpanded: expandedCompleted.has(card.id), activity: activityModel(card, timelines.get(card.id)),
     })),
   };
 }
