@@ -55,6 +55,7 @@ function registerDesktopBridge({ ipcMain, getWebContents, service, loadWork, con
   listen("nuuasify:online", online => desktop.setOnline(online === true));
   listen("nuuasify:ready", desktop.ready);
   listen("nuuasify:dialog", open => desktop.setDialogOpen(open === true));
+  listen("nuuasify:inbox-selected", selected => desktop.setInboxSelected(selected === true));
   return () => {
     for (const channel of channels) ipcMain.removeHandler(channel);
     for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener);

@@ -59,6 +59,8 @@ let firstPaintReady = false;
 let showWhenReady = false;
 let syncStarted = false;
 const notificationNavigation = { pending: null };
+const { createInboxArrivalTracker } = require("./platform/inbox-arrivals.cjs");
+const inboxArrivals = createInboxArrivalTracker({ isWindowActive: () => Boolean(window && !window.isDestroyed() && window.isVisible() && window.isFocused()) });
 let syncStartTimer;
 let onlineWhenReady = true;
 let rendererRecoveryAttempts = 0;
@@ -109,8 +111,9 @@ function showWindow() {
   clearTimeout(blurTimer);
   focusGraceUntil = Date.now() + 250;
   positionWindow();
-  if (notificationNavigation.pending) window.webContents.send("nuuasify:changed", service.snapshot());
-  window.webContents.send("nuuasify:shown", notificationNavigation.pending);
+  const navigation = notificationNavigation.pending || inboxArrivals.navigation();
+  if (navigation) window.webContents.send("nuuasify:changed", service.snapshot());
+  window.webContents.send("nuuasify:shown", navigation);
   notificationNavigation.pending = null;
   window.show();
   // Cocoa panels may receive their screen/workspace only when first shown.
@@ -292,6 +295,7 @@ function createWindow() {
     }
   });
   window.on("show", () => log("window-shown"));
+  window.on("focus", inboxArrivals.observe);
   window.on("hide", () => {
     settingsDialogOpen = false;
     log("window-hidden");
@@ -363,6 +367,7 @@ else {
           setOnline(online) { onlineWhenReady = online; if (syncStarted) void service.setOnline(online); },
           ready() { rendererReady = true; rendererRecoveryAttempts = 0; log("renderer-ready"); finishWindowPreparation(); },
           setDialogOpen(open) { settingsDialogOpen = open; },
+          setInboxSelected: inboxArrivals.selectInbox,
         },
       });
       void startControlServer(
@@ -386,6 +391,7 @@ else {
           });
       });
       service.on("new-notifications", (items) => {
+        if (items.length) inboxArrivals.receive();
         if (
           store.settings().desktopNotifications &&
           Notification.isSupported()

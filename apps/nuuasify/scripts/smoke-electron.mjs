@@ -330,9 +330,8 @@ try {
   await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
   await waitFor(()=>app.evaluate(({BrowserWindow})=>!BrowserWindow.getAllWindows()[0].isVisible()),"native hidden before unread reopen");
   await app.evaluate(({app})=>app.emit("second-instance",{},[],process.cwd()));
-  await waitFor(()=>page.locator("#unreadButton").getAttribute("aria-pressed").then(value=>value==="true"),"unread default on native reopen");
-  assert.equal(await page.locator(".notification").count(),4);
-  assert.equal(await page.locator('.product-header[aria-expanded="true"]').count(),3);
+  await waitFor(()=>page.locator("#allNotificationsButton").getAttribute("aria-pressed").then(value=>value==="true"),"preserve inbox mode without new arrivals");
+  assert.equal(await page.locator(".notification").count(),5);
   await page.locator("#allNotificationsButton").click();
   await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
@@ -863,6 +862,31 @@ try {
   assert.equal(await targetRow.locator(".open-notification").evaluate(element => element === document.activeElement), true);
   assert.equal(await page.locator("#allNotificationsButton").getAttribute("aria-pressed"), "true");
   await page.screenshot({ path: path.join(output, "28-system-notification-target.png") });
+  await app.evaluate(({ app }) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const Service = require("./electron/services/notification-service.cjs").NotificationService;
+    const snapshot = Service.prototype.snapshot;
+    Service.prototype.snapshot = function(...args) {
+      globalThis.arrivalService = this;
+      Service.prototype.snapshot = snapshot;
+      return snapshot.apply(this, args);
+    };
+  });
+  await page.evaluate(() => window.nuuasify.getState());
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await app.evaluate(() => globalThis.arrivalService.emit("new-notifications", [{ id: "fresh", accountId: "synthetic" }]));
+  assert.equal(await page.locator("#viewTitle").innerText(), "설정");
+  await app.evaluate(({ BrowserWindow, app }) => {
+    BrowserWindow.getAllWindows()[0].hide();
+    app.emit("second-instance", {}, [], process.cwd());
+  });
+  await waitFor(async () => (await page.locator("#viewTitle").innerText()) === "알림", "new arrival redirects on next open");
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await app.evaluate(({ BrowserWindow, app }) => {
+    BrowserWindow.getAllWindows()[0].hide();
+    app.emit("second-instance", {}, [], process.cwd());
+  });
+  assert.equal(await page.locator("#viewTitle").innerText(), "설정");
   await app.close();
   page = await launch();
   await page.getByRole("button", { name: "설정", exact: true }).click();
@@ -979,7 +1003,7 @@ try {
           "MR title, state, deduplication and original MR links without provenance labels or comment buttons",
           "bottom collapse closes ticket notifications without remote writes",
           "work and pending reviews have separate tabs",
-          "native reopen defaults to unread even when legacy setting is all",
+          "native reopen preserves state unless a new arrival has not been observed in inbox",
           "role badges, Jira title/key links and conditional post-merge guidance",
           "cold count/list skeletons, partial work loading, cached refresh and reduced motion",
           "offline/error state",

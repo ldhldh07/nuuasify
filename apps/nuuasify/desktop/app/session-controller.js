@@ -35,7 +35,16 @@ export function createSessionController({ api, store, work, accounts, notify, fo
       if (!api) return () => {};
       const unsubscribe = [
         api.onShow(navigation => {
-          if (!navigation) return store.update(state => inboxModePatch(state, true, { reset: true }));
+          if (!navigation) {
+            const state = store.getState();
+            api.setInboxSelected(state.view === "inbox" && !state.demo);
+            return;
+          }
+          if (navigation.unreadInbox) {
+            store.update(state => ({ ...inboxModePatch(state, true, { reset: true }),
+              view: "inbox", demo: null, query: "", products: [], searchOpen: false }));
+            return;
+          }
           store.update(state => notificationTargetPatch(state, navigation.targets));
           const state = store.getState();
           const item = state.live.notifications.find(item => `${item.accountId}:${item.id}` === state.focusedKey);
@@ -43,6 +52,7 @@ export function createSessionController({ api, store, work, accounts, notify, fo
         }),
         api.onChange(store.applyServerSnapshot),
         api.onWorkChange(work.receiveSnapshot),
+        store.subscribe(state => api.setInboxSelected(state.view === "inbox" && !state.demo)),
       ];
       return () => { for (const dispose of unsubscribe) dispose(); };
     },

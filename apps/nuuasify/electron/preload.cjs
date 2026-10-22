@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld("nuuasify", {
   ready: () => ipcRenderer.send("nuuasify:ready"),
   setOnline: (online) => ipcRenderer.send("nuuasify:online", online),
   setDialogOpen: (open) => ipcRenderer.send("nuuasify:dialog", open),
+  setInboxSelected: (selected) => ipcRenderer.send("nuuasify:inbox-selected", selected),
   onShow: (callback) => {
     const listener = (_event, navigation) => callback(navigation);
     ipcRenderer.on("nuuasify:shown", listener);
