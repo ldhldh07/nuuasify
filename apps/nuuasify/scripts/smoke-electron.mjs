@@ -827,10 +827,17 @@ try {
     Object.assign(globalThis.workFixture.accounts[1].mergeRequests[0], { state: "closed", draft: true });
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
-  await workCard.locator('.work-main-mrs .work-status').filter({hasText:"닫힘"}).waitFor();
-  assert.doesNotMatch(await workCard.locator('.work-main-mrs').innerText(), /초안|메인 작업 MR/);
-  assert.equal(await workCard.locator('.work-completed-toggle').count(), 0);
-  await page.screenshot({ path: path.join(output, "visible-closed-work-mrs.png") });
+  await waitFor(() => workCard.locator('.work-main-mrs').count().then(count => count === 0), 'closed MR leaves main area');
+  const closedToggle = workCard.locator('.work-reference-toggle');
+  assert.match(await closedToggle.innerText(), /참고 · 닫힌 MR/);
+  if (await closedToggle.getAttribute('aria-expanded') === 'false') await closedToggle.click();
+  const closedWork = workCard.locator('.work-reference-list [data-mr-relationship="work"]');
+  assert.match(await closedWork.innerText(), /닫힘/);
+  assert.doesNotMatch(await closedWork.innerText(), /초안|메인 작업 MR/);
+  await page.screenshot({ path: path.join(output, "closed-work-mrs-in-references.png") });
+  await closedToggle.click();
+  assert.equal(await workCard.locator('.work-reference-list').isHidden(), true);
+
 
   await app.evaluate(({ app, shell, BrowserWindow }) => {
     const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);

@@ -50,7 +50,7 @@ function mergeRequestDisclosure(cardId, label, requests, expanded, kind) {
 }
 function mergeRequestsView(card) {
   const { active, references } = card.mergeRequestGroups;
-  return `${active.length ? `<div class="work-main-mrs">${active.map(mergeRequestView).join("")}</div>` : ""}${mergeRequestDisclosure(card.id, "참고 MR", references, card.areReferencesExpanded, "reference")}`;
+  return `${active.length ? `<div class="work-main-mrs">${active.map(mergeRequestView).join("")}</div>` : ""}${mergeRequestDisclosure(card.id, references.some(mr => mr.state === "closed" && ["work", "unlinked"].includes(mr.relationship)) ? "참고 · 닫힌 MR" : "참고 MR", references, card.areReferencesExpanded, "reference")}`;
 }
 function cardView(card) {
   const { isExpanded: expanded, activity: timeline } = card;

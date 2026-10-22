@@ -7,7 +7,7 @@ export function presentMergeRequest(mr) {
     ...mr,
     statusLabel: isCompleted ? { merged: "병합됨", closed: "닫힘" }[mr.state]
       : mr.state === "opened" ? mr.draft ? "초안" : "열림" : "상태 미확인",
-    group: workRelationships.has(mr.relationship) ? "active" : "reference",
+    group: workRelationships.has(mr.relationship) && mr.state !== "closed" ? "active" : "reference",
     relationshipLabel: mr.relationship === "work" ? mr.state === "closed" ? "작업 MR" : "메인 작업 MR"
       : mr.relationship === "unlinked" ? "" : "참고 MR",
   };
