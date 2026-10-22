@@ -30,11 +30,16 @@ try {
     );
     await page.screenshot({ path: destination, omitBackground: true });
   }
-  for (const size of [16, 32, 128, 256, 512]) {
-    await render("nuuasify.svg", size, path.join(iconset, `icon_${size}x${size}.png`));
-    await render("nuuasify.svg", size * 2, path.join(iconset, `icon_${size}x${size}@2x.png`));
-  }
   await render("nuuasify.svg", 1024, path.join(assets, "nuuasify.png"));
+  // Rasterize once: rapid Chromium viewport changes can leave a torn small
+  // screenshot. Derive every ICNS representation from the same full-size image.
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const scale of [1, 2]) {
+      const pixels = String(size * scale);
+      const target = path.join(iconset, `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`);
+      execFileSync("sips", ["-z", pixels, pixels, path.join(assets, "nuuasify.png"), "--out", target], { stdio: "pipe" });
+    }
+  }
   const traySvg = await fs.readFile(path.join(assets, "trayTemplate.svg"), "utf8");
   await renderSvg(traySvg, 48, 36, path.join(assets, "trayTemplate.png"));
   await fs.mkdir(path.join(assets, "tray-badges"), { recursive: true });
