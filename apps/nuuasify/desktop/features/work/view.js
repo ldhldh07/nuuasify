@@ -49,7 +49,7 @@ function mergeRequestDisclosure(cardId, label, requests, expanded, kind) {
   return `<section class="work-${kind}-mrs"><button class="work-${kind}-toggle" data-work-${kind === "reference" ? "references" : kind}="${html(cardId)}" aria-expanded="${expanded}" aria-controls="${html(listId)}"><span>${label} <span class="work-reference-count">${requests.length}</span></span>${icon("chevron")}</button><div id="${html(listId)}" class="work-${kind}-list" ${expanded ? "" : "hidden"}>${requests.map(mergeRequestView).join("")}</div></section>`;
 }
 function followUpView(followUp) {
-  return followUp ? `<aside class="work-followup" aria-label="병합 후 Jira 상태 안내"><strong>메인 작업 MR이 병합됐어요.</strong><p>작업이 끝났다면 Jira 상태를 변경해 주세요.</p>${link("Jira 열기 ↗", followUp.url)}</aside>` : "";
+  return followUp ? `<aside class="work-followup" aria-label="병합 후 Jira 상태 안내">${icon("info", "work-followup-icon")}<div class="work-followup-content"><strong>메인 작업 MR이 병합됐어요.</strong><p>작업이 끝났다면 Jira 상태를 변경해 주세요.</p>${link("Jira 열기 ↗", followUp.url, "work-followup-link")}</div></aside>` : "";
 }
 function mergeRequestsView(card) {
   const { active, references } = card.mergeRequestGroups;

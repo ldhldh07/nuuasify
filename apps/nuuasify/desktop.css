@@ -802,9 +802,14 @@ form select {
 .work-title-link { padding: 0; text-align: left; font: inherit; line-height: inherit; overflow-wrap: anywhere; }
 button.work-key:hover, .work-title-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
-.work-followup { margin: 9px 0; padding: 9px; border: 1px solid var(--color-line); border-radius: 5px; background: var(--color-brand-tint); font-size: 10px; }
-.work-followup strong { color: var(--color-brand-label); }
-.work-followup p { margin: 4px 0 7px; line-height: 1.5; color: var(--color-text-muted); }
+.work-followup { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; padding: 11px 12px; border: 0; border-radius: 5px; background: var(--color-warning-soft); color: var(--color-warning-label); font-size: 10px; }
+.work-followup .work-followup-icon { width: 16px; height: 16px; flex: 0 0 16px; margin-top: 1px; }
+.work-followup-content { min-width: 0; }
+.work-followup strong { color: inherit; }
+.work-followup p { margin: 4px 0 6px; line-height: 1.5; color: var(--color-text-muted); }
+.work-followup-link { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.work-followup-link:hover { text-decoration-thickness: 2px; }
+.work-followup-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0 !important; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .skeleton { display: inline-block; background: var(--color-line); border-radius: 4px; animation: skeleton-pulse 1.5s ease-in-out infinite; }
