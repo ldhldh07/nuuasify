@@ -346,7 +346,7 @@ try {
   await app.evaluate(({Notification})=>{
     globalThis.originalNotificationShow=Notification.prototype.show;
     globalThis.testNotificationRequests=[];
-    Notification.prototype.show=function(){globalThis.testNotificationRequests.push({title:this.title,body:this.body,silent:this.silent});};
+    Notification.prototype.show=function(){globalThis.testNotificationObject=this;globalThis.testNotificationRequests.push({title:this.title,body:this.body,silent:this.silent});};
   });
   await page.getByRole("button",{name:"테스트 알림 보내기",exact:true}).click();
   assert.deepEqual(await app.evaluate(()=>globalThis.testNotificationRequests),[{title:"nuuasify",body:"테스트 알림이에요. 새 업무 알림도 여기에 표시됩니다.",silent:true}]);
@@ -845,6 +845,24 @@ try {
       ),
     "Escape hides window",
   );
+  await app.evaluate(() => globalThis.testNotificationObject.emit("click"));
+  await page.locator(".welcome").waitFor();
+  assert.equal(await page.locator("#viewTitle").innerText(), "알림");
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), true);
+  await page.getByRole("button", { name: "설정", exact: true }).click();
+  await app.evaluate(({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const notifications = [1, 2].map(id => ({ id: String(id), accountId: "route", product: "jira", read: true,
+      title: "님이 댓글을 추가했습니다", actorName: "Writer", timestamp: `2026-10-22T00:00:0${id}Z`,
+      url: `https://team.atlassian.net/browse/DEMO-1?focusedCommentId=${id}` }));
+    contents.send("nuuasify:changed", { accounts: [{ id: "route", provider: "atlassian", name: "Route", lastSyncAt: Date.now() }], notifications });
+    contents.send("nuuasify:shown", { targets: [{ id: "1", accountId: "route" }] });
+  });
+  const targetRow = page.locator('.notification[data-item-id="1"][data-account-id="route"]');
+  await targetRow.waitFor({ state: "visible" });
+  assert.equal(await targetRow.locator(".open-notification").evaluate(element => element === document.activeElement), true);
+  assert.equal(await page.locator("#allNotificationsButton").getAttribute("aria-pressed"), "true");
+  await page.screenshot({ path: path.join(output, "28-system-notification-target.png") });
   await app.close();
   page = await launch();
   await page.getByRole("button", { name: "설정", exact: true }).click();

@@ -406,3 +406,9 @@ flowchart LR
 - [Jira Comment API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-comments/)
 - [GitLab MR API](https://docs.gitlab.com/api/merge_requests/) · [To-Do API](https://docs.gitlab.com/api/todos/)
 - [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
+
+### macOS 알림에서 인박스로 이동
+
+시스템 알림을 클릭하면 인박스로 이동하고 해당 알림의 제품 그룹·댓글 묶음을 펼친 뒤 원본 항목에 포커스합니다. 검색/제품 필터 때문에 대상이 가려지지 않도록 필터를 해제하고 전체 알림을 표시합니다. 묶음 수신 알림은 그 안에서 아직 조회 가능한 첫 항목으로 이동하며, 캐시에서 사라진 항목은 미읽음 인박스로 돌아갑니다. 이 이동 자체는 읽음 상태를 변경하지 않습니다.
+
+앱 아이콘은 단일 1024px 원본을 렌더링한 뒤 각 ICNS 크기로 축소합니다. 브라우저 뷰포트를 빠르게 변경하며 작은 이미지를 캡처할 때 발생했던 64px 로고 겹침을 방지합니다.

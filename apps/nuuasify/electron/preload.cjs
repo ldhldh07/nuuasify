@@ -33,7 +33,7 @@ contextBridge.exposeInMainWorld("nuuasify", {
   setOnline: (online) => ipcRenderer.send("nuuasify:online", online),
   setDialogOpen: (open) => ipcRenderer.send("nuuasify:dialog", open),
   onShow: (callback) => {
-    const listener = () => callback();
+    const listener = (_event, navigation) => callback(navigation);
     ipcRenderer.on("nuuasify:shown", listener);
     return () => ipcRenderer.removeListener("nuuasify:shown", listener);
   },

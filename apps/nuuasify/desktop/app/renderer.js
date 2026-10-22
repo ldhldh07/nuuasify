@@ -16,7 +16,7 @@ const work = createWorkController(dependencies);
 const notifications = createNotificationController(dependencies);
 const preferences = createPreferencesController(dependencies);
 const accounts = createAccountDialog({ ...dependencies, document });
-const session = createSessionController({ ...dependencies, work, accounts });
+const session = createSessionController({ ...dependencies, work, accounts, focusNotification: view.focusNotification });
 const unsubscribe = store.subscribe(state => view.render(selectAppView(state, Date.now())));
 const unbindEvents = bindAppEvents({ document, api, store, session, notifications, work, preferences, accounts, view });
 const stopSession = session.start();

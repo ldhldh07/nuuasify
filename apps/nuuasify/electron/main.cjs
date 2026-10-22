@@ -58,6 +58,7 @@ let rendererReady = false;
 let firstPaintReady = false;
 let showWhenReady = false;
 let syncStarted = false;
+const notificationNavigation = { pending: null };
 let syncStartTimer;
 let onlineWhenReady = true;
 let rendererRecoveryAttempts = 0;
@@ -108,7 +109,9 @@ function showWindow() {
   clearTimeout(blurTimer);
   focusGraceUntil = Date.now() + 250;
   positionWindow();
-  window.webContents.send("nuuasify:shown");
+  if (notificationNavigation.pending) window.webContents.send("nuuasify:changed", service.snapshot());
+  window.webContents.send("nuuasify:shown", notificationNavigation.pending);
+  notificationNavigation.pending = null;
   window.show();
   // Cocoa panels may receive their screen/workspace only when first shown.
   settleWindowPosition();
@@ -193,14 +196,14 @@ async function loadWork(manual = false) {
   await service.refreshOnOpen();
   return workService.refresh({ minAgeMs: manual === true ? 10000 : 120000 });
 }
-function showDesktopNotification(body) {
-  if (!Notification.isSupported()) throw new Error("이 환경에서는 macOS 알림을 지원하지 않아요.");
-  const notification = new Notification({title:"nuuasify",body,silent:true});
-  notification.on("click",showWindow);
-  notification.on("show",()=>log("desktop-notification-shown"));
-  notification.on("failed",(_event,error)=>log("desktop-notification-failed",{message:String(error)}));
-  notification.show();
-}
+const { createDesktopNotifier } = require("./platform/desktop-notification.cjs");
+const showDesktopNotification = createDesktopNotifier({
+  Notification, log,
+  reveal(targets) {
+    notificationNavigation.pending = { targets };
+    showWindow();
+  },
+});
 async function installCli() {
   if (!app.isPackaged) throw new Error("설치한 nuuasify 앱에서 CLI를 설치할 수 있어요.");
   const installer = await import(pathToFileURL(path.join(process.resourcesPath, "scripts/install-cli.mjs")).href);
@@ -387,7 +390,7 @@ else {
           store.settings().desktopNotifications &&
           Notification.isSupported()
         ) {
-          showDesktopNotification(`${items.length}개의 새 알림이 있어요.`);
+          showDesktopNotification(`${items.length}개의 새 알림이 있어요.`, items);
         }
       });
       for (const event of ["resume", "unlock-screen"])

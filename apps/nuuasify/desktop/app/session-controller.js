@@ -1,7 +1,8 @@
+import { notificationTargetPatch } from "../features/inbox/notification-target.js";
 import { demoSnapshot } from "./demo.js";
 import { inboxModePatch } from "./store.js";
 
-export function createSessionController({ api, store, work, accounts, notify }) {
+export function createSessionController({ api, store, work, accounts, notify, focusNotification = () => {} }) {
   return {
     navigate(view) {
       store.update({ view, focusedKey: null });
@@ -33,7 +34,13 @@ export function createSessionController({ api, store, work, accounts, notify }) 
     start() {
       if (!api) return () => {};
       const unsubscribe = [
-        api.onShow(() => store.update(state => inboxModePatch(state, true, { reset: true }))),
+        api.onShow(navigation => {
+          if (!navigation) return store.update(state => inboxModePatch(state, true, { reset: true }));
+          store.update(state => notificationTargetPatch(state, navigation.targets));
+          const state = store.getState();
+          const item = state.live.notifications.find(item => `${item.accountId}:${item.id}` === state.focusedKey);
+          if (item) focusNotification(item);
+        }),
         api.onChange(store.applyServerSnapshot),
         api.onWorkChange(work.receiveSnapshot),
       ];
