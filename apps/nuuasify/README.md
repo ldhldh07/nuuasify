@@ -332,7 +332,7 @@ domain/                    티켓 통합·MR 연결·역할·후속 조치·활�
 cli/                       터미널 명령과 로컬 소켓 클라이언트
 ```
 
-`main.cjs`와 `desktop/app/renderer.js`는 의존성을 연결하는 시작점입니다. 업무 규칙은 DOM·Electron·네트워크를 모르는 순수 함수로 두며 UI와 CLI가 같은 `domain/workboard.js`를 사용합니다. `domain`은 화면 코드를 가져오지 않고, `shared`는 개별 기능이나 앱 조립 코드를 가져오지 않습니다. 테스트는 검증 대상과 가까이 둡니다.
+`main.cjs`와 `desktop/app/renderer.js`는 의존성을 연결하는 시작점입니다. 업무 규칙은 DOM·Electron·네트워크를 모르는 순수 함수로 두며 UI와 CLI가 같은 `domain/workboard.js`를 사용합니다. `domain`은 화면 코드를 가져오지 않고, `shared`는 개별 기능이나 앱 조립 코드를 가져오지 않습니다. 테스트는 각 기능·계층의 `__tests__/`에 모읍니다. 예를 들어 `desktop/features/work/__tests__/controller.test.mjs`, `electron/services/__tests__/work-service.test.cjs`, `domain/__tests__/work-order.test.mjs`입니다. 새 테스트와 해당 테스트 전용 fixture도 같은 폴더에 두며, 배포 파일에서는 `__tests__` 전체를 제외합니다. 앱 전체를 실행하는 스모크는 `scripts/smoke-electron.mjs`로 별도 실행합니다.
 
 | 역할 | 책임 | 예시 |
 | --- | --- | --- |

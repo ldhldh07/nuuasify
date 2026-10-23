@@ -60,7 +60,7 @@ function visit(directory, relativeDirectory = '') {
     if (!relativeDirectory && !productionEntries.has(entry.name)) {
       continue;
     }
-    if (entry.name.endsWith('.test.cjs') || entry.name.endsWith('.test.mjs')) {
+    if (entry.name === '__tests__' || entry.name.endsWith('.test.cjs') || entry.name.endsWith('.test.mjs')) {
       continue;
     }
     const absolutePath = path.join(directory, entry.name);

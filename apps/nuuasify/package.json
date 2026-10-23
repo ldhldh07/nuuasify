@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "NUUASIFY_KEEP_OPEN=1 electron .",
-    "test": "node --test \"electron/**/*.test.cjs\" \"desktop/**/*.test.mjs\" \"domain/*.test.mjs\" \"cli/*.test.mjs\" \"scripts/*.test.mjs\"",
+    "test": "node --test \"electron/**/__tests__/*.test.cjs\" \"desktop/**/__tests__/*.test.mjs\" \"domain/__tests__/*.test.mjs\" \"cli/__tests__/*.test.mjs\" \"scripts/__tests__/*.test.mjs\"",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --mac",
     "smoke": "node scripts/smoke-electron.mjs",
@@ -40,13 +40,11 @@
       "electron/**/*",
       "assets/**/*",
       "desktop/**/*",
-      "!desktop/**/*.test.mjs",
-      "!electron/**/*.test.cjs",
       "THIRD_PARTY_NOTICES.md",
       "native/*.node",
       "identity.json",
       "domain/**/*",
-      "!domain/*.test.mjs"
+      "!**/__tests__/**"
     ],
     "mac": {
       "icon": "assets/nuuasify.icns",
