@@ -111,25 +111,27 @@ try {
   await app.evaluate(()=>{globalThis.positionTestTray.getBounds=globalThis.originalTrayBounds;});
   await waitFor(()=>app.evaluate(({BrowserWindow},expected)=>JSON.stringify(BrowserWindow.getAllWindows()[0].getPosition())===JSON.stringify(expected),placement.expected),"initial tray layout settles to the same anchor");
   // Use the real native reopen event and original service method, without a live account.
-  const openRefreshes = await app.evaluate(({ app, BrowserWindow }) => {
+  const openRefreshes = await app.evaluate(async ({ app, BrowserWindow }) => {
+    await new Promise(resolve => setTimeout(resolve, 50));
     const require = process
       .getBuiltinModule("node:module")
       .createRequire(`${app.getAppPath()}/package.json`);
     const {
       NotificationService,
     } = require("./electron/services/notification-service.cjs");
-    const original = NotificationService.prototype.refreshOnOpen;
+    const original = NotificationService.prototype.refresh;
     let calls = 0;
-    NotificationService.prototype.refreshOnOpen = function (...args) {
+    NotificationService.prototype.refresh = function (...args) {
       calls++;
       return original.apply(this, args);
     };
     try {
       BrowserWindow.getAllWindows()[0].hide();
       app.emit("second-instance", {}, [], process.cwd());
+      await new Promise(resolve => setTimeout(resolve, 50));
       return calls;
     } finally {
-      NotificationService.prototype.refreshOnOpen = original;
+      NotificationService.prototype.refresh = original;
     }
   });
   assert.equal(openRefreshes, 1);

@@ -47,6 +47,7 @@ let tray;
 let selectTrayIcon;
 let currentTrayIcon;
 let service;
+let refreshWindow;
 let workService;
 let isQuitting = false;
 let blurTimer;
@@ -119,7 +120,7 @@ function showWindow() {
   // Cocoa panels may receive their screen/workspace only when first shown.
   settleWindowPosition();
   window.focus();
-  if (syncStarted) void service.refreshOnOpen();
+  if (syncStarted) void refreshWindow();
 }
 
 function hideWindow() {
@@ -140,6 +141,7 @@ function finishWindowPreparation() {
       log("background-sync-started");
       void service.setOnline(onlineWhenReady);
       service.start();
+      if (window?.isVisible()) void refreshWindow();
     }, 100);
   }
 }
@@ -338,6 +340,10 @@ else {
       workService = new WorkService(store, providers, {
         notifications: () => service.snapshot().notifications,
         isOnline: () => service.online,
+      });
+      refreshWindow = require("./services/window-refresh.cjs").createWindowRefresh({
+        notifications: service, work: workService,
+        onError: cause => log("window-refresh-failed", { message: cause.message }),
       });
       const {ContextService} = require("./services/context-service.cjs");
       const contextService = new ContextService(store,providers,workService,{isOnline:()=>service.online});
