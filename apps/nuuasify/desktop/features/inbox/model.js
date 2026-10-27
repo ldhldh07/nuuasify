@@ -1,3 +1,4 @@
+import { notificationEventLabel } from "./event-label.js";
 import { PRODUCTS, orderProducts } from "../../shared/products.js";
 import { timeAgo } from "../../shared/format.js";
 export { PRODUCTS, orderProducts } from "../../shared/products.js";
@@ -13,7 +14,7 @@ export function visibleNotifications(
       (!products.length || products.includes(item.product)) &&
       (!accountId || item.accountId === accountId) &&
       (!needle ||
-        `${item.title} ${item.description} ${PRODUCTS[item.product]?.name || ""}`
+        `${notificationEventLabel(item)} ${item.title} ${item.description} ${PRODUCTS[item.product]?.name || ""}`
           .concat(` ${item.url || ""}`)
           .toLocaleLowerCase()
           .includes(needle)),

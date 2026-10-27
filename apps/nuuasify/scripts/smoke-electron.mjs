@@ -526,7 +526,7 @@ try {
     globalThis.olderFixture = {accounts:[{id:"older-test",provider:"gitlab",name:"Test",lastSyncAt:1234,truncated:true,hasOlder:true}],notifications:[],online:true};
     Service.prototype.loadOlder = async function(id) {
       if(id !== "older-test") throw Error("unexpected account");
-      return {...globalThis.olderFixture,accounts:[{...globalThis.olderFixture.accounts[0],hasOlder:false}],notifications:[{id:"historical",accountId:id,product:"gitlab",title:"Historical notification",read:false,timestamp:"2020-01-01T00:00:00Z"}]};
+      return {...globalThis.olderFixture,accounts:[{...globalThis.olderFixture.accounts[0],hasOlder:false}],notifications:[{id:"historical",accountId:id,product:"gitlab",title:"Historical notification",eventType:"review_requested",read:false,timestamp:"2020-01-01T00:00:00Z"}]};
     };
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed",globalThis.olderFixture);
   });
@@ -536,6 +536,9 @@ try {
   await page.locator('[data-older-account]').click();
   await waitFor(()=>page.locator('[data-item-id="historical"]').count().then(n=>n===1),'older notification appended');
   assert.equal(await page.locator('[data-older-account]').count(),0);
+  assert.equal(await page.locator('[data-item-id="historical"] .notification-event').innerText(), '리뷰 요청');
+  await page.locator('#unreadButton').click();
+  await page.locator('[data-item-id="historical"]').screenshot({path:path.join(output,'gitlab-event-label.png')});
   await app.evaluate(({app})=>{
     const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
     require("./electron/services/notification-service.cjs").NotificationService.prototype.loadOlder=globalThis.originalLoadOlder;
@@ -588,6 +591,9 @@ try {
   assert.match(await page.locator(".bundle-title").innerText(), /DEMO-2424 · 댓글 3개/);
   assert.match(await page.locator(".bundle-note").innerText(), /읽지 않음 2개/);
   await page.screenshot({ path: path.join(output, "08-nuua-comment-bundle.png") });
+  assert.equal(await page.locator('.bundle-children').first().evaluate(el=>getComputedStyle(el).borderLeftWidth), '0px');
+  assert.equal(await page.locator('.bundle-children .notification').first().evaluate(el=>getComputedStyle(el).boxShadow), 'none');
+
   await page.locator("[data-bundle]").click();
   assert.equal(await page.locator(".bundle-children .notification:visible").count(), 3);
   await page.locator(".bundle-children .open-notification").first().click();

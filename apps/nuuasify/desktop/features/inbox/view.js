@@ -13,7 +13,7 @@ function welcome() {
 function notificationRow(card) {
   const linkTag = card.url ? "a" : "button";
   return `<article class="notification ${card.read ? "read" : ""} ${card.isFocused ? "keyboard-focus" : ""}" data-item-id="${html(card.id)}" data-account-id="${html(card.accountId)}">
-    ${productIcon(card.product)}<${linkTag} ${card.url ? `href="${html(card.url)}"` : ""} class="open-notification" data-open="${html(card.id)}" data-account="${html(card.accountId)}"><span class="notification-title">${html(card.title)}</span><span class="notification-description">${html(card.description)}</span></${linkTag}>
+    ${productIcon(card.product)}<${linkTag} ${card.url ? `href="${html(card.url)}"` : ""} class="open-notification" data-open="${html(card.id)}" data-account="${html(card.accountId)}"><span class="notification-title">${card.eventLabel ? `<span class="notification-event" title="${html(card.eventType || "종류 정보 없음")}">${html(card.eventLabel)}</span> ` : ""}${html(card.title)}</span><span class="notification-description">${html(card.description)}</span></${linkTag}>
     <div class="notification-right"><time datetime="${html(card.timestamp)}">${html(card.timeLabel)}</time><button class="read-button" data-read="${html(card.id)}" data-account="${html(card.accountId)}" ${card.canReopen ? "" : "disabled"} aria-label="${card.canReopen ? (card.read ? "읽지 않음으로 표시" : "읽음으로 표시") : "GitLab 완료 항목"}" title="${card.canReopen ? (card.read ? "읽지 않음으로 되돌리기" : "읽음 처리") : "GitLab에서 완료한 항목이에요"}">${icon(card.read ? card.canReopen ? "undo" : "check" : "mark-read")}</button></div></article>`;
 }
 function bundleRow(card) {

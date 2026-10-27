@@ -1,3 +1,4 @@
+import { notificationEventLabel } from "./event-label.js";
 import { timeAgo } from "../../shared/format.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
 
@@ -5,6 +6,7 @@ import { notificationKey } from "../../../domain/notification-bundles.js";
 export function notificationCard(notification, { isDemo, focusedKey, now }) {
   return {
     kind: "notification", id: notification.id, accountId: notification.accountId, product: notification.product,
+    eventLabel: notificationEventLabel(notification), eventType: notification.eventType || "",
     title: notification.title, description: notification.description, url: notification.url,
     timestamp: notification.timestamp, timeLabel: timeAgo(notification.timestamp, now), read: notification.read,
     canReopen: isDemo || notification.product !== "gitlab" || !notification.read,
