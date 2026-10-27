@@ -1,8 +1,11 @@
+export const isReleasePending = issue => /^ready[\s_-]+for[\s_-]+release$/i.test(String(issue?.status || "").trim());
+
 export const WORK_GROUPS = [
   { id: "follow-up", label: "완료 확인 필요" },
   { id: "in-progress", label: "진행 중" },
   { id: "backlog", label: "할 일·백로그" },
   { id: "other", label: "기타 확인" },
+  { id: "release-pending", label: "배포 대기" },
 ];
 const priorityRanks = new Map([
   ["highest", 0], ["blocker", 0], ["critical", 0], ["최고", 0], ["긴급", 0],
@@ -12,6 +15,7 @@ const priorityRanks = new Map([
   ["lowest", 4], ["최저", 4], ["trivial", 4],
 ]);
 export function workGroup(card) {
+  if (isReleasePending(card.issue)) return "release-pending";
   if (card.followUp) return "follow-up";
   return { indeterminate: "in-progress", new: "backlog" }[card.issue?.statusCategory] || "other";
 }

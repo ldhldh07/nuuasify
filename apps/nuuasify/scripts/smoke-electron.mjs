@@ -680,6 +680,19 @@ try {
   assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['완료 확인 필요 1', '진행 중 1', '할 일·백로그 1']);
   await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
   await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues[0].status = "Ready for Release";
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await waitFor(() => page.locator('.work-release-pending').count().then(n => n === 1), 'release-ready work remains in my work');
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['진행 중 1', '할 일·백로그 1', '배포 대기 1']);
+  assert.equal(await page.locator('.work-release-pending .work-card').isVisible(), true);
+  assert.equal(await page.locator('.work-release-pending .work-status.release-pending').innerText(), 'Ready for Release');
+  assert.equal(await page.locator('.work-followup').count(), 0);
+  assert.equal(await page.locator('.work-status.release-pending').evaluate(el => getComputedStyle(el).color), 'rgb(112, 83, 165)');
+  await page.locator(".work-release-pending").screenshot({ path: path.join(output, "release-pending-work.png") });
+  await app.evaluate(() => { globalThis.orderOriginalIssues[0].status = "진행 중"; });
+
+  await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues = globalThis.orderOriginalIssues;
     globalThis.workFixture.accounts[1].mergeRequests[0].state = "opened";
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);

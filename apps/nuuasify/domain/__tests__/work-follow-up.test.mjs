@@ -13,3 +13,9 @@ test("closed-only, pending, unknown, completed or others' work never prompts com
   assert.equal(workFollowUp({ ...issue, statusCategory: "done" }, [mr("merged")], "ticket"), null);
   assert.equal(workFollowUp({ ...issue, assignedToMe: false }, [mr("merged")], "ticket"), null);
 });
+
+test("release-ready Jira work no longer needs the merged-MR completion reminder", () => {
+  for (const status of ["Ready for Release", "ready FOR release", " Ready for Release "]) {
+    assert.equal(workFollowUp({ ...issue, status }, [mr("merged")], "ticket"), null);
+  }
+});

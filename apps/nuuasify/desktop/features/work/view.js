@@ -65,7 +65,7 @@ function cardView(card) {
   const directRoles = card.relationships.filter(kind => kind !== "watcher");
   const roles = directRoles.length ? directRoles : card.relationships;
   return `<article class="work-card" data-work-card="${html(card.id)}">
-    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
+    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${card.group === "release-pending" ? "release-pending" : issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
     <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
     ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? ` · 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
@@ -79,7 +79,7 @@ export function renderWorkboard(model) {
   const tabs = renderSegmentedControl({ name: "work", label: "업무 보기", value: model.mode, className: "work-tabs", isBusy: model.isCountLoading, options: model.tabs });
   const content = model.status === "loading" ? skeletonList("work", "담당 업무와 리뷰 요청을 가져오고 있어요.")
     : model.status === "ready" ? model.mode === "mine"
-      ? model.groups.map(group => `<section class="work-status-group" aria-label="${html(group.label)}"><h2 class="work-group-heading">${html(group.label)} <span class="work-group-count">${group.count}</span></h2>${model.cards.filter(card => card.group === group.id).map(cardView).join("")}</section>`).join("")
+      ? model.groups.map(group => `<section class="work-status-group${group.id === "release-pending" ? " work-release-pending" : ""}" aria-label="${html(group.label)}"><h2 class="work-group-heading">${html(group.label)} <span class="work-group-count">${group.count}</span></h2>${model.cards.filter(card => card.group === group.id).map(cardView).join("")}</section>`).join("")
       : model.cards.map(cardView).join("")
     : `<div class="work-empty"><strong>${html(model.emptyTitle)}</strong><p>${html(model.emptyDescription)}</p></div>`;
   return `<section class="workboard" aria-label="업무 목록">${tabs}
