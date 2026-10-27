@@ -753,7 +753,23 @@ try {
   assert.equal(await page.locator('.work-children-progress').getAttribute('value'), '1');
   assert.equal(await page.locator('.work-children-progress').getAttribute('max'), '2');
   await page.locator('.work-children').screenshot({path:path.join(output, 'child-work-summary.png')});
-  await childToggle.click();
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>{
+    const content=document.querySelector('#content');
+    const viewport=document.querySelector('.content-viewport');viewport.style.flex='none';viewport.style.height='200px';
+    const trigger=document.querySelector('[data-work-children]');
+    content.scrollTop += trigger.getBoundingClientRect().top-content.getBoundingClientRect().bottom+48;
+  });
+  const beforeExpandScroll=await page.locator('#content').evaluate(el=>el.scrollTop);
+  // DOM click avoids Playwright scrolling the trigger into a different position first.
+  await childToggle.evaluate(el=>el.click());
+  assert.ok(await page.locator('#content').evaluate(el=>el.scrollTop)>beforeExpandScroll);
+  const revealed=await page.locator('.work-children-list').boundingBox();
+  const revealViewport=await page.locator('#content').boundingBox();
+  assert.ok(revealed.y+revealed.height <= revealViewport.y+revealViewport.height);
+  await page.locator('.content-viewport').screenshot({path:path.join(output,'expanded-content-revealed.png')});
+  await page.evaluate(()=>{const el=document.querySelector('.content-viewport');el.style.flex='';el.style.height='';});
+  await page.emulateMedia({reducedMotion:'no-preference'});
   assert.equal(await page.locator('.work-children-list').isVisible(), true);
   assert.equal(await page.locator('.work-child-link').count(), 2);
   assert.equal(await page.locator('.work-child-link').first().getAttribute('data-work-url'), 'https://team.example.invalid/browse/DEMO-901');

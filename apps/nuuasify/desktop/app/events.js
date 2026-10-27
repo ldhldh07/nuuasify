@@ -15,6 +15,7 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
   function handleContentClick(event) {
     const button = event.target.closest("button, a[data-work-url], a[data-open]");
     if (!button || button.disabled) return;
+    const isOpening = button.getAttribute("aria-expanded") === "false";
     if (button.matches("a")) event.preventDefault();
     const { segmentValue, olderAccount, workChildren, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
     if (segmentValue && button.closest('[data-segmented-control="work"]')) work.selectMode(segmentValue);
@@ -37,6 +38,7 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (action === "test-notification") void preferences.sendTestNotification();
     else if (action === "notification-settings") void preferences.openNotificationSettings();
     else if (action === "install-cli") void preferences.installCli();
+    if (isOpening) view.revealDisclosure(button);
   }
   listen($("#content"), "click", handleContentClick);
   listen($("#content"), "change", event => {

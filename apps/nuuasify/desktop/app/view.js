@@ -1,3 +1,4 @@
+import { disclosureScrollDelta } from "../shared/ui/disclosure-scroll.js";
 import { icon } from "../shared/ui/icons.js";
 import { renderInbox } from "../features/inbox/view.js";
 import { renderWorkboard } from "../features/work/view.js";
@@ -112,6 +113,24 @@ class AppView {
     if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
     $("#content").scrollTop = scrollTop;
   }
+  revealDisclosure = previousTrigger => {
+    const document = this.#document;
+    const content = document.querySelector("#content");
+    const trigger = [...content.querySelectorAll('button[aria-expanded="true"]')]
+      .find(button => focusKey(button) === focusKey(previousTrigger));
+    if (!trigger) return;
+    const panel = trigger.hasAttribute("aria-controls")
+      ? document.getElementById(trigger.getAttribute("aria-controls"))
+      : trigger.closest(".work-card")?.querySelector(".work-timeline");
+    if (!panel || panel.hidden) return;
+    const viewport = content.getBoundingClientRect();
+    const delta = disclosureScrollDelta({ viewportTop: viewport.top, viewportBottom: viewport.bottom,
+      triggerTop: trigger.getBoundingClientRect().top, panelBottom: panel.getBoundingClientRect().bottom,
+      loading: panel.getAttribute("aria-busy") === "true" });
+    if (delta <= 0) return;
+    const reduceMotion = document.defaultView.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    content.scrollBy({ top: delta, behavior: reduceMotion ? "instant" : "smooth" });
+  };
   updateScrollAffordance = () => {
     const content = this.#document.querySelector("#content");
     this.#document.querySelector("#scrollTopButton").hidden = content.scrollTop < 160;
