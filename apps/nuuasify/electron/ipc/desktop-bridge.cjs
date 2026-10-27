@@ -33,6 +33,7 @@ function registerDesktopBridge({ ipcMain, getWebContents, service, loadWork, con
   handle("nuuasify:account-add", input => service.addAccount(input));
   handle("nuuasify:account-remove", id => service.removeAccount(String(id)));
   handle("nuuasify:refresh", () => service.refresh());
+  handle("nuuasify:older-notifications", id => service.loadOlder(id));
   handle("nuuasify:work", loadWork);
   handle("nuuasify:test-notification", () => {
     desktop.notify("테스트 알림이에요. 새 업무 알림도 여기에 표시됩니다.");

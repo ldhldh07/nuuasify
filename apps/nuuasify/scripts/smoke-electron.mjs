@@ -499,6 +499,27 @@ try {
   assert.equal(await page.locator("#totalCount.skeleton-count").count(),1);
   assert.equal(await page.locator(".skeleton-notification").count(),3);
   await page.screenshot({path:path.join(output,"17-inbox-loading-skeleton.png")});
+  await app.evaluate(({app, BrowserWindow}) => {
+    const require = process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    const Service = require("./electron/services/notification-service.cjs").NotificationService;
+    globalThis.originalLoadOlder = Service.prototype.loadOlder;
+    globalThis.olderFixture = {accounts:[{id:"older-test",provider:"gitlab",name:"Test",lastSyncAt:1234,truncated:true,hasOlder:true}],notifications:[],online:true};
+    Service.prototype.loadOlder = async function(id) {
+      if(id !== "older-test") throw Error("unexpected account");
+      return {...globalThis.olderFixture,accounts:[{...globalThis.olderFixture.accounts[0],hasOlder:false}],notifications:[{id:"historical",accountId:id,product:"gitlab",title:"Historical notification",read:false,timestamp:"2020-01-01T00:00:00Z"}]};
+    };
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed",globalThis.olderFixture);
+  });
+  await waitFor(()=>page.locator('[data-older-account]').count().then(n=>n===1),'older notifications footer');
+  assert.equal(await page.locator('#content .demo-notice').count(),0);
+  await page.locator('.inbox-older').screenshot({path:path.join(output,'older-notifications-footer.png')});
+  await page.locator('[data-older-account]').click();
+  await waitFor(()=>page.locator('[data-item-id="historical"]').count().then(n=>n===1),'older notification appended');
+  assert.equal(await page.locator('[data-older-account]').count(),0);
+  await app.evaluate(({app})=>{
+    const require=process.getBuiltinModule("node:module").createRequire(`${app.getAppPath()}/package.json`);
+    require("./electron/services/notification-service.cjs").NotificationService.prototype.loadOlder=globalThis.originalLoadOlder;
+  });
   // These writes and external links stay inside the temporary synthetic profile.
   await page.locator("#allNotificationsButton").click();
   await page.evaluate(() => window.nuuasify.updateSettings({ markAsReadOnOpen: false }));

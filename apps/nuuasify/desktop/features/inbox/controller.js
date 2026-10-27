@@ -17,8 +17,11 @@ export function createNotificationController({ api, store, notify }) {
     const generation = state.accountGeneration;
     return mutations.run("read", async () => {
     try {
-      const snapshot = await api.markRead(accountId, ids, read);
-      if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
+      for (const offset of Array.from({ length: Math.ceil(ids.length / 1000) }, (_, index) => index * 1000)) {
+        if (store.getState().accountGeneration !== generation) break;
+        const snapshot = await api.markRead(accountId, ids.slice(offset, offset + 1000), read);
+        if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
+      }
     } catch (cause) { notify(cause.message); }
     });
   }
@@ -29,6 +32,17 @@ export function createNotificationController({ api, store, notify }) {
   }
   return {
     markRead, toggleBundle,
+    async loadOlder(accountId) {
+      const generation = store.getState().accountGeneration;
+      try {
+        const snapshot = await api.loadOlder(accountId);
+        if (snapshot && store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
+      } catch (cause) {
+        if (store.getState().accountGeneration === generation) store.update(state => ({ live: { ...state.live,
+          accounts: state.live.accounts.map(account => account.id === accountId ? { ...account, olderError: cause.message } : account),
+        } }));
+      }
+    },
     selectMode(unreadOnly) { store.update(state => inboxModePatch(state, unreadOnly)); },
     toggleGroup(key) { store.update(state => ({ groupExpansion: new Map([...state.groupExpansion, [key, !isGroupExpanded(state, key)]]) })); },
     async toggleRead(accountId, id) { const item = findNotification(accountId, id); if (item) await markRead(accountId, [id], !item.read); },

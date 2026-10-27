@@ -16,8 +16,9 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     const button = event.target.closest("button, a[data-work-url], a[data-open]");
     if (!button || button.disabled) return;
     if (button.matches("a")) event.preventDefault();
-    const { segmentValue, workChildren, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
+    const { segmentValue, olderAccount, workChildren, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
     if (segmentValue && button.closest('[data-segmented-control="work"]')) work.selectMode(segmentValue);
+    else if (olderAccount) void notifications.loadOlder(olderAccount);
     else if (workChildren) work.toggleChildren(workChildren);
     else if (workReferences) work.toggleReferences(workReferences);
     else if (workExpand) work.toggleTimeline(workExpand);

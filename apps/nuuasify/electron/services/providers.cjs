@@ -201,13 +201,15 @@ function createProviders(fetcher = globalThis.fetch) {
       return { userId: String(user.id), name: user.name || user.username };
     },
 
-    async notifications(account) {
+    async notifications(account, { continuation = null } = {}) {
       const items = [];
       let truncated = false;
+      const next = {};
       if (account.provider === "atlassian") {
         const site = await routingAri(account);
-        let after = null;
-        for (let page = 0; page < 10; page++) {
+        let after = continuation?.after || null;
+        const pages = continuation ? 1 : 10;
+        for (let page = 0; page < pages; page++) {
           const data = await graphql(account, FEED_QUERY, {
             first: 100,
             after,
@@ -256,11 +258,14 @@ function createProviders(fetcher = globalThis.fetch) {
           if (!cursor || cursor === after)
             throw new Error("Atlassian 알림 페이지를 이어서 읽지 못했어요.");
           after = cursor;
-          if (page === 9) truncated = true;
+          if (page === pages - 1) { truncated = true; next.after = after; }
         }
       } else {
         for (const state of ["pending", "done"]) {
-          for (let page = 1; page <= 5; page++) {
+          const firstPage = continuation ? continuation[state] : 1;
+          if (!firstPage) continue;
+          const lastPage = continuation ? firstPage : 5;
+          for (let page = firstPage; page <= lastPage; page++) {
             const rows = await request(
               account,
               `/api/v4/todos?state=${state}&per_page=100&page=${page}`,
@@ -285,13 +290,13 @@ function createProviders(fetcher = globalThis.fetch) {
                 read: row.state === "done",
               });
             if (rows.length < 100) break;
-            if (page === 5) truncated = true;
+            if (page === lastPage) { truncated = true; next[state] = page + 1; }
           }
         }
       }
       return {
         items: [...new Map(items.map((item) => [item.id, item])).values()],
-        truncated,
+        truncated, continuation: truncated ? next : null,
       };
     },
 

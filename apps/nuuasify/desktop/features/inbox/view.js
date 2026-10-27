@@ -30,7 +30,7 @@ function groupView(group) {
   ).join("")}</div></section>`;
 }
 export function renderInbox(model) {
-  const alerts = model.accountAlerts.map(account => `${account.error ? `<p class="error-message" role="alert">${html(account.label)} · ${html(account.error)}</p>` : ""}${account.isTruncated ? `<div class="demo-notice">${html(account.name)} · 최근 알림만 표시하고 있어요. 더 오래된 항목은 서비스에서 확인해 주세요.</div>` : ""}`).join("");
+  const alerts = model.accountAlerts.map(account => `${account.error ? `<p class="error-message" role="alert">${html(account.label)} · ${html(account.error)}</p>` : ""}`).join("");
   if (model.status === "welcome") return welcome();
   const screens = {
     loading: () => skeletonList("inbox", "알림을 가져오고 있어요"),
@@ -39,5 +39,9 @@ export function renderInbox(model) {
     empty: () => emptyState(model.hasFilter ? "일치하는 알림이 없어요" : "모두 확인했어요", model.hasFilter ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요."),
   };
   const content = screens[model.status]();
-  return `${model.isDemo ? '<div class="demo-notice">샘플 알림이에요. 실제 서비스에 연결되어 있지 않습니다.</div>' : ""}${alerts}${content}`;
+  const older = (model.olderAccounts || []).map(account => `<div class="inbox-older" aria-busy="${account.loading}">
+    ${account.error ? `<p role="alert">${html(account.error)}</p>` : ""}
+    <button data-older-account="${html(account.id)}" ${account.loading ? "disabled" : ""}>${account.loading ? "불러오는 중…" : account.error ? "이전 알림 다시 불러오기" : "이전 알림 더 보기"}</button>
+    <span>${html(account.label)}</span></div>`).join("");
+  return `${model.isDemo ? '<div class="demo-notice">샘플 알림이에요. 실제 서비스에 연결되어 있지 않습니다.</div>' : ""}${alerts}${content}${older}`;
 }

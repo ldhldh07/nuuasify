@@ -74,3 +74,19 @@ test("mark all prevents duplicate submissions and clears busy on failure", async
   assert.equal(store.getState().markAllBusy, false);
   assert.equal(store.getState().live.notifications[0].read, false);
 });
+
+test('historical bulk reads are chunked without changing filters', async()=>{
+  const batches=[];
+  const {store,controller}=setup({markRead:async(_account,ids)=>{batches.push(ids.length);return store.getState().live;}});
+  store.update({query:'keep',products:['jira']});
+  await controller.markRead('a',Array.from({length:1200},(_,i)=>String(i)),true);
+  assert.deepEqual(batches,[1000,200]);assert.equal(store.getState().query,'keep');
+});
+test('older failures stay inline and late replies cannot restore removed accounts',async()=>{
+  const pending=deferred();const {store,controller}=setup({loadOlder:()=>pending.promise});
+  const task=controller.loadOlder('a');store.applyServerSnapshot({accounts:[],notifications:[]});
+  pending.resolve({accounts:[{id:'a'}],notifications:[notification]});await task;
+  assert.equal(store.getState().live.accounts.length,0);
+  const other=setup({loadOlder:async()=>{throw Error('offline');}});
+  await other.controller.loadOlder('a');assert.equal(other.store.getState().live.accounts[0].olderError,'offline');
+});

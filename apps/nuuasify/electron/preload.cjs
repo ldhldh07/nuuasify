@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("nuuasify", {
   addAccount: (input) => invoke("nuuasify:account-add", input),
   removeAccount: (id) => invoke("nuuasify:account-remove", id),
   refresh: () => invoke("nuuasify:refresh"),
+  loadOlder: accountId => invoke("nuuasify:older-notifications", accountId),
   getWork: (manual = false) => invoke("nuuasify:work", manual),
   getTicketContext: input => invoke("nuuasify:ticket-context", input),
   testNotification: () => invoke("nuuasify:test-notification"),

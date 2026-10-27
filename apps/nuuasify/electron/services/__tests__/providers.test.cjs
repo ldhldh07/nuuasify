@@ -290,3 +290,28 @@ test("credential storage must be an explicit supported mode and defaults to keyc
   assert.equal(validateAccount({ ...account, storage: "session" }).storage, "session");
   assert.throws(() => validateAccount({ ...account, storage: "plaintext" }), /저장 방식/);
 });
+
+test('Atlassian continuation resumes at saved cursor and reads one page', async () => {
+  const cursors = [];
+  const providers = createProviders(async (_url, options) => {
+    const {variables} = JSON.parse(options.body); cursors.push(variables.after);
+    return Response.json({data:{notifications:{notificationFeed:{nodes:[],pageInfo:{hasNextPage:true,endCursor:`cursor-${cursors.length}`}}}}});
+  });
+  const first = await providers.notifications(account);
+  assert.equal(cursors.length,10); assert.equal(first.continuation.after,'cursor-10');
+  const older = await providers.notifications(account,{continuation:first.continuation});
+  assert.equal(cursors.length,11); assert.equal(cursors[10],'cursor-10');
+  assert.equal(older.continuation.after,'cursor-11');
+});
+test('GitLab continuation advances pending/done separately and stops exhausted lists',async()=>{
+  const calls=[];
+  const providers=createProviders(async url=>{
+    calls.push(url); const page=Number(url.searchParams.get('page'));
+    return Response.json(page===6 ? [] : Array.from({length:100},(_,i)=>({id:`${url.searchParams.get('state')}-${page}-${i}`})));
+  });
+  const gitlab={...account,provider:'gitlab',baseUrl:'https://gitlab.example.com'};
+  const first=await providers.notifications(gitlab);
+  assert.deepEqual(first.continuation,{pending:6,done:6});
+  const older=await providers.notifications(gitlab,{continuation:first.continuation});
+  assert.equal(calls.length,12); assert.equal(older.continuation,null);assert.equal(older.truncated,false);
+});

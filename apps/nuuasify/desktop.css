@@ -917,3 +917,8 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-children-progress::-webkit-progress-bar { background: var(--color-line); border-radius: 2px; }
 .work-children-progress::-webkit-progress-value { background: var(--color-brand); border-radius: 2px; }
 .work-children-list:not(:empty) { margin-top: 8px; }
+
+.inbox-older { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 18px 12px; }
+.inbox-older button { padding: 8px 14px; border-radius: 6px; background: var(--color-surface); font-weight: 500; }
+.inbox-older > span { color: var(--color-text-muted); font-size: 10px; }
+.inbox-older p { margin: 0 0 4px; color: var(--color-error-label); font-size: 11px; }

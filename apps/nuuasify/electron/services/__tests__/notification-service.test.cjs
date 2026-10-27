@@ -291,3 +291,35 @@ test("write throttling rolls back read state and blocks further requests until t
   await service.markRead("a", ["1"], true);
   assert.equal(writes, 2);
 });
+
+test('older pages coalesce, preserve read entries, survive refresh and never emit new arrivals', async()=>{
+  const {store,providers}=fixture(); const service=new NotificationService(store,providers);
+  const item=(id,read=false)=>({id,accountId:'a',read,timestamp:'2026-01-01T00:00:00Z'});
+  providers.notifications=async()=>({items:[item('1',true)],continuation:{pending:6},truncated:true});
+  await service.refresh();
+  const arrivals=[];service.on('new-notifications',items=>arrivals.push(...items));
+  let resolve,calls=0;
+  providers.notifications=(_,options)=>{calls++;assert.deepEqual(options.continuation,{pending:6});return new Promise(yes=>resolve=yes);};
+  const a=service.loadOlder('a'),b=service.loadOlder('a');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);assert.equal(service.snapshot().accounts[0].loadingOlder,true);
+  resolve({items:[item('1'),item('old')],continuation:null});await Promise.all([a,b]);
+  assert.equal(service.snapshot().notifications.find(item=>item.id==='1').read,true);
+  assert.equal(service.snapshot().notifications.length,2);assert.equal(arrivals.length,0);
+  providers.notifications=async()=>({items:[item('1',true)],continuation:{pending:6},truncated:true});
+  await service.refresh();
+  assert.equal(service.snapshot().notifications.length,2);assert.equal(service.snapshot().accounts[0].hasOlder,false);
+});
+test('older errors keep cursor/data, respect backoff, and removed accounts cannot reappear',async()=>{
+  const {store,providers}=fixture();let clock=1000;
+  const service=new NotificationService(store,providers,{now:()=>clock});
+  providers.notifications=async()=>({items:[],continuation:{after:'next'},truncated:true});await service.refresh();
+  providers.notifications=async()=>{throw Object.assign(Error('limited'),{status:429,retryAfterMs:90000});};
+  await service.loadOlder('a');
+  assert.equal(service.snapshot().accounts[0].olderError,'limited');assert.equal(service.snapshot().accounts[0].error,null);
+  await assert.rejects(service.loadOlder('a'),/기다리는/);clock+=90001;
+  let resolve;providers.notifications=()=>new Promise(yes=>resolve=yes);
+  const pending=service.loadOlder('a');await new Promise(resolve=>setImmediate(resolve));
+  service.removeAccount('a');resolve({items:[{id:'old',accountId:'a'}]});await pending;
+  assert.equal(service.snapshot().notifications.length,0);assert.equal(service.snapshot().accounts.length,0);
+});

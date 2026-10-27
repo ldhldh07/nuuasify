@@ -30,6 +30,10 @@ export function selectInboxView(state, now = 0) {
   }));
   return {
     groups, status,
+    olderAccounts: snapshot.accounts.filter(account => account.hasOlder && (!state.products.length
+      || state.products.some(product => account.provider === "gitlab" ? product === "gitlab" : product !== "gitlab")))
+      .map(account => ({ id: account.id, label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${account.name}`,
+        loading: Boolean(account.loadingOlder), error: account.olderError || "" })),
     accountAlerts: snapshot.accounts.map(account => ({ label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"} · ${account.name}`, name: account.name, error: account.error, isTruncated: account.truncated })),
     isLoading,
     isDemo: Boolean(state.demo), hasFilter: Boolean(state.query || state.products.length),

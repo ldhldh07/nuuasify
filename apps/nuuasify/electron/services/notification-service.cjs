@@ -29,6 +29,9 @@ class NotificationService extends EventEmitter {
         lastSyncAt: this.cache.get(account.id)?.lastSyncAt || null,
         error: this.cache.get(account.id)?.error || null,
         truncated: this.cache.get(account.id)?.truncated || false,
+        hasOlder: Boolean(this.cache.get(account.id)?.continuation),
+        loadingOlder: Boolean(this.cache.get(account.id)?.loadingOlder),
+        olderError: this.cache.get(account.id)?.olderError || null,
         nextRetryAt: this.requestState.get(account.id)?.nextRetryAt || null,
       })),
       notifications: [...this.cache.values()]
@@ -124,6 +127,11 @@ class NotificationService extends EventEmitter {
         const seen = new Set(previous?.items?.map((entry) => entry.id) || []);
         this.cache.set(id, {
           ...result,
+          ...(previous?.historyLoaded ? {
+            items: [...new Map([...previous.items, ...result.items].map(item => [item.id, item])).values()],
+            historyLoaded: true, continuation: previous.continuation, truncated: Boolean(previous.continuation),
+            olderError: previous.olderError || null,
+          } : {}),
           lastSyncAt: this.now(),
           profileAt: profileDue ? this.now() : previous.profileAt,
           error: null,
@@ -147,6 +155,46 @@ class NotificationService extends EventEmitter {
         this.inflight.delete(id);
         this.publish();
       }
+    });
+    this.inflight.set(id, task);
+    this.publish();
+    return task;
+  }
+
+  async loadOlder(id) {
+    if (typeof id !== "string" || !this.store.accounts().some(account => account.id === id)) throw new Error("연결된 계정을 확인해 주세요.");
+    if (this.cache.get(id)?.loadingOlder) return this.inflight.get(id);
+    await this.inflight.get(id);
+    // Recheck after awaiting: another caller may already have started this page.
+    if (this.cache.get(id)?.loadingOlder) return this.inflight.get(id);
+    const previous = this.cache.get(id);
+    if (!previous?.continuation) return this.snapshot();
+    if (!this.online) throw new Error("오프라인이에요. 연결 후 다시 시도해 주세요.");
+    if (this.mutations.has(id)) throw new Error("읽음 처리가 끝난 뒤 다시 시도해 주세요.");
+    if (this.now() < this.requestStatus(id).nextRetryAt) throw new Error("서버 재시도를 기다리는 중이에요. 잠시 후 다시 시도해 주세요.");
+    const account = this.store.credentials(id);
+    previous.loadingOlder = true;
+    previous.olderError = null;
+    const task = Promise.resolve().then(async () => {
+      try {
+        const result = await this.providers.notifications(account, { continuation: previous.continuation });
+        if (this.cache.get(id) !== previous) return;
+        // Existing entries win: duplicate older pages must not undo a local read mutation.
+        this.cache.set(id, { ...previous, items: [...new Map([...result.items, ...previous.items].map(item => [item.id, item])).values()],
+          continuation: result.continuation, truncated: Boolean(result.continuation), historyLoaded: true, loadingOlder: false, olderError: null });
+        const status = this.requestStatus(id);
+        status.failures = 0; status.nextRetryAt = 0; status.rateLimited = false;
+      } catch (cause) {
+        if (this.cache.get(id) === previous) {
+          previous.olderError = cause.message;
+          this.recordFailure(id, cause);
+        }
+      } finally {
+        if (this.cache.get(id)) this.cache.get(id).loadingOlder = false;
+        this.inflight.delete(id);
+        this.publish();
+      }
+      return this.snapshot();
     });
     this.inflight.set(id, task);
     this.publish();
@@ -199,6 +247,8 @@ class NotificationService extends EventEmitter {
     this.publish();
     try {
       await this.providers.markRead(account, [...selection], read);
+      // Moving a GitLab todo shifts offset pages. Rescan and dedupe to avoid skipping rows.
+      if (account.provider === "gitlab" && cache.continuation) cache.continuation = { pending: 1, done: 1 };
     } catch (cause) {
       if (this.cache.get(accountId) === cache) cache.items = before;
       if (
