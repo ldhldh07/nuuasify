@@ -899,10 +899,10 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-release-pending .work-group-heading { color: var(--color-release-pending); }
 .work-status-group.work-release-pending { margin-top: 28px; }
 
-.work-children { margin-top: 10px; border-top: 1px solid var(--color-line); }
-.work-children-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 10px 0; color: var(--color-text-muted); text-align: left; }
+.work-children { margin: 12px 0; padding: 10px 12px; background: var(--color-brand-tint); border-radius: 6px; }
+.work-children-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; color: var(--color-text); text-align: left; font-size: 11px; }
 .work-children-toggle .icon { width: 14px; height: 14px; }
-.work-children-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.work-children-toggle[aria-expanded="true"] > .icon { transform: rotate(90deg); }
 .work-children-list { list-style: none; margin: 0; padding: 0; }
 .work-children-list li { padding: 9px 0; }
 .work-children-list li + li { border-top: 1px solid var(--color-line); }
@@ -910,3 +910,10 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-child-link { color: var(--color-text); text-decoration: none; overflow-wrap: anywhere; }
 .work-child-link:hover { text-decoration: underline; }
 .work-child-heading .work-status { flex-shrink: 0; }
+
+.work-children-summary { display: flex; align-items: center; gap: 7px; font-weight: 500; }
+.work-children-summary .icon { color: var(--color-text-muted); }
+.work-children-progress { display: block; width: 100%; height: 4px; margin-top: 9px; border: 0; border-radius: 2px; overflow: hidden; appearance: none; background: var(--color-line); }
+.work-children-progress::-webkit-progress-bar { background: var(--color-line); border-radius: 2px; }
+.work-children-progress::-webkit-progress-value { background: var(--color-brand); border-radius: 2px; }
+.work-children-list:not(:empty) { margin-top: 8px; }

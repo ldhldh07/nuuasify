@@ -63,9 +63,11 @@ function childrenView(card) {
   const children = card.children;
   if (!children || (!children.items.length && !children.unavailable && !children.truncated)) return "";
   const listId = `children-${card.id}`;
-  const summary = children.unavailable ? "하위 티켓 · 확인 필요"
-    : `하위 티켓 ${children.items.length}${children.truncated ? "+" : ""} · 완료 ${children.completed}`;
-  return `<section class="work-children" aria-label="직속 하위 티켓"><button class="work-children-toggle" data-work-children="${html(card.id)}" aria-expanded="${children.isExpanded}" aria-controls="${html(listId)}"><span>${html(summary)}</span>${icon("chevron")}</button><div id="${html(listId)}" ${children.isExpanded ? "" : "hidden"}>
+  const summary = children.unavailable ? "하위 작업 · 확인 필요"
+    : `하위 작업 ${children.items.length}${children.truncated ? "+" : ""}개 · ${children.completed}개 완료`;
+  const progress = !children.unavailable && !children.truncated && children.items.length
+    ? `<progress class="work-children-progress" max="${children.items.length}" value="${children.completed}" aria-label="하위 작업 완료 진행도">${children.completed} / ${children.items.length}</progress>` : "";
+  return `<section class="work-children" aria-label="직속 하위 티켓"><button class="work-children-toggle" data-work-children="${html(card.id)}" aria-expanded="${children.isExpanded}" aria-controls="${html(listId)}"><span class="work-children-summary">${icon("work")}<span>${html(summary)}</span></span>${icon("chevron")}</button>${progress}<div id="${html(listId)}" ${children.isExpanded ? "" : "hidden"}>
     ${children.unavailable ? '<p class="work-meta" role="status">하위 티켓을 확인하지 못했어요. 새로고침하거나 부모 티켓에서 확인해 주세요.</p>' : ""}
     ${children.truncated ? '<p class="work-meta">조회된 하위 티켓 기준이에요. 전체 목록은 부모 티켓에서 확인해 주세요.</p>' : ""}
     <ul class="work-children-list">${children.items.map(child => `<li><div class="work-child-heading">${link(`${child.key} · ${child.title}`, child.url, "work-child-link")}<span class="work-status ${child.statusCategory === "done" ? "completed" : ""}">${html(child.status)}</span></div><span class="work-meta">담당자 ${html(child.assignee)}</span></li>`).join("")}</ul>
@@ -80,8 +82,8 @@ function cardView(card) {
     <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${card.group === "release-pending" ? "release-pending" : issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
     <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
     ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? ` · 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
-    ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${childrenView(card)}
+    ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${mergeRequestsView(card)}
     ${issue?.links?.length ? `<div class="work-links">${issue.links.map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}</div>` : ""}
     ${activityHeader(card,expanded,timeline)}

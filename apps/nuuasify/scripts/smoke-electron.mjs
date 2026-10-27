@@ -707,8 +707,11 @@ try {
   });
   const childToggle = page.locator('[data-work-children]');
   await waitFor(() => childToggle.count().then(n => n === 1), 'children summary');
-  assert.equal(await childToggle.innerText(), '하위 티켓 2 · 완료 1');
+  assert.equal(await childToggle.innerText(), '하위 작업 2개 · 1개 완료');
   assert.equal(await page.locator('.work-children-list').isVisible(), false);
+  assert.equal(await page.locator('.work-children-progress').getAttribute('value'), '1');
+  assert.equal(await page.locator('.work-children-progress').getAttribute('max'), '2');
+  await page.locator('.work-children').screenshot({path:path.join(output, 'child-work-summary.png')});
   await childToggle.click();
   assert.equal(await page.locator('.work-children-list').isVisible(), true);
   assert.equal(await page.locator('.work-child-link').count(), 2);
