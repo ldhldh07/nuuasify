@@ -1,6 +1,7 @@
 "use strict";
 
 const { mergeRequestLinks, mergeRequestReference } = require("./work-links.cjs");
+const { attachJiraChildren } = require("./jira-children.cjs");
 const { documentText } = require("./document-content.cjs");
 
 const ISSUE_KEY = /\b[A-Z][A-Z0-9_]*-\d+\b/g;
@@ -55,6 +56,7 @@ function normalizedIssue(row, account, reference, origins = []) {
     priority: fields.priority?.name || "", updatedAt: fields.updated || "",
     url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
     parent,
+    hasChildren: (Array.isArray(fields.subtasks) && fields.subtasks.length > 0) || fields.issuetype?.hierarchyLevel > 0,
     links: documentLinks(fields.description),
     mergeRequestLinks: mergeRequestLinks(fields.description, origins).map(link => ({ ...link, source: "description" })),
 
@@ -87,7 +89,7 @@ function createWorkProvider(request) {
     let nextPageToken;
     let truncated = false;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "parent", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
+      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "parent", "subtasks", "issuetype", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
       if (nextPageToken) params.set("nextPageToken", nextPageToken);
       const result = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/search/jql?${params}`, { baseUrl: "https://api.atlassian.com" });
       if (!Array.isArray(result?.issues)) throw new Error("Jira 업무 응답 형식이 예상과 달라요.");
@@ -128,7 +130,7 @@ function createWorkProvider(request) {
         }
       }
     }
-    return { issues: [...issues.values()], mergeRequests: [], truncated, commentsLimited, commentsUnavailable };
+    return { issues: await attachJiraChildren(request, account, [...issues.values()]), mergeRequests: [], truncated, commentsLimited, commentsUnavailable };
   }
 
   async function gitlab(account, keys, context) {
@@ -221,7 +223,7 @@ function createWorkProvider(request) {
   work.context = async (account, key, context = {}) => {
     if (account.provider !== "atlassian" || !/^[A-Z][A-Z0-9_]{0,49}-\d{1,15}$/.test(key)) throw new Error("올바른 Jira 계정과 티켓 키가 필요해요.");
     const reference = await references(account);
-    const fields = ["summary","parent","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
+    const fields = ["summary","parent","subtasks","issuetype","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
     const root = `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/issue/${encodeURIComponent(key)}`;
     const row = await request(account, `${root}?${new URLSearchParams({fields})}`, {baseUrl:"https://api.atlassian.com"});
     if (row?.key !== key || !row.fields) throw new Error("요청한 Jira 티켓의 응답을 확인하지 못했어요.");
@@ -269,7 +271,8 @@ function createWorkProvider(request) {
       if (cause.status === 429 || cause.status >= 500) changes.retryAfterMs = Math.max(cause.retryAfterMs || 0,60000);
     }
     issue.links=[...links.values()];
-    return {issue,description,comments,changes};
+    const [enrichedIssue] = await attachJiraChildren(request, account, [issue]);
+    return {issue: enrichedIssue,description,comments,changes};
   };
   return work;
 }

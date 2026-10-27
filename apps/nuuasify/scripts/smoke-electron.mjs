@@ -698,6 +698,28 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await waitFor(() => page.locator('.work-card').count().then(n => n === 1), 'restore work fixture');
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues[0].children = { items: [
+      { key: "DEMO-901", title: "API 연결", url: "https://team.example.invalid/browse/DEMO-901", status: "진행 중", statusCategory: "indeterminate", assignee: "Demo" },
+      { key: "DEMO-902", title: "화면 검증", url: "https://team.example.invalid/browse/DEMO-902", status: "완료", statusCategory: "done", assignee: "Reviewer" },
+    ], truncated: false, unavailable: false };
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  const childToggle = page.locator('[data-work-children]');
+  await waitFor(() => childToggle.count().then(n => n === 1), 'children summary');
+  assert.equal(await childToggle.innerText(), '하위 티켓 2 · 완료 1');
+  assert.equal(await page.locator('.work-children-list').isVisible(), false);
+  await childToggle.click();
+  assert.equal(await page.locator('.work-children-list').isVisible(), true);
+  assert.equal(await page.locator('.work-child-link').count(), 2);
+  assert.equal(await page.locator('.work-child-link').first().getAttribute('data-work-url'), 'https://team.example.invalid/browse/DEMO-901');
+  assert.match(await page.locator('.work-children-list').innerText(), /담당자 Reviewer/);
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture));
+  assert.equal(await childToggle.getAttribute('aria-expanded'), 'true');
+  await page.locator('.work-children').screenshot({path:path.join(output, 'child-tickets-expanded.png')});
+  await childToggle.click();
+  assert.equal(await page.locator('.work-children-list').isVisible(), false);
+
   const tabMotion=await page.locator('.work-tabs [data-segment-value="reviews"]').evaluate(button=>{
     button.click();
     const animation=document.querySelector('.work-tabs .segmented-indicator').getAnimations()[0];

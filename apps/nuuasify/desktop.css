@@ -898,3 +898,15 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-status.release-pending { color: var(--color-release-pending); background: color-mix(in srgb, var(--color-release-pending) 12%, var(--color-canvas)); }
 .work-release-pending .work-group-heading { color: var(--color-release-pending); }
 .work-status-group.work-release-pending { margin-top: 28px; }
+
+.work-children { margin-top: 10px; border-top: 1px solid var(--color-line); }
+.work-children-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 10px 0; color: var(--color-text-muted); text-align: left; }
+.work-children-toggle .icon { width: 14px; height: 14px; }
+.work-children-toggle[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.work-children-list { list-style: none; margin: 0; padding: 0; }
+.work-children-list li { padding: 9px 0; }
+.work-children-list li + li { border-top: 1px solid var(--color-line); }
+.work-child-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.work-child-link { color: var(--color-text); text-decoration: none; overflow-wrap: anywhere; }
+.work-child-link:hover { text-decoration: underline; }
+.work-child-heading .work-status { flex-shrink: 0; }

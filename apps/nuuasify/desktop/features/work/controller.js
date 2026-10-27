@@ -66,6 +66,7 @@ export function createWorkController({ api, store, notify, now = Date.now }) {
       if (store.getState().workRequested) store.update({ work, ...(!work.accounts.some(account => account.loading) ? { workLoadedAt: now() } : {}) });
     },
     selectMode(workMode) { store.update({ workMode }); },
+    toggleChildren(key) { store.update(state => ({ expandedChildren: toggleMembership(state.expandedChildren, key) })); },
     toggleReferences(key) { store.update(state => ({ expandedReferences: toggleMembership(state.expandedReferences, key) })); },
     toggleTimeline(key) {
       store.update(state => ({ expandedWork: toggleMembership(state.expandedWork, key) }));

@@ -24,7 +24,7 @@ function activityModel(card, entry) {
 }
 
 /** Projects service entities and local view choices into a WorkboardViewModel. */
-export function selectWorkView(work, notifications, { mode = "mine", query = "", busy = false, error = "", expanded = new Set(), timelines = new Map(), expandedReferences = new Set() } = {}) {
+export function selectWorkView(work, notifications, { mode = "mine", query = "", busy = false, error = "", expanded = new Set(), timelines = new Map(), expandedReferences = new Set(), expandedChildren = new Set() } = {}) {
   const board = buildWorkboard(work, notifications, { mode, query });
   const accounts = work.accounts || [];
   const hasCache = accounts.some(account => account.lastSyncAt);
@@ -49,6 +49,12 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
     cards: board.cards.map(card => ({
       ...fields(card, ["id", "key", "title", "url", "relationships"]),
       group: workGroup(card),
+      children: card.issue?.children ? {
+        items: card.issue.children.items.map(child => fields(child, ["key", "title", "url", "status", "statusCategory", "assignee"])),
+        completed: card.issue.children.items.filter(child => child.statusCategory === "done").length,
+        truncated: Boolean(card.issue.children.truncated), unavailable: Boolean(card.issue.children.unavailable),
+        isExpanded: expandedChildren.has(card.id),
+      } : null,
       actions: card.actions.map(action => fields(action, ["kind", "label"])),
       followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
       issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,

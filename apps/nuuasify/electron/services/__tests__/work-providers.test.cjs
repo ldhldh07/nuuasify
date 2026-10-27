@@ -181,3 +181,16 @@ test("optional changelog permissions and throttling keep comments available and 
  status=429;const full=await providers.context(jira,'DEMO-1');
  assert.equal(full.changes.retryAfterMs,90000);assert.equal(full.comments.items[0].text,'Comment survives');
 });
+
+test("Jira parent metadata triggers bounded child lookup without adding assigned cards", async () => {
+  const providers = createProviders(async url => {
+    if (url.pathname.endsWith('/field')) return Response.json([]);
+    assert.match(url.searchParams.get('fields'), /parent/);
+    if (url.searchParams.get('jql').startsWith('parent IN')) return Response.json({isLast:true,issues:[{key:'DEMO-2',fields:{parent:{key:'DEMO-1'},summary:'Child',assignee:{displayName:'Other'}}}]});
+    assert.match(url.searchParams.get('fields'), /subtasks/);
+    return Response.json({isLast:true,issues:[{key:'DEMO-1',fields:{summary:'Parent',subtasks:[{key:'DEMO-2'}]}}]});
+  });
+  const result = await providers.work(jira);
+  assert.equal(result.issues.length,1);
+  assert.equal(result.issues[0].children.items[0].key,'DEMO-2');
+});
