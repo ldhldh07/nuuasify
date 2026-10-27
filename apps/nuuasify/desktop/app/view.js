@@ -19,6 +19,7 @@ class AppView {
     this.#document = document;
     const $ = selector => document.querySelector(selector);
     $(".brand").innerHTML = icon("logo");
+    $("#scrollTopButton").innerHTML = `${icon("chevron")}<span>맨 위로</span>`;
     for (const button of document.querySelectorAll(".nav-button[data-view]")) button.innerHTML = icon(NAV_ICONS[button.dataset.view]);
     for (const [id, name] of [["refreshButton", "refresh"], ["searchButton", "search"], ["clearSearchButton", "close"], ["hideButton", "close"]]) $("#" + id).innerHTML = icon(name);
   }
@@ -42,6 +43,7 @@ class AppView {
         .filter(element => focusKey(element) === focusedKey && !element.disabled && element.getClientRects().length);
       candidates[Math.min(focusedIndex, candidates.length - 1)]?.focus({ preventScroll: true });
     }
+    this.updateScrollAffordance();
     animateSelectionChanges(document, previousPositions);
   }
   #renderHeader(model) {
@@ -59,6 +61,7 @@ class AppView {
   #renderInboxMode(model) {
     const document = this.#document;
     const $ = selector => document.querySelector(selector);
+    $("#inboxToolbar").hidden = !model.inboxMode.isVisible;
     $("#inboxModes").hidden = !model.inboxMode.isVisible;
     const nextInboxMarkup = renderSegmentedControl({ name: "inbox", label: "알림 보기", className: "inbox-modes", value: model.inboxMode.selected, isDisabled: !model.inboxMode.isVisible,
       options: [{ value: "all", label: "전체", id: "allNotificationsButton" }, { value: "unread", label: "미읽음", id: "unreadButton" }],
@@ -91,7 +94,7 @@ class AppView {
     markAll.hidden = !model.canMarkAllRead;
     markAll.disabled = model.markAllRead.disabled;
     markAll.setAttribute("aria-busy", String(model.markAllRead.busy));
-    markAll.textContent = model.markAllRead.busy ? "처리 중…" : "전체 읽음";
+    markAll.innerHTML = `${icon("mark-read")}<span>${model.markAllRead.busy ? "처리 중…" : "전체 읽음"}</span>`;
     markAll.title = `검색·필터와 관계없이 불러온 미읽음 알림 ${model.markAllRead.count}개를 읽음 처리`;
     markAll.setAttribute("aria-label", markAll.title);
     for (const button of document.querySelectorAll("[data-view]")) {
@@ -109,6 +112,16 @@ class AppView {
     if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
     $("#content").scrollTop = scrollTop;
   }
+  updateScrollAffordance = () => {
+    const content = this.#document.querySelector("#content");
+    this.#document.querySelector("#scrollTopButton").hidden = content.scrollTop < 160;
+  };
+  scrollToTop = () => {
+    const content = this.#document.querySelector("#content");
+    content.focus({ preventScroll: true });
+    const reduceMotion = this.#document.defaultView.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    content.scrollTo({ top: 0, behavior: reduceMotion ? "instant" : "smooth" });
+  };
   notify = message => {
     const $ = selector => this.#document.querySelector(selector);
     $("#toast").textContent = message;

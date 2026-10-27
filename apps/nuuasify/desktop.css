@@ -111,8 +111,9 @@ select:focus-visible {
 .sidebar button:focus-visible {
   outline-color: var(--color-on-brand);
 }
-.inbox-mode-container { align-self: flex-start; }
-.inbox-modes { width: 120px; margin: 9px 14px 10px; }
+.inbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px 10px; }
+.inbox-mode-container { min-width: 120px; }
+.inbox-modes { width: 120px; margin: 0; }
 .workspace {
   flex: 1;
   min-width: 0;
@@ -176,8 +177,10 @@ h1 {
   background: var(--color-surface);
   color: var(--color-text);
 }
+.content-viewport { position: relative; display: flex; flex: 1; min-height: 0; }
 .content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -877,8 +880,8 @@ a.work-key:hover, a.timeline-title:hover { text-decoration: underline; }
 h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 
 .mark-all-button {
-  align-self: center; padding: 6px 10px; border: 0; border-radius: 6px;
-  background: transparent; color: inherit; font: inherit; font-size: 13px;
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--color-text-muted); font: inherit; font-size: 11px;
   white-space: nowrap; cursor: pointer;
 }
 .mark-all-button:hover:not(:disabled) { background: var(--color-surface-hover); }
@@ -922,3 +925,8 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .inbox-older button { padding: 8px 14px; border-radius: 6px; background: var(--color-surface); font-weight: 500; }
 .inbox-older > span { color: var(--color-text-muted); font-size: 10px; }
 .inbox-older p { margin: 0 0 4px; color: var(--color-error-label); font-size: 11px; }
+
+.mark-all-button .icon { width: 14px; height: 14px; }
+.scroll-top-button { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 5px; padding: 8px 12px; border: 1px solid var(--color-line-strong); border-radius: 20px; background: var(--color-canvas); color: var(--color-text); box-shadow: 0 2px 8px var(--color-shadow); font-size: 11px; z-index: 2; }
+.scroll-top-button .icon { width: 14px; height: 14px; transform: rotate(-90deg); }
+.scroll-top-button:hover { background: var(--color-surface-light); }

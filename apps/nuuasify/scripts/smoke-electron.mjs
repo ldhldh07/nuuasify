@@ -254,6 +254,26 @@ try {
   assert.match(await page.locator("#syncStatus").innerText(), /데모/);
   await assertIconCentered(page.locator(".read-button:visible").first());
   await page.screenshot({ path: path.join(output, "03-grouped-inbox.png") });
+  assert.equal(await page.locator('.inbox-toolbar #markAllButton').count(),1);
+  assert.equal(await page.locator('.top-actions #markAllButton').count(),0);
+  await page.locator('.inbox-toolbar').screenshot({path:path.join(output,'inbox-actions-toolbar.png')});
+  await page.evaluate(()=>{
+    const spacer=document.createElement('div');spacer.id='scroll-smoke-spacer';spacer.style.height='2000px';
+    document.querySelector('#content').append(spacer);document.querySelector('#content').scrollTop=500;
+  });
+  await waitFor(()=>page.locator('#scrollTopButton').isVisible(),'scroll-to-top appears');
+  const viewport=await page.locator('.content-viewport').boundingBox();
+  const topButton=await page.locator('#scrollTopButton').boundingBox();
+  assert.ok(Math.abs(topButton.x+topButton.width/2-(viewport.x+viewport.width/2))<2);
+  assert.ok(topButton.y+topButton.height<viewport.y+viewport.height);
+  await page.locator('.content-viewport').screenshot({path:path.join(output,'scroll-top-centered.png')});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#scrollTopButton').click();
+  await waitFor(()=>page.locator('#scrollTopButton').isHidden(),'scroll-to-top hides at top');
+  assert.equal(await page.locator('#content').evaluate(el=>el.scrollTop),0);
+  await page.evaluate(()=>document.querySelector('#scroll-smoke-spacer')?.remove());
+  await page.emulateMedia({reducedMotion:'no-preference'});
+
   const inboxMotion = await page.locator('#allNotificationsButton').evaluate(button => {
     button.click();
     const animation = document.querySelector('.inbox-modes .segmented-indicator').getAnimations()[0];

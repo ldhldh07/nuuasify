@@ -46,6 +46,9 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
   listen($("#refreshButton"), "click", session.refresh);
   listen($("#hideButton"), "click", () => api?.hide());
   listen($("#markAllButton"), "click", notifications.markAllRead);
+  listen($("#scrollTopButton"), "click", view.scrollToTop);
+  listen($("#content"), "scroll", view.updateScrollAffordance);
+  listen(document.defaultView, "resize", view.updateScrollAffordance);
   listen($("#exitDemoButton"), "click", session.exitDemo);
   listen($("#searchButton"), "click", () => { session.toggleSearch(); if (store.getState().searchOpen) view.focusSearch(); });
   listen($("#searchInput"), "input", event => session.setQuery(event.target.value));

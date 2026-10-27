@@ -68,12 +68,6 @@
           </div>
           <div class="top-actions">
             <button
-              id="markAllButton"
-              class="mark-all-button"
-              aria-label="불러온 알림 전체 읽음"
-              title="불러온 알림 전체 읽음"
-            ></button
-            ><button
               id="searchButton" aria-controls="searchRow"
               class="icon-button"
               aria-label="검색"
@@ -87,7 +81,10 @@
             ></button>
           </div>
         </header>
-        <div id="inboxModes" class="inbox-mode-container" hidden></div>
+        <div id="inboxToolbar" class="inbox-toolbar" hidden>
+          <div id="inboxModes" class="inbox-mode-container" hidden></div>
+          <button id="markAllButton" class="mark-all-button" aria-label="불러온 알림 전체 읽음" title="불러온 알림 전체 읽음"></button>
+        </div>
         <div id="searchRow" class="search-row" hidden>
           <div class="search-field">
           <input
@@ -99,7 +96,10 @@
           <button id="clearSearchButton" class="search-clear" type="button" aria-label="검색어 지우기" title="검색어 지우기" hidden></button>
           </div>
         </div>
-        <div id="content" class="content"></div>
+        <div class="content-viewport">
+          <div id="content" class="content" tabindex="-1"></div>
+          <button id="scrollTopButton" class="scroll-top-button" aria-label="목록 맨 위로" hidden></button>
+        </div>
         <footer>
           <span class="status-dot" id="statusDot"></span
           ><span id="syncStatus" role="status">연결된 계정 없음</span
