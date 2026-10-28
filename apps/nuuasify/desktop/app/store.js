@@ -2,7 +2,7 @@ export function createAppState({ hasBridge = false, online = true } = {}) {
   return {
     live: { accounts: [], notifications: [], settings: { unreadOnly: true, markAsReadOnOpen: true }, online },
     demo: null, hydrated: !hasBridge, accountGeneration: 0,
-    markAllBusy: false, view: "inbox", query: "", searchOpen: false, products: [],
+    markAllBusy: false, pendingReads: new Map(), view: "inbox", query: "", searchOpen: false, products: [],
     groupExpansion: new Map(), expandedBundles: new Set(), focusedKey: null,
     work: { accounts: [], loaded: false, online: true },
     workRequested: false, workBusy: false, workError: "", workLoadedAt: 0, workMode: "mine",
@@ -38,7 +38,7 @@ function serverSnapshotPatch(state, snapshot) {
   const accountsChanged = snapshot.accounts && accountIdentity(snapshot.accounts) !== accountIdentity(state.live.accounts);
   return { live: { ...state.live, ...snapshot }, hydrated: true,
     ...(accountsChanged ? {
-      accountGeneration: state.accountGeneration + 1, timelines: new Map(),
+      accountGeneration: state.accountGeneration + 1, timelines: new Map(), pendingReads: new Map(),
       work: { accounts: [], loaded: false, online: snapshot.online ?? state.live.online },
       workRequested: false, workBusy: false, workError: "", workLoadedAt: 0,
     } : {}),

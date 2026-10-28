@@ -1,6 +1,7 @@
 import { disclosureScrollDelta } from "../shared/ui/disclosure-scroll.js";
 import { icon } from "../shared/ui/icons.js";
 import { renderInbox } from "../features/inbox/view.js";
+import { captureInboxLayout, animateInboxExits } from "../features/inbox/exit-animation.js";
 import { renderWorkboard } from "../features/work/view.js";
 import { renderSettings } from "../features/settings/view.js";
 import { renderAccounts } from "../features/accounts/view.js";
@@ -16,6 +17,7 @@ class AppView {
   #toastTimer;
   #pageMarkup;
   #inboxMarkup;
+  #pageKind;
   constructor(document) {
     this.#document = document;
     const $ = selector => document.querySelector(selector);
@@ -95,7 +97,7 @@ class AppView {
     markAll.hidden = !model.canMarkAllRead;
     markAll.disabled = model.markAllRead.disabled;
     markAll.setAttribute("aria-busy", String(model.markAllRead.busy));
-    markAll.innerHTML = `${icon("mark-read")}<span>${model.markAllRead.busy ? "처리 중…" : "전체 읽음"}</span>`;
+    markAll.innerHTML = `${icon("mark-read")}<span>전체 읽음</span>`;
     markAll.title = `검색, 필터와 관계없이 불러온 미읽음 알림 ${model.markAllRead.count}개를 읽음 처리`;
     markAll.setAttribute("aria-label", markAll.title);
     for (const button of document.querySelectorAll("[data-view]")) {
@@ -110,8 +112,12 @@ class AppView {
     const $ = selector => document.querySelector(selector);
     const scrollTop = $("#content").scrollTop;
     const nextPageMarkup = PAGE_VIEWS[model.page.kind](model.page.model);
+    const isInboxUpdate = model.page.kind === "inbox" && this.#pageKind === "inbox" && nextPageMarkup !== this.#pageMarkup;
+    const previousLayout = isInboxUpdate ? captureInboxLayout($("#content")) : null;
     if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
+    this.#pageKind = model.page.kind;
     $("#content").scrollTop = scrollTop;
+    if (previousLayout) animateInboxExits($("#content"), previousLayout, model.page.model.readKeys);
   }
   revealDisclosure = previousTrigger => {
     const document = this.#document;

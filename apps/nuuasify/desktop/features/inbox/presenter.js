@@ -30,6 +30,7 @@ export function selectInboxView(state, now = 0) {
   }));
   return {
     groups, status,
+    readKeys: new Set(snapshot.notifications.filter(item => item.read).map(notificationKey)),
     olderAccounts: snapshot.accounts.filter(account => account.hasOlder && (!state.products.length
       || state.products.some(product => account.provider === "gitlab" ? product === "gitlab" : product !== "gitlab")))
       .map(account => ({ id: account.id, label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"}, ${account.name}`,
