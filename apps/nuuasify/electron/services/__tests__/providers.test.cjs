@@ -315,3 +315,16 @@ test('GitLab continuation advances pending/done separately and stops exhausted l
   const older=await providers.notifications(gitlab,{continuation:first.continuation});
   assert.equal(calls.length,12); assert.equal(older.continuation,null);assert.equal(older.truncated,false);
 });
+
+test("GraphQL errors record only structured fields for diagnostics", async () => {
+  const records = [];
+  const providers = createProviders(async () => new Response(JSON.stringify({ errors: [{
+    message: "secret-token-from-server", path: ["notifications", "markNotificationsByIdsAsRead"],
+    extensions: { statusCode: 403, errorType: "FORBIDDEN", classification: "ExecutionError" },
+  }] })), { onDiagnostic: (message, details) => records.push([message, details]) });
+  await assert.rejects(providers.markRead({ ...account, siteCloudId: "cloud" }, ["1"], true), /Atlassian 요청이 거부됐어요/);
+  assert.deepEqual(records, [["atlassian-graphql-error", { operation: "NuuasifyRead", errors: [{
+    path: ["notifications", "markNotificationsByIdsAsRead"], statusCode: 403, errorType: "FORBIDDEN", classification: "ExecutionError", code: undefined,
+  }] }]]);
+  assert.ok(!JSON.stringify(records).includes("secret-token"));
+});

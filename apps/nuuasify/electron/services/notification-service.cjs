@@ -245,6 +245,7 @@ class NotificationService extends EventEmitter {
       selection.has(item.id) ? { ...item, read } : item,
     );
     this.publish();
+    let failure = null;
     try {
       await this.providers.markRead(account, [...selection], read);
       // Moving a GitLab todo shifts offset pages. Rescan and dedupe to avoid skipping rows.
@@ -258,14 +259,26 @@ class NotificationService extends EventEmitter {
         this.recordFailure(accountId, cause);
         cache.error = cause.message;
       }
-      throw cause;
+      failure = cause;
     } finally {
       this.mutations.delete(accountId);
       this.publish();
-      if (this.refreshAfterMutation.delete(accountId))
+      if (!failure && this.refreshAfterMutation.delete(accountId))
         void this.syncAccount(accountId);
     }
+    if (failure) await this.reconcileFailedRead(accountId, selection, read, failure);
     return this.snapshot();
+  }
+
+  /** 서버에서 이미 읽음이거나 사라진 알림은 읽음 요청이 거부될 수 있다.
+   * 목록을 다시 받아 원하는 상태가 이미 반영됐으면 실패로 보지 않는다. */
+  async reconcileFailedRead(accountId, selection, read, failure) {
+    this.refreshAfterMutation.delete(accountId);
+    if (failure.status === 429) throw failure;
+    await this.syncAccount(accountId);
+    const items = this.cache.get(accountId)?.items || [];
+    const pending = items.filter(item => selection.has(item.id) && item.read !== read);
+    if (pending.length) throw failure;
   }
 
   setOnline(online) {

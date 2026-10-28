@@ -79,6 +79,29 @@ test("read failures roll back the optimistic state and remain actionable", async
   await assert.rejects(service.markRead("a", ["1"], true), /write denied/);
   assert.equal(service.snapshot().notifications[0].read, false);
 });
+test("a rejected read resolves quietly when the server already shows it read or removed", async () => {
+  for (const serverItems of [[{ id: "1", accountId: "a", read: true, timestamp: "2026-01-01T00:00:00Z" }], []]) {
+    const { store, providers } = fixture();
+    const service = new NotificationService(store, providers);
+    await service.refresh();
+    let syncs = 0;
+    providers.markRead = async () => { throw new Error("write denied"); };
+    providers.notifications = async () => { syncs++; return { items: serverItems }; };
+    await service.markRead("a", ["1"], true);
+    assert.equal(syncs, 1);
+    assert.deepEqual(service.snapshot().notifications.map(item => item.read), serverItems.map(() => true));
+  }
+});
+test("rate-limited reads fail without an extra refresh", async () => {
+  const { store, providers } = fixture();
+  const service = new NotificationService(store, providers);
+  await service.refresh();
+  let syncs = 0;
+  providers.notifications = async () => { syncs++; return { items: [] }; };
+  providers.markRead = async () => { throw Object.assign(new Error("rate limited"), { status: 429 }); };
+  await assert.rejects(service.markRead("a", ["1"], true), /rate limited/);
+  assert.equal(syncs, 0);
+});
 test("refresh failures retain previous items and the last successful timestamp", async () => {
   const { store, providers } = fixture();
   const service = new NotificationService(store, providers, {

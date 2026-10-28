@@ -81,7 +81,7 @@ function retryAfterMilliseconds(value, now = Date.now()) {
   return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : null;
 }
 
-function createProviders(fetcher = globalThis.fetch) {
+function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
   async function request(account, pathname, { method = "GET", body, baseUrl = account.baseUrl } = {}) {
     const authorization =
       account.provider === "atlassian"
@@ -143,10 +143,19 @@ function createProviders(fetcher = globalThis.fetch) {
       method: "POST",
       body: { query, variables },
     });
-    if (result?.errors?.length)
+    if (result?.errors?.length) {
+      // 오류 메시지 본문은 서버 내용이 섞일 수 있어 남기지 않고, 원인을 가릴 구조화된 필드만 기록한다.
+      onDiagnostic?.("atlassian-graphql-error", {
+        operation: query.match(/^\s*(?:query|mutation)\s+(\w+)/)?.[1] || "",
+        errors: result.errors.slice(0, 3).map(({ path, extensions = {} }) => ({
+          path, statusCode: extensions.statusCode, errorType: extensions.errorType,
+          classification: extensions.classification, code: extensions.code,
+        })),
+      });
       throw new Error(
         "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
       );
+    }
     if (!result?.data) throw new Error("Atlassian 응답 형식이 예상과 달라요.");
     return result.data;
   }
