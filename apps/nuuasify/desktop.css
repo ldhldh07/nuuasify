@@ -936,3 +936,9 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .scroll-top-button:hover { background: var(--color-surface-light); }
 
 .notification-event { display: inline; padding: 2px 5px; margin-right: 3px; border-radius: 4px; background: var(--color-surface); color: var(--color-text-muted); font-size: 10px; font-weight: 600; box-decoration-break: clone; }
+
+.work-nested { margin-top: 14px; padding: 12px; border-radius: 6px; background: var(--color-brand-tint); }
+.work-nested-heading { display: flex; gap: 6px; align-items: baseline; margin: 0 0 10px; font-size: 11px; font-weight: 600; }
+.work-nested-heading span { color: var(--color-text-muted); font-weight: 400; }
+.work-nested > .work-card { margin-top: 10px; }
+.work-nested .work-nested { padding-left: 0; padding-right: 0; }

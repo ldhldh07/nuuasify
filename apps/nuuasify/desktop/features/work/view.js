@@ -64,7 +64,7 @@ function childrenView(card) {
   if (!children || (!children.items.length && !children.unavailable && !children.truncated)) return "";
   const listId = `children-${card.id}`;
   const summary = children.unavailable ? "하위 작업 · 확인 필요"
-    : `하위 작업 ${children.items.length}${children.truncated ? "+" : ""}개 · ${children.completed}개 완료`;
+    : `${children.label || "하위 작업"} ${children.items.length}${children.truncated ? "+" : ""}개 · ${children.completed}개 완료`;
   const progress = !children.unavailable && !children.truncated && children.items.length
     ? `<progress class="work-children-progress" max="${children.items.length}" value="${children.completed}" aria-label="하위 작업 완료 진행도">${children.completed} / ${children.items.length}</progress>` : "";
   return `<section class="work-children" aria-label="직속 하위 티켓"><button class="work-children-toggle" data-work-children="${html(card.id)}" aria-expanded="${children.isExpanded}" aria-controls="${html(listId)}"><span class="work-children-summary">${icon("work")}<span>${html(summary)}</span></span>${icon("chevron")}</button>${progress}<div id="${html(listId)}" ${children.isExpanded ? "" : "hidden"}>
@@ -88,6 +88,7 @@ function cardView(card) {
     ${issue?.links?.length ? `<div class="work-links">${issue.links.map(item => link(item.kind === "design" ? "디자인" : "문서", item.url)).join("")}</div>` : ""}
     ${activityHeader(card,expanded,timeline)}
     ${expanded ? timelineView(card,timeline) : ""}
+    ${card.nestedWork?.length ? `<section class="work-nested" aria-label="내 하위 업무"><h3 class="work-nested-heading">내 하위 업무 <span>${card.nestedWork.length}개</span></h3>${card.nestedWork.map(cardView).join("")}</section>` : ""}
   </article>`;
 }
 export function renderWorkboard(model) {

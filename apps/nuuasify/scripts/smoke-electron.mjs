@@ -786,6 +786,28 @@ try {
   await childToggle.click();
   assert.equal(await page.locator('.work-children-list').isVisible(), false);
 
+  await app.evaluate(({BrowserWindow})=>{
+    globalThis.hierarchyOriginal = globalThis.workFixture.accounts[0].issues;
+    const parent=globalThis.hierarchyOriginal[0];
+    globalThis.workFixture.accounts[0].issues=[{...parent,accountId:'hierarchy-test'},
+      {...parent,key:'DEMO-990',url:'https://team.example.invalid/browse/DEMO-990',title:'Hierarchy child',accountId:'hierarchy-test',
+       parent:{key:parent.key,title:parent.title,url:parent.url},mergeRequestLinks:[],children:null}];
+    BrowserWindow.getAllWindows()[0].webContents.send('nuuasify:work-changed',globalThis.workFixture);
+  });
+  await waitFor(()=>page.locator('.work-nested > .work-card').count().then(n=>n===1),'assigned child nested by status');
+  assert.equal(await page.locator('.work-status-group > .work-card').count(),1);
+  assert.equal(await page.locator('.work-nested > .work-card').isVisible(),true);
+  await page.locator('.work-nested').screenshot({path:path.join(output,'assigned-work-hierarchy.png')});
+  await app.evaluate(({BrowserWindow})=>{
+    globalThis.workFixture.accounts[0].issues[1].status='Ready for Release';
+    BrowserWindow.getAllWindows()[0].webContents.send('nuuasify:work-changed',globalThis.workFixture);
+  });
+  await waitFor(()=>page.locator('.work-release-pending > .work-card').count().then(n=>n===1),'different-status child standalone');
+  assert.equal(await page.locator('.work-nested').count(),0);
+  await app.evaluate(({BrowserWindow})=>{
+    globalThis.workFixture.accounts[0].issues=globalThis.hierarchyOriginal;
+    BrowserWindow.getAllWindows()[0].webContents.send('nuuasify:work-changed',globalThis.workFixture);
+  });
   const tabMotion=await page.locator('.work-tabs [data-segment-value="reviews"]').evaluate(button=>{
     button.click();
     const animation=document.querySelector('.work-tabs .segmented-indicator').getAnimations()[0];

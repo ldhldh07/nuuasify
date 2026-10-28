@@ -1,3 +1,4 @@
+import { groupAssignedWork } from "../../../domain/work-hierarchy.js";
 import { WORK_GROUPS, workGroup } from "../../../domain/work-order.js";
 import { groupMergeRequests } from "./merge-request-presentation.js";
 import { buildWorkboard } from "../../../domain/workboard.js";
@@ -36,6 +37,29 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
     accounts.some(account => account.commentsUnavailable) && "일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.",
   ].filter(Boolean);
   const hasError = Boolean(error || errors.length);
+  function presentNode({ card, children }) {
+    const nestedUrls = new Set(children.map(child => child.card.url));
+    const childSummary = card.issue?.children ? { ...card.issue.children,
+      items: card.issue.children.items.filter(child => !nestedUrls.has(child.url)),
+    } : null;
+    return {
+      ...fields(card, ["id", "key", "title", "url", "relationships"]),
+      group: workGroup(card),
+      children: childSummary ? {
+        label: children.length ? "다른 하위 작업" : "하위 작업",
+        items: childSummary.items.map(child => fields(child, ["key", "title", "url", "status", "statusCategory", "assignee"])),
+        completed: childSummary.items.filter(child => child.statusCategory === "done").length,
+        truncated: Boolean(childSummary.truncated), unavailable: Boolean(childSummary.unavailable),
+        isExpanded: expandedChildren.has(card.id),
+      } : null,
+      actions: card.actions.map(action => fields(action, ["kind", "label"])),
+      followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
+      issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,
+      mergeRequestGroups: groupMergeRequests(card.mergeRequests.map(mr => fields(mr, ["iid", "project", "title", "url", "state", "draft", "relationship", "metadataKnown", "pipelineStatus", "pipelineUrl"]))),
+      isExpanded: expanded.has(card.id), areReferencesExpanded: expandedReferences.has(card.id), activity: activityModel(card, timelines.get(card.id)),
+      nestedWork: children.map(presentNode),
+    };
+  }
   return {
     mode, isCountLoading,
     groups: mode === "mine" ? WORK_GROUPS.map(group => ({ ...group, count: board.cards.filter(card => workGroup(card) === group.id).length })).filter(group => group.count > 0) : [],
@@ -46,20 +70,6 @@ export function selectWorkView(work, notifications, { mode = "mine", query = "",
     warnings,
     emptyTitle: query ? "일치하는 업무가 없어요" : hasError ? "업무를 확인하지 못했어요" : mode === "mine" ? "표시할 내 업무가 없어요" : mode === "reviews" ? "대기 중인 리뷰 요청이 없어요" : "표시할 티켓이 없어요",
     emptyDescription: hasError ? "위의 연결 안내를 확인해 주세요." : mode === "mine" ? "내 담당 업무와 미읽은 멘션이 여기에 모여요." : mode === "reviews" ? "나에게 검토가 요청된 MR이 여기에 모여요." : "Jira 업무와 알림의 티켓을 모아 보여드려요.",
-    cards: board.cards.map(card => ({
-      ...fields(card, ["id", "key", "title", "url", "relationships"]),
-      group: workGroup(card),
-      children: card.issue?.children ? {
-        items: card.issue.children.items.map(child => fields(child, ["key", "title", "url", "status", "statusCategory", "assignee"])),
-        completed: card.issue.children.items.filter(child => child.statusCategory === "done").length,
-        truncated: Boolean(card.issue.children.truncated), unavailable: Boolean(card.issue.children.unavailable),
-        isExpanded: expandedChildren.has(card.id),
-      } : null,
-      actions: card.actions.map(action => fields(action, ["kind", "label"])),
-      followUp: card.followUp ? fields(card.followUp, ["kind", "label", "url"]) : null,
-      issue: card.issue ? { ...fields(card.issue, ["status", "statusCategory", "referenceKnown", "assignee", "priority"]), links: (card.issue.links || []).map(link => fields(link, ["kind", "url"])), parent: card.issue.parent ? fields(card.issue.parent, ["key", "title", "url"]) : null } : null,
-      mergeRequestGroups: groupMergeRequests(card.mergeRequests.map(mr => fields(mr, ["iid", "project", "title", "url", "state", "draft", "relationship", "metadataKnown", "pipelineStatus", "pipelineUrl"]))),
-      isExpanded: expanded.has(card.id), areReferencesExpanded: expandedReferences.has(card.id), activity: activityModel(card, timelines.get(card.id)),
-    })),
+    cards: groupAssignedWork(board.cards, { mode, query }).map(presentNode),
   };
 }
