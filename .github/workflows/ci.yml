@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Syntax and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/nuuasify
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/nuuasify/package-lock.json
+      - name: Install locked dependencies without downloading Electron
+        run: npm ci --ignore-scripts
+      - name: Check JavaScript syntax
+        run: git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -n 1 node --check
+      - name: Run unit and integration tests
+        run: npm test
+
+  macos-build:
+    name: macOS app build
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/nuuasify
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/nuuasify/package-lock.json
+      - run: npm ci
+      - name: Build arm64 app with ad-hoc signing
+        env:
+          # No signing certificates or repository secrets are passed to PR jobs.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: npm run pack:local -- --publish never
+      - name: Verify app signature
+        run: codesign --verify --deep --strict dist/mac-arm64/nuuasify.app
