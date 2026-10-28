@@ -498,6 +498,17 @@ h2 {
   min-width: 23px;
   flex-shrink: 0;
 }
+.notification-destination,
+.notification-original {
+  font-size: 9px;
+  color: var(--color-text-muted);
+}
+.notification-destination {
+  display: block;
+  margin-top: 3px;
+}
+.notification-original { white-space: nowrap; }
+.notification-original:hover { text-decoration: underline; }
 .notification time {
   font-size: 8px;
   color: var(--color-text-muted);

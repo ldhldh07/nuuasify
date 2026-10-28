@@ -1,13 +1,14 @@
 import { notificationEventLabel } from "./event-label.js";
 import { timeAgo } from "../../shared/format.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
+import { notificationLinks } from "./notification-links.js";
 
 /** A client notification card contains display values and action identities, not a server entity. */
 export function notificationCard(notification, { isDemo, focusedKey, now }) {
   return {
     kind: "notification", id: notification.id, accountId: notification.accountId, product: notification.product,
     eventLabel: notificationEventLabel(notification), eventType: notification.eventType || "",
-    title: notification.title, description: notification.description, url: notification.url,
+    title: notification.title, description: notification.description, ...notificationLinks(notification),
     timestamp: notification.timestamp, timeLabel: timeAgo(notification.timestamp, now), read: notification.read,
     canReopen: isDemo || notification.product !== "gitlab" || !notification.read,
     isFocused: focusedKey === notificationKey(notification),

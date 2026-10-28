@@ -641,6 +641,9 @@ try {
   await page.locator("[data-bundle]").click();
   assert.equal(await page.locator(".bundle-children .notification:visible").count(), 4);
   await page.locator(".bundle-children .open-notification").first().click();
+  assert.equal((await app.evaluate(() => globalThis.bundleOpened)).at(-1), "https://team.example.invalid/wiki/spaces/DEMO/history/103");
+  assert.equal(await page.locator(".bundle-children .notification-destination").count(), 4);
+  await page.locator(".bundle-children .notification-original").first().click();
   assert.equal((await app.evaluate(() => globalThis.bundleOpened)).at(-1), "https://team.example.invalid/wiki/spaces/DEMO/pages/103");
   await page.getByRole("button", { name: "묶음 4개 모두 읽음으로 표시", exact: true }).click();
   await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "Confluence bundle read");

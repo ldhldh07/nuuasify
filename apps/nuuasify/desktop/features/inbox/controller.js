@@ -2,6 +2,7 @@ import { currentSnapshot, inboxModePatch, toggleMembership } from "../../shared/
 import { findSelectedBundle, isGroupExpanded, selectVisibleInboxRows } from "./presenter.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
 import { isNotificationBundle } from "./model.js";
+import { notificationLinks } from "./notification-links.js";
 
 export function createNotificationController({ api, store, notify }) {
   // 메인 프로세스는 계정마다 읽음 요청을 하나씩만 받으므로, 처리 중에 누른 요청은 버리지 않고 뒤에 잇는다.
@@ -73,12 +74,12 @@ export function createNotificationController({ api, store, notify }) {
           markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true)));
       } finally { store.update({ markAllBusy: false }); }
     },
-    async open(accountId, id) {
+    async open(accountId, id, { original = false } = {}) {
       const state = store.getState(), item = findNotification(accountId, id);
       if (!item) return;
       if (state.demo) notify("샘플 알림이에요. 계정을 연결하면 원래 문서나 이슈를 열 수 있어요.");
       else if (item.url) {
-        try { await api.openExternal(item.url); }
+        try { await api.openExternal(original ? item.url : notificationLinks(item).url); }
         catch (cause) { notify(cause.message); return; }
       } else notify("이 알림에는 열 수 있는 링크가 없어요.");
       if (store.getState().accountGeneration === state.accountGeneration && store.getState().demo === state.demo && currentSnapshot(store.getState()).settings.markAsReadOnOpen && !item.read) await markRead(accountId, [id], true);
