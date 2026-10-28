@@ -335,7 +335,7 @@ else {
     .then(() => {
       if (process.platform === "darwin") app.dock.hide();
       const store = new AccountStore(app.getPath("userData"), safeStorage);
-      const providers = createProviders();
+      const providers = createProviders(undefined, { onDiagnostic: log });
       service = new NotificationService(store, providers);
       workService = new WorkService(store, providers, {
         notifications: () => service.snapshot().notifications,
