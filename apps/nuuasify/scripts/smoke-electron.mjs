@@ -729,6 +729,9 @@ try {
   });
   await waitFor(() => page.locator('.work-status-group').count().then(n => n === 3), 'my work status groups');
   assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['배포 및 검증 확인 1', '진행 중 1', '할 일 / 백로그 1']);
+  assert.deepEqual(await page.locator('.work-status-group').evaluateAll(groups => groups.map(group => group.dataset.workGroup)), ['follow-up', 'in-progress', 'backlog']);
+  const groupBackgrounds = await page.locator('.work-group-heading').evaluateAll(headings => headings.map(heading => getComputedStyle(heading).backgroundColor));
+  assert.equal(new Set(groupBackgrounds).size, 3);
   await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues[0].deploymentStatus = "Dev 배포";

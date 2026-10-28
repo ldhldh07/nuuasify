@@ -909,14 +909,28 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 
 .work-mr-unavailable { color: var(--color-text-muted); cursor: default; text-decoration: none; }
 
-.work-status-group + .work-status-group { margin-top: 20px; }
-.work-group-heading { display: flex; align-items: center; gap: 6px; margin: 14px 0 9px; font-size: 11px; font-weight: 600; color: var(--color-text-muted); }
-.work-group-count { font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 500; }
+.work-status-group { --work-group-color: var(--color-text-muted); margin-top: 14px; }
+.work-status-group + .work-status-group { margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--color-line-strong); }
+.work-status-group[data-work-group="follow-up"] { --work-group-color: var(--color-warning-label); }
+.work-status-group[data-work-group="in-progress"] { --work-group-color: var(--color-work-active); }
+.work-status-group[data-work-group="dev-deployed"] { --work-group-color: var(--color-work-deployed); }
+.work-status-group[data-work-group="awaiting-next-step"] { --work-group-color: var(--color-awaiting-next-step); }
+.work-group-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0 0 10px; padding: 9px 11px; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--work-group-color) 22%, var(--color-canvas));
+  background: color-mix(in srgb, var(--work-group-color) 8%, var(--color-canvas));
+  font-size: 12px; font-weight: 650; line-height: 1.4; color: var(--work-group-color);
+}
+.work-group-count {
+  display: inline-grid; place-items: center; flex-shrink: 0; min-width: 22px; height: 20px;
+  padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--work-group-color) 12%, var(--color-canvas));
+  font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 650;
+}
 
 /* Release readiness is separate from work still in progress. */
 .work-status.awaiting-next-step { color: var(--color-awaiting-next-step); background: color-mix(in srgb, var(--color-awaiting-next-step) 12%, var(--color-canvas)); }
-.work-awaiting-next-step .work-group-heading { color: var(--color-awaiting-next-step); }
-.work-status-group.work-awaiting-next-step { margin-top: 28px; }
 
 .work-children { margin: 12px 0; padding: 10px 12px; background: var(--color-brand-tint); border-radius: 6px; }
 .work-children-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; color: var(--color-text); text-align: left; font-size: 11px; }

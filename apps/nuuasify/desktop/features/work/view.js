@@ -101,7 +101,7 @@ export function renderWorkboard(model) {
   const tabs = renderSegmentedControl({ name: "work", label: "업무 보기", value: model.mode, className: "work-tabs", isBusy: model.isCountLoading, options: model.tabs });
   const content = model.status === "loading" ? skeletonList("work", "담당 업무와 리뷰 요청을 가져오고 있어요.")
     : model.status === "ready" ? model.mode === "mine"
-      ? model.groups.map(group => `<section class="work-status-group${group.id === "awaiting-next-step" ? " work-awaiting-next-step" : ""}" aria-label="${html(group.label)}"><h2 class="work-group-heading">${html(group.label)} <span class="work-group-count">${group.count}</span></h2>${model.cards.filter(card => card.group === group.id).map(cardView).join("")}</section>`).join("")
+      ? model.groups.map(group => `<section class="work-status-group${group.id === "awaiting-next-step" ? " work-awaiting-next-step" : ""}" data-work-group="${html(group.id)}" aria-label="${html(group.label)}"><h2 class="work-group-heading">${html(group.label)} <span class="work-group-count">${group.count}</span></h2>${model.cards.filter(card => card.group === group.id).map(cardView).join("")}</section>`).join("")
       : model.cards.map(cardView).join("")
     : `<div class="work-empty"><strong>${html(model.emptyTitle)}</strong><p>${html(model.emptyDescription)}</p></div>`;
   return `<section class="workboard" aria-label="업무 목록">${tabs}
