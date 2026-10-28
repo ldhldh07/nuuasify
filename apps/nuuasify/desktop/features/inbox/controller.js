@@ -1,13 +1,19 @@
-import { createRequestGate } from "../../shared/request-gate.js";
 import { currentSnapshot, inboxModePatch, toggleMembership } from "../../shared/state.js";
 import { findSelectedBundle, isGroupExpanded, selectVisibleInboxRows } from "./presenter.js";
 import { notificationKey } from "../../../domain/notification-bundles.js";
 import { isNotificationBundle } from "./model.js";
 
 export function createNotificationController({ api, store, notify }) {
-  const mutations = createRequestGate();
+  // 메인 프로세스는 계정마다 읽음 요청을 하나씩만 받으므로, 처리 중에 누른 요청은 버리지 않고 뒤에 잇는다.
+  let readQueue = Promise.resolve();
+  function setPendingReads(keys, read) {
+    store.update(state => ({ pendingReads: new Map([...state.pendingReads, ...keys.map(key => [key, read])]) }));
+  }
+  function clearPendingReads(keys, read) {
+    // 응답을 기다리는 동안 같은 알림을 다시 누른 경우 나중 요청의 값을 남긴다.
+    store.update(state => ({ pendingReads: new Map([...state.pendingReads].filter(([key, value]) => !keys.includes(key) || value !== read)) }));
+  }
   async function markRead(accountId, ids, read) {
-    if (mutations.isPending("read")) return;
     const state = store.getState();
     if (state.demo) {
       store.update({ demo: { ...state.demo, notifications: state.demo.notifications.map(item =>
@@ -15,15 +21,20 @@ export function createNotificationController({ api, store, notify }) {
       return;
     }
     const generation = state.accountGeneration;
-    return mutations.run("read", async () => {
-    try {
-      for (const offset of Array.from({ length: Math.ceil(ids.length / 1000) }, (_, index) => index * 1000)) {
-        if (store.getState().accountGeneration !== generation) break;
-        const snapshot = await api.markRead(accountId, ids.slice(offset, offset + 1000), read);
-        if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
-      }
-    } catch (cause) { notify(cause.message); }
+    const keys = ids.map(id => notificationKey({ accountId, id }));
+    setPendingReads(keys, read);
+    const request = readQueue.then(async () => {
+      try {
+        for (const offset of Array.from({ length: Math.ceil(ids.length / 1000) }, (_, index) => index * 1000)) {
+          if (store.getState().accountGeneration !== generation) break;
+          const snapshot = await api.markRead(accountId, ids.slice(offset, offset + 1000), read);
+          if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
+        }
+      } catch (cause) { notify(cause.message); }
+      finally { if (store.getState().accountGeneration === generation) clearPendingReads(keys, read); }
     });
+    readQueue = request;
+    return request;
   }
   const findNotification = (accountId, id) => currentSnapshot(store.getState()).notifications.find(item => item.accountId === accountId && item.id === id);
   function toggleBundle(accountId, id) {
@@ -52,16 +63,13 @@ export function createNotificationController({ api, store, notify }) {
     },
     async markAllRead() {
       const initial = store.getState();
-      if (initial.markAllBusy || mutations.isPending("read")) return;
+      if (initial.markAllBusy) return;
       const items = currentSnapshot(initial).notifications.filter(item => !item.read);
       if (!items.length) return;
       store.update({ markAllBusy: true });
       try {
-        for (const accountId of new Set(items.map(item => item.accountId))) {
-          const current = store.getState();
-          if (current.accountGeneration !== initial.accountGeneration || Boolean(current.demo) !== Boolean(initial.demo)) break;
-          await markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true);
-        }
+        await Promise.all([...new Set(items.map(item => item.accountId))].map(accountId =>
+          markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true)));
       } finally { store.update({ markAllBusy: false }); }
     },
     async open(accountId, id) {

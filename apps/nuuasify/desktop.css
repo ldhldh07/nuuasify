@@ -178,6 +178,8 @@ h1 {
   color: var(--color-text);
 }
 .content-viewport { position: relative; display: flex; flex: 1; min-height: 0; }
+.exit-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+.exit-ghost { position: absolute; box-sizing: border-box; margin: 0; overflow: hidden; background: var(--color-canvas); }
 .content {
   flex: 1;
   min-width: 0;

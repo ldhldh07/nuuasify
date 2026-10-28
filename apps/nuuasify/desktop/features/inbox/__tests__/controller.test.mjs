@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createAppState, createAppStore } from "../../../app/store.js";
+import { createAppState, createAppStore, currentSnapshot } from "../../../app/store.js";
 import { createNotificationController } from "../controller.js";
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const notification = { id: "1", accountId: "a", product: "jira", title: "Ticket", read: false, url: "https://team.atlassian.net/browse/DEMO-1" };
@@ -9,14 +9,30 @@ function setup(api) {
   store.applyServerSnapshot({ accounts: [{ id: "a" }], notifications: [notification] });
   return { store, messages, controller: createNotificationController({ api, store, notify: message => messages.push(message) }) };
 }
-test("read mutations cannot overlap and a failed server write leaves the original read state", async () => {
-  const pending = deferred(); let calls = 0;
-  const { store, messages, controller } = setup({ markRead: () => { calls++; return pending.promise; } });
-  const first = controller.toggleRead("a", "1"); await controller.toggleRead("a", "1");
-  assert.equal(calls, 1); assert.equal(store.getState().live.notifications[0].read, false);
-  pending.reject(new Error("write failed")); await first;
-  assert.equal(store.getState().live.notifications[0].read, false);
+const shownRead = (store, id = "1") => currentSnapshot(store.getState()).notifications.find(item => item.id === id).read;
+test("read is shown before the server replies and a failed write restores the server state", async () => {
+  const pending = deferred();
+  const { store, messages, controller } = setup({ markRead: () => pending.promise });
+  const request = controller.toggleRead("a", "1");
+  assert.equal(shownRead(store), true);
+  store.applyServerSnapshot({ notifications: [notification] });
+  assert.equal(shownRead(store), true);
+  pending.reject(new Error("write failed")); await request;
+  assert.equal(shownRead(store), false);
   assert.deepEqual(messages, ["write failed"]);
+});
+test("reads clicked while another is pending are queued instead of dropped", async () => {
+  const first = deferred(), calls = [];
+  const { store, controller } = setup({ markRead: (account, ids, read) => { calls.push([ids, read]); return calls.length === 1 ? first.promise : store.getState().live; } });
+  store.applyServerSnapshot({ notifications: [notification, { ...notification, id: "2" }] });
+  const one = controller.toggleRead("a", "1"), two = controller.toggleRead("a", "2"), back = controller.toggleRead("a", "1");
+  assert.equal(shownRead(store, "1"), false); assert.equal(shownRead(store, "2"), true);
+  await new Promise(resolve => setTimeout(resolve));
+  assert.equal(calls.length, 1);
+  first.resolve({ notifications: [{ ...notification, read: true }, { ...notification, id: "2" }] });
+  await Promise.all([one, two, back]);
+  assert.deepEqual(calls, [[["1"], true], [["2"], true], [["1"], false]]);
+  assert.equal(store.getState().pendingReads.size, 0);
 });
 test("read responses for a disconnected account cannot restore it", async () => {
   const pending = deferred();
