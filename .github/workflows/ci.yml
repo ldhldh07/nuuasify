@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, ci/pr-checks]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
