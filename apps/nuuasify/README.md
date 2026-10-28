@@ -52,6 +52,8 @@ npm run pack:local
 
 로컬 검증용 arm64 앱이 `dist/mac-arm64/nuuasify.app`에 생성됩니다. 이 빌드는 임시 서명이며 **다른 사용자용 공증 배포본이 아닙니다.** Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
 
+사내에서 파일로 주고받을 임시 서명 DMG는 `npm run dmg:local`로 만듭니다. 한국어, 영어 외 Electron 언어 리소스를 빼고 lzma(ULMO)로 다시 압축해 약 90MB입니다. macOS 10.15 이상에서 열 수 있고, 앱 자체는 macOS 13 이상이 필요합니다. 이 DMG도 공증 배포본이 아니므로 받는 사람이 처음 실행할 때 보안 경고를 허용해야 합니다.
+
 정식 배포는 Developer ID 인증서와 공증 자격을 준비한 뒤 `npm run release`를 사용합니다. 자격이 없으면 빌드 전에 실패하고, 생성 후에도 서명, 공증, Gatekeeper 검증을 통과해야 합니다. 절차와 제한은 [DISTRIBUTION.md](DISTRIBUTION.md)를 참고하세요.
 
 ## 계정 연결
