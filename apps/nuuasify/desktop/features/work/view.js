@@ -73,16 +73,21 @@ function childrenView(card) {
     <ul class="work-children-list">${children.items.map(child => `<li><div class="work-child-heading">${link(`${child.key}, ${child.title}`, child.url, "work-child-link")}<span class="work-status ${child.statusCategory === "done" ? "completed" : ""}">${html(child.status)}</span></div><span class="work-meta">담당자 ${html(child.assignee)}</span></li>`).join("")}</ul>
   </div></section>`;
 }
+function ticketStatusView(issue, group) {
+  if (!issue) return "";
+  const statusClass = group === "awaiting-next-step" ? "awaiting-next-step" : issue.statusCategory === "done" ? "completed" : "";
+  return `<div class="work-ticket-statuses" role="group" aria-label="진행 및 배포 상태"><span class="work-status ${statusClass}">${html(issue.status)}</span>${issue.deploymentStatus ? `<span class="work-deployment-status" aria-label="배포 상태: ${html(issue.deploymentStatus)}" title="Jira 배포 상태">${html(issue.deploymentStatus)}</span>` : ""}</div>`;
+}
+
 function cardView(card) {
   const { isExpanded: expanded, activity: timeline } = card;
   const issue = card.issue;
   const directRoles = card.relationships.filter(kind => kind !== "watcher");
   const roles = directRoles.length ? directRoles : card.relationships;
   return `<article class="work-card" data-work-card="${html(card.id)}">
-    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${issue ? `<span class="work-status ${card.group === "awaiting-next-step" ? "awaiting-next-step" : issue.statusCategory === "done" ? "completed" : ""}">${html(issue.status)}</span>` : ""}</div>
+    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${ticketStatusView(issue, card.group)}</div>
     <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
     ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? `, 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
-    ${issue?.deploymentStatus ? `<p class="work-meta">배포 상태: ${html(issue.deploymentStatus)}</p>` : ""}
     ${childrenView(card)}
     ${card.actions.length ? `<div class="work-reasons">${card.actions.map(action => `<span>${html(action.label)}</span>`).join("")}</div>` : ""}
     ${mergeRequestsView(card)}

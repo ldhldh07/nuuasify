@@ -733,7 +733,7 @@ try {
   });
   await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).waitFor();
   assert.equal(await page.locator('.work-followup').count(), 0);
-  assert.match(await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).innerText(), /배포 상태: Dev 배포/);
+  assert.equal(await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).getByLabel('배포 상태: Dev 배포', { exact: true }).innerText(), 'Dev 배포');
   await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).screenshot({ path: path.join(output, "dev-deployed-work.png") });
   await app.evaluate(({ BrowserWindow }) => {
     delete globalThis.workFixture.accounts[0].issues[0].deploymentStatus;

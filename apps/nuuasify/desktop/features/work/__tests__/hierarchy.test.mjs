@@ -16,3 +16,15 @@ test('child-only search stays standalone and does not pull an unmatched parent i
  assert.equal(view.cards.length,1);assert.equal(view.cards[0].key,'DEMO-2');assert.deepEqual(view.cards[0].nestedWork,[]);
  assert.equal(view.groups[0].count,1);assert.equal(view.tabs[0].count,2);
 });
+
+test('role badge replaces the duplicate assigned reason while deployment and mentions remain',()=>{
+ const issue={...child,status:'진행중',deploymentStatus:'Dev 배포',parent:null};
+ const notification={id:'mention',accountId:'a',product:'jira',url:issue.url,read:false,eventType:'mention'};
+ const view=selectWorkView({loaded:true,accounts:[{lastSyncAt:1,issues:[issue]}]},[notification]);
+ const card=view.cards[0];
+ assert.ok(card.relationships.includes('assignee'));
+ assert.equal(card.actions.some(action=>action.kind==='assigned'),false);
+ assert.ok(card.actions.some(action=>action.kind==='mention'));
+ assert.equal(card.issue.deploymentStatus,'Dev 배포');
+ assert.equal(view.tabs[0].count,1);
+});
