@@ -1,5 +1,5 @@
 :root {
-  --color-release-pending: #7053a5;
+  --color-awaiting-next-step: #7053a5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--color-text);
   background: var(--color-canvas);
@@ -902,9 +902,9 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-group-count { font-size: 10px; font-variant-numeric: tabular-nums; font-weight: 500; }
 
 /* Release readiness is separate from work still in progress. */
-.work-status.release-pending { color: var(--color-release-pending); background: color-mix(in srgb, var(--color-release-pending) 12%, var(--color-canvas)); }
-.work-release-pending .work-group-heading { color: var(--color-release-pending); }
-.work-status-group.work-release-pending { margin-top: 28px; }
+.work-status.awaiting-next-step { color: var(--color-awaiting-next-step); background: color-mix(in srgb, var(--color-awaiting-next-step) 12%, var(--color-canvas)); }
+.work-awaiting-next-step .work-group-heading { color: var(--color-awaiting-next-step); }
+.work-status-group.work-awaiting-next-step { margin-top: 28px; }
 
 .work-children { margin: 12px 0; padding: 10px 12px; background: var(--color-brand-tint); border-radius: 6px; }
 .work-children-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; color: var(--color-text); text-align: left; font-size: 11px; }

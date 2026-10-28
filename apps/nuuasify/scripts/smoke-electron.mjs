@@ -724,19 +724,19 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await waitFor(() => page.locator('.work-status-group').count().then(n => n === 3), 'my work status groups');
-  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['완료 확인 필요 1', '진행 중 1', '할 일·백로그 1']);
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['배포·검증 확인 1', '진행 중 1', '할 일·백로그 1']);
   await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues[0].status = "Ready for Release";
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
-  await waitFor(() => page.locator('.work-release-pending').count().then(n => n === 1), 'release-ready work remains in my work');
-  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['진행 중 1', '할 일·백로그 1', '배포 대기 1']);
-  assert.equal(await page.locator('.work-release-pending .work-card').isVisible(), true);
-  assert.equal(await page.locator('.work-release-pending .work-status.release-pending').innerText(), 'Ready for Release');
+  await waitFor(() => page.locator('.work-awaiting-next-step').count().then(n => n === 1), 'release-ready work remains in my work');
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['진행 중 1', '할 일·백로그 1', '후속 절차 대기 1']);
+  assert.equal(await page.locator('.work-awaiting-next-step .work-card').isVisible(), true);
+  assert.equal(await page.locator('.work-awaiting-next-step .work-status.awaiting-next-step').innerText(), 'Ready for Release');
   assert.equal(await page.locator('.work-followup').count(), 0);
-  assert.equal(await page.locator('.work-status.release-pending').evaluate(el => getComputedStyle(el).color), 'rgb(112, 83, 165)');
-  await page.locator(".work-release-pending").screenshot({ path: path.join(output, "release-pending-work.png") });
+  assert.equal(await page.locator('.work-status.awaiting-next-step').evaluate(el => getComputedStyle(el).color), 'rgb(112, 83, 165)');
+  await page.locator(".work-awaiting-next-step").screenshot({ path: path.join(output, "awaiting-next-step-work.png") });
   await app.evaluate(() => { globalThis.orderOriginalIssues[0].status = "진행 중"; });
 
   await app.evaluate(({ BrowserWindow }) => {
@@ -799,11 +799,13 @@ try {
   assert.equal(await page.locator('.work-nested > .work-card').isVisible(),true);
   await page.locator('.work-nested').screenshot({path:path.join(output,'assigned-work-hierarchy.png')});
   await app.evaluate(({BrowserWindow})=>{
-    globalThis.workFixture.accounts[0].issues[1].status='Ready for Release';
+    globalThis.workFixture.accounts[0].issues[1].status='Ready for Merge';
     BrowserWindow.getAllWindows()[0].webContents.send('nuuasify:work-changed',globalThis.workFixture);
   });
-  await waitFor(()=>page.locator('.work-release-pending > .work-card').count().then(n=>n===1),'different-status child standalone');
+  await waitFor(()=>page.locator('.work-awaiting-next-step > .work-card').count().then(n=>n===1),'different-status child standalone');
   assert.equal(await page.locator('.work-nested').count(),0);
+  assert.equal(await page.locator('.work-awaiting-next-step .work-status').first().innerText(), 'Ready for Merge');
+  assert.equal(await page.locator('.work-awaiting-next-step .work-followup').count(),0);
   await app.evaluate(({BrowserWindow})=>{
     globalThis.workFixture.accounts[0].issues=globalThis.hierarchyOriginal;
     BrowserWindow.getAllWindows()[0].webContents.send('nuuasify:work-changed',globalThis.workFixture);
@@ -965,7 +967,7 @@ try {
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
   assert.equal(await workCard.locator('.work-main-mrs + .work-followup').count(), 1);
-  assert.match(await workCard.locator('.work-followup').innerText(), /작업이 끝났다면/);
+  assert.match(await workCard.locator('.work-followup').innerText(), /배포·검증 진행 상황/);
   await page.screenshot({ path: path.join(output, "post-merge-guidance.png") });
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues[0].statusCategory = "done";

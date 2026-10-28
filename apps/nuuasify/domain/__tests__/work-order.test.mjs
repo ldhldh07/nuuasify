@@ -15,7 +15,12 @@ test("unknown/completed mention cards are kept in other; custom priorities sort 
 
 test("release-ready work stays after active work regardless of priority or stale follow-up", () => {
   const ready = { ...card("ready", "indeterminate", "Highest", undefined, {}), issue: { status: " Ready For Release ", statusCategory: "indeterminate" } };
-  assert.equal(workGroup(ready), "release-pending");
+  assert.equal(workGroup(ready), "awaiting-next-step");
   assert.deepEqual(orderMyWork([ready, card("backlog", "new"), card("active", "indeterminate")]).map(item => item.id), ["active", "backlog", "ready"]);
   assert.equal(workGroup({ issue: { status: "Not Ready for Release", statusCategory: "indeterminate" } }), "in-progress");
+});
+
+test("Ready for Merge is awaiting next steps, not active work or completion guidance", () => {
+  assert.equal(workGroup({issue:{status:"Ready for Merge",statusCategory:"indeterminate"},followUp:{}}), "awaiting-next-step");
+  assert.equal(workGroup({issue:{status:"Not Ready for Merge",statusCategory:"indeterminate"}}), "in-progress");
 });
