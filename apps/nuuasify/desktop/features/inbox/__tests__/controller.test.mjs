@@ -106,3 +106,56 @@ test('older failures stay inline and late replies cannot restore removed account
   const other=setup({loadOlder:async()=>{throw Error('offline');}});
   await other.controller.loadOlder('a');assert.equal(other.store.getState().live.accounts[0].olderError,'offline');
 });
+
+for (const firstFails of [false, true]) {
+  for (const lastFails of [false, true]) {
+    test(`latest read intent survives earlier responses (first fails: ${firstFails}, last fails: ${lastFails})`, async () => {
+      const replies = [deferred(), deferred(), deferred()];
+      const calls = [];
+      const { store, controller, messages } = setup({ markRead: (_account, _ids, read) => {
+        calls.push(read);
+        return replies[calls.length - 1].promise;
+      } });
+      const first = controller.toggleRead("a", "1");
+      const second = controller.toggleRead("a", "1");
+      const last = controller.toggleRead("a", "1");
+      assert.equal(shownRead(store), true);
+      if (firstFails) replies[0].reject(new Error("first failed"));
+      else replies[0].resolve({ notifications: [{ ...notification, read: true }] });
+      await first;
+      assert.equal(shownRead(store), true);
+      assert.equal(store.getState().pendingReads.size, 1);
+      replies[1].resolve({ notifications: [notification] });
+      await second;
+      assert.equal(shownRead(store), true);
+      store.applyServerSnapshot({ notifications: [notification] });
+      assert.equal(shownRead(store), true);
+      if (lastFails) replies[2].reject(new Error("last failed"));
+      else replies[2].resolve({ notifications: [{ ...notification, read: true }] });
+      await last;
+      assert.deepEqual(calls, [true, false, true]);
+      assert.equal(shownRead(store), !lastFails);
+      assert.equal(store.getState().pendingReads.size, 0);
+      assert.deepEqual(messages, [firstFails && "first failed", lastFails && "last failed"].filter(Boolean));
+    });
+  }
+}
+
+test("old account requests cannot clear a reconnected account's latest intent", async () => {
+  const replies = [deferred(), deferred()];
+  const calls = [];
+  const { store, controller } = setup({ markRead: (...args) => { calls.push(args); return replies[calls.length - 1].promise; } });
+  const old = controller.markRead("a", ["1"], true);
+  await new Promise(resolve => setImmediate(resolve));
+  store.applyServerSnapshot({ accounts: [], notifications: [] });
+  store.applyServerSnapshot({ accounts: [{ id: "a" }], notifications: [notification] });
+  const current = controller.markRead("a", ["1"], true);
+  replies[0].resolve({ notifications: [notification] });
+  await old;
+  assert.equal(shownRead(store), true);
+  assert.equal(store.getState().pendingReads.size, 1);
+  replies[1].resolve({ notifications: [{ ...notification, read: true }] });
+  await current;
+  assert.equal(store.getState().pendingReads.size, 0);
+  assert.equal(shownRead(store), true);
+});
