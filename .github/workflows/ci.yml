@@ -56,6 +56,9 @@ jobs:
           cache-dependency-path: apps/nuuasify/package-lock.json
       - run: npm ci
       - name: Build arm64 app with ad-hoc signing
-        run: npm run pack:local
+        env:
+          # No signing certificates or repository secrets are passed to PR jobs.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: npm run pack:local -- --publish never
       - name: Verify app signature
         run: codesign --verify --deep --strict dist/mac-arm64/nuuasify.app
