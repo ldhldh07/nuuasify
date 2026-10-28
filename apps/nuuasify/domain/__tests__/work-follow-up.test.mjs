@@ -19,3 +19,10 @@ test("release-ready Jira work no longer needs the merged-MR completion reminder"
     assert.equal(workFollowUp({ ...issue, status }, [mr("merged")], "ticket"), null);
   }
 });
+
+test("explicit Jira Dev deployment suppresses guidance without inferring unknown values", () => {
+  assert.equal(workFollowUp({ ...issue, deploymentStatus: "Dev 배포" }, [mr("merged")], "ticket"), null);
+  for (const deploymentStatus of [null, "", "Dev 배포 예정", "Dev 배포 실패"]) {
+    assert.ok(workFollowUp({ ...issue, deploymentStatus }, [mr("merged")], "ticket"));
+  }
+});

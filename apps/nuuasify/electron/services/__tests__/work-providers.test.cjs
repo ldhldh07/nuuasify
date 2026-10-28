@@ -194,3 +194,19 @@ test("Jira parent metadata triggers bounded child lookup without adding assigned
   assert.equal(result.issues.length,1);
   assert.equal(result.issues[0].children.items[0].key,'DEMO-2');
 });
+
+test("Jira deployment field is discovered by name and read for list and context", async () => {
+  const { createWorkProvider } = require("../work-providers.cjs");
+  const work = createWorkProvider(async (_account, path) => {
+    if (path.endsWith("/field")) return [{ id: "customfield_987", name: "배포상태", schema: { type: "option" } }];
+    if (path.includes("/comment?")) return { comments: [], total: 0 };
+    if (path.includes("/changelog?")) return { values: [], total: 0 };
+    assert.ok(new URL(path, "https://api.atlassian.com").searchParams.get("fields").split(",").includes("customfield_987"));
+    const row = { id: "1", key: "DEMO-1", fields: { status: { name: "진행중", statusCategory: { key: "indeterminate" } }, customfield_987: { value: "Dev 배포" } } };
+    return path.includes("/search/jql?") ? { issues: [row], isLast: true } : row;
+  });
+  for (const issue of [(await work(jira)).issues[0], (await work.context(jira, "DEMO-1")).issue]) {
+    assert.equal(issue.deploymentStatus, "Dev 배포");
+    assert.equal(issue.status, "진행중");
+  }
+});

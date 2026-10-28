@@ -15,5 +15,5 @@ export function renderSettings({ settings: options, openAtLogin, cliInstallation
     <h2 class="section-heading">터미널 명령</h2>
     <p class="section-note">CLI로 업무를 조회하거나 스크립트에서 사용할 수 있습니다. 에이전트와 별도 Node 설치는 필요하지 않습니다.</p>
     <button class="secondary" data-action="install-cli" ${cliInstallation.busy ? "disabled" : ""}>${cliInstallation.busy ? "설치 중…" : cliInstallation.path ? "CLI 설치됨" : "CLI 설치"}</button>
-    <p class="field-hint" id="cliInstallResult" role="status">${html(cliInstallation.error || (cliInstallation.path ? `설치됨: ${cliInstallation.path} · 새 터미널에서 nuuasify doctor로 확인하세요.` : ""))}</p></section>`;
+    <p class="field-hint" id="cliInstallResult" role="status">${html(cliInstallation.error || (cliInstallation.path ? `설치됨: ${cliInstallation.path}, 새 터미널에서 nuuasify doctor로 확인하세요.` : ""))}</p></section>`;
 }

@@ -1,9 +1,12 @@
+import { isDevDeployed } from "./work-deployment.js";
+
 export const isAwaitingNextStep = issue => /^ready[\s_-]+for[\s_-]+(?:merge|release)$/i.test(String(issue?.status || "").trim());
 
 export const WORK_GROUPS = [
-  { id: "follow-up", label: "배포·검증 확인" },
+  { id: "follow-up", label: "배포 및 검증 확인" },
   { id: "in-progress", label: "진행 중" },
-  { id: "backlog", label: "할 일·백로그" },
+  { id: "dev-deployed", label: "진행 중 (Dev 배포)" },
+  { id: "backlog", label: "할 일 / 백로그" },
   { id: "other", label: "기타 확인" },
   { id: "awaiting-next-step", label: "후속 절차 대기" },
 ];
@@ -16,6 +19,7 @@ const priorityRanks = new Map([
 ]);
 export function workGroup(card) {
   if (isAwaitingNextStep(card.issue)) return "awaiting-next-step";
+  if (card.issue?.statusCategory === "indeterminate" && isDevDeployed(card.issue)) return "dev-deployed";
   if (card.followUp) return "follow-up";
   return { indeterminate: "in-progress", new: "backlog" }[card.issue?.statusCategory] || "other";
 }

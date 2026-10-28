@@ -124,7 +124,7 @@ function createProviders(fetcher = globalThis.fetch) {
       const isJson = /\bjson\b/i.test(response.headers.get("content-type") || "");
       throw failure(isJson
         ? "요청 권한이 없어요. 계정 권한과 토큰 범위를 확인해 주세요. (HTTP 403)"
-        : "서버가 접근을 거부했어요. 공유 오피스·게스트 Wi-Fi에서는 사내 서비스가 차단될 수 있어요. 회사 Wi-Fi 또는 VPN에 연결했는지 확인해 주세요. (HTTP 403)");
+        : "서버가 접근을 거부했어요. 공유 오피스, 게스트 Wi-Fi에서는 사내 서비스가 차단될 수 있어요. 회사 Wi-Fi 또는 VPN에 연결했는지 확인해 주세요. (HTTP 403)");
     }
     if (!response.ok)
       throw failure(
@@ -145,7 +145,7 @@ function createProviders(fetcher = globalThis.fetch) {
     });
     if (result?.errors?.length)
       throw new Error(
-        "Atlassian 요청이 거부됐어요. 이메일·토큰 범위와 계정 권한을 확인해 주세요.",
+        "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
       );
     if (!result?.data) throw new Error("Atlassian 응답 형식이 예상과 달라요.");
     return result.data;
@@ -246,7 +246,7 @@ function createProviders(fetcher = globalThis.fetch) {
                   content.entity?.title,
                 ]
                   .filter(Boolean)
-                  .join(" · "),
+                  .join(", "),
               ),
               url,
               timestamp: item.timestamp,
@@ -283,7 +283,7 @@ function createProviders(fetcher = globalThis.fetch) {
                 description: plainText(
                   [row.project?.name_with_namespace, row.author?.name]
                     .filter(Boolean)
-                    .join(" · "),
+                    .join(", "),
                 ),
                 url: row.target_url || "",
                 timestamp: row.created_at,

@@ -16,7 +16,7 @@ function mergeRequestEvents(card) {
       ["mr-closed", "MR 닫힘", mr.closedAt, mr.closedByName],
     ].filter(([, , timestamp]) => timestamp).map(([kind, label, timestamp, actorName]) => ({
       id: `${kind}:${mr.url || `${mr.accountId}:${mr.id}`}`, kind, product: "gitlab", label, relationship: mr.relationship,
-      title: `${mr.project || "GitLab"} !${mr.iid} · ${mr.title}`, actorName: actorName || "", timestamp, url: mr.url,
+      title: `${mr.project || "GitLab"} !${mr.iid}, ${mr.title}`, actorName: actorName || "", timestamp, url: mr.url,
     })));
 }
 // Only source timestamps represent history; current state/updatedAt never invents an event.

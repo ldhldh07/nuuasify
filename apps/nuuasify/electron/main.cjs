@@ -161,7 +161,7 @@ function updateTray(state) {
       : state.accounts.length
         ? `${count}개 읽지 않음`
         : "계정을 연결해 주세요";
-  tray.setToolTip(`nuuasify · ${status}`);
+  tray.setToolTip(`nuuasify, ${status}`);
   tray.setTitle(errors ? "!" : "");
 }
 

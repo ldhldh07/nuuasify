@@ -136,7 +136,7 @@ test("403 distinguishes API permission errors from HTML access denial without cl
   for (const [contentType, expected] of [
     ["application/json", /계정 권한과 토큰 범위/],
     ["application/problem+json", /계정 권한과 토큰 범위/],
-    ["text/html", /공유 오피스·게스트 Wi-Fi.*회사 Wi-Fi 또는 VPN/],
+    ["text/html", /공유 오피스, 게스트 Wi-Fi.*회사 Wi-Fi 또는 VPN/],
   ]) {
     const providers = createProviders(async () => new Response("secret-server-body", {
       status: 403,

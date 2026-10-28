@@ -3,9 +3,9 @@ const notifications = [
     id: 1,
     product: 'jira',
     icon: 'J',
-    source: 'JIRA · DEMO-284',
+    source: 'JIRA, DEMO-284',
     title: '결제 내역 화면이 나에게 할당됐어요',
-    preview: '수용 기준 3개 · 마감 오늘',
+    preview: '수용 기준 3개, 마감 오늘',
     time: '2m',
     priority: true,
     read: false,
@@ -14,7 +14,7 @@ const notifications = [
     id: 2,
     product: 'gitlab',
     icon: 'GL',
-    source: 'GITLAB · EXAMPLE-WEB',
+    source: 'GITLAB, EXAMPLE-WEB',
     title: '샘플 리뷰어님이 MR !842 리뷰를 요청했어요',
     preview: 'refactor: split reservation query hooks',
     time: '8m',
@@ -25,7 +25,7 @@ const notifications = [
     id: 4,
     product: 'confluence',
     icon: 'C',
-    source: 'CONFLUENCE · OFFICE',
+    source: 'CONFLUENCE, OFFICE',
     title: '프로젝트 설치 가이드가 업데이트됐어요',
     preview: 'pnpm 9.15.9 및 Nexus 인증 절차 추가',
     time: '32m',
@@ -36,7 +36,7 @@ const notifications = [
     id: 5,
     product: 'jira',
     icon: 'J',
-    source: 'JIRA · DEMO-276',
+    source: 'JIRA, DEMO-276',
     title: '디자인 QA 댓글 2개가 추가됐어요',
     preview: '모바일 간격 및 빈 상태 카피 확인',
     time: '1h',
@@ -166,7 +166,7 @@ if (window.nuuasify) {
     .getRuntime()
     .then(({ appVersion, electronVersion }) => {
       const runtimeVersion = document.querySelector('#runtimeVersion');
-      if (runtimeVersion) runtimeVersion.textContent = `v${appVersion} · E${electronVersion}`;
+      if (runtimeVersion) runtimeVersion.textContent = `v${appVersion}, E${electronVersion}`;
     })
     .catch(() => {
       // Runtime metadata is decorative; the inbox remains usable without it.

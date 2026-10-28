@@ -327,10 +327,6 @@ h2 {
   color: var(--color-text-muted);
   font-size: 9px;
 }
-.welcome-products span + span:before {
-  content: "·";
-  margin-right: 5px;
-}
 .account-header {
   height: 34px;
   display: flex;

@@ -42,7 +42,7 @@ test("search/read/product filters compose without mixing accounts", () => {
 });
 test("disconnected/demo/failed states never claim successful synchronization", () => {
   assert.equal(syncLabel({ accounts: [], online: true }), "연결된 계정 없음");
-  assert.equal(syncLabel({}, true), "데모 · 샘플 알림");
+  assert.equal(syncLabel({}, true), "데모, 샘플 알림");
   assert.equal(
     syncLabel({ accounts: [{ error: "denied" }], online: true }),
     "연결 확인 필요",

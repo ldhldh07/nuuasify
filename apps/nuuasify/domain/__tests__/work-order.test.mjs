@@ -24,3 +24,12 @@ test("Ready for Merge is awaiting next steps, not active work or completion guid
   assert.equal(workGroup({issue:{status:"Ready for Merge",statusCategory:"indeterminate"},followUp:{}}), "awaiting-next-step");
   assert.equal(workGroup({issue:{status:"Not Ready for Merge",statusCategory:"indeterminate"}}), "in-progress");
 });
+
+test("Dev deployment remains ongoing in a distinct group, respecting workflow handoff", () => {
+  const issue = { status: "진행중", statusCategory: "indeterminate", deploymentStatus: "Dev 배포" };
+  assert.equal(workGroup({ issue, followUp: {} }), "dev-deployed");
+  assert.equal(issue.status, "진행중");
+  assert.equal(workGroup({ issue: { ...issue, deploymentStatus: null } }), "in-progress");
+  assert.equal(workGroup({ issue: { ...issue, status: "Ready for Merge" } }), "awaiting-next-step");
+  assert.equal(workGroup({ issue: { ...issue, statusCategory: "done" } }), "other");
+});

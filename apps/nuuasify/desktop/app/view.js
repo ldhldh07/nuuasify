@@ -96,7 +96,7 @@ class AppView {
     markAll.disabled = model.markAllRead.disabled;
     markAll.setAttribute("aria-busy", String(model.markAllRead.busy));
     markAll.innerHTML = `${icon("mark-read")}<span>${model.markAllRead.busy ? "처리 중…" : "전체 읽음"}</span>`;
-    markAll.title = `검색·필터와 관계없이 불러온 미읽음 알림 ${model.markAllRead.count}개를 읽음 처리`;
+    markAll.title = `검색, 필터와 관계없이 불러온 미읽음 알림 ${model.markAllRead.count}개를 읽음 처리`;
     markAll.setAttribute("aria-label", markAll.title);
     for (const button of document.querySelectorAll("[data-view]")) {
       const isCurrent = button.dataset.view === model.view;

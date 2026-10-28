@@ -17,7 +17,7 @@ function pageModel(state, snapshot, now) {
     case "settings": return { settings: state.live.settings, openAtLogin: state.live.openAtLogin, cliInstallation: state.cliInstallation };
     case "accounts": return state.live.accounts.map(account => ({
       id: account.id, name: account.name, initial: account.name?.slice(0, 1).toUpperCase() || "N",
-      serviceName: account.provider === "atlassian" ? "Atlassian · Jira / Confluence" : "GitLab",
+      serviceName: account.provider === "atlassian" ? "Atlassian, Jira / Confluence" : "GitLab",
       host: new URL(account.baseUrl).host, error: account.error,
       storageLabel: account.storage === "session" ? "종료 시 연결 해제" : "이 Mac에 안전하게 저장됨",
       syncLabel: account.lastSyncAt ? `${timeAgo(account.lastSyncAt, now)} 동기화` : "첫 동기화 대기 중",

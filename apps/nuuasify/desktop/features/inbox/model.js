@@ -40,8 +40,8 @@ export function groupNotifications(accounts, items) {
   });
 }
 export function syncLabel(snapshot, demo = false, now = 0) {
-  if (demo) return "데모 · 샘플 알림";
-  if (!snapshot.online) return "오프라인 · 이전 알림 표시";
+  if (demo) return "데모, 샘플 알림";
+  if (!snapshot.online) return "오프라인, 이전 알림 표시";
   if (!snapshot.accounts.length) return "연결된 계정 없음";
   if (snapshot.accounts.some((account) => account.syncing)) return "동기화 중…";
   if (snapshot.accounts.some((account) => account.error))

@@ -1,9 +1,9 @@
 {
   "name": "nuuasify-desktop",
   "productName": "nuuasify",
-  "version": "0.12.23",
+  "version": "0.12.24",
   "private": true,
-  "description": "NUUA 업무를 위한 Jira·Confluence·GitLab 메뉴바 인박스",
+  "description": "NUUA 업무를 위한 Jira, Confluence, GitLab 메뉴바 인박스",
   "main": "electron/main.cjs",
   "scripts": {
     "start": "electron .",

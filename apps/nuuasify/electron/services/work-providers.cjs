@@ -55,6 +55,7 @@ function normalizedIssue(row, account, reference, origins = []) {
     watching: fields.watches?.isWatching === true, referenceKnown: reference.known,
     priority: fields.priority?.name || "", updatedAt: fields.updated || "",
     url: safeUrl(`https://${account.siteHostname}/browse/${row.key}`),
+    deploymentStatus: reference.deploymentId && typeof fields[reference.deploymentId]?.value === "string" ? fields[reference.deploymentId].value.slice(0, 200) : null,
     parent,
     hasChildren: (Array.isArray(fields.subtasks) && fields.subtasks.length > 0) || fields.issuetype?.hierarchyLevel > 0,
     links: documentLinks(fields.description),
@@ -73,7 +74,9 @@ function createWorkProvider(request) {
       if (!Array.isArray(fields)) throw new Error("Jira 관계 필드를 확인하지 못했어요.");
       const ids = fields.filter(field => /참조/.test(field.name || "") && /^customfield_\d+$/.test(field.id)
         && (field.schema?.type === "user" || (field.schema?.type === "array" && field.schema?.items === "user"))).map(field => field.id);
-      const result = { ids, known: true, at: Date.now() };
+      const deploymentFields = fields.filter(field => /^배포\s*상태$/.test(field.name || "") && /^customfield_\d+$/.test(field.id));
+      const deploymentId = deploymentFields.length === 1 ? deploymentFields[0].id : null;
+      const result = { ids, deploymentId, known: true, at: Date.now() };
       referenceFields.set(account.siteCloudId, result);
       return result;
     } catch (cause) {
@@ -89,7 +92,7 @@ function createWorkProvider(request) {
     let nextPageToken;
     let truncated = false;
     for (let page = 0; page < MAX_PAGES; page++) {
-      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "parent", "subtasks", "issuetype", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids].join(",") });
+      const params = new URLSearchParams({ jql, maxResults: "100", fields: ["summary", "parent", "subtasks", "issuetype", "status", "assignee", "reporter", "watches", "priority", "updated", "description", ...reference.ids, ...[reference.deploymentId].filter(Boolean)].join(",") });
       if (nextPageToken) params.set("nextPageToken", nextPageToken);
       const result = await request(account, `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/search/jql?${params}`, { baseUrl: "https://api.atlassian.com" });
       if (!Array.isArray(result?.issues)) throw new Error("Jira 업무 응답 형식이 예상과 달라요.");
@@ -223,7 +226,7 @@ function createWorkProvider(request) {
   work.context = async (account, key, context = {}) => {
     if (account.provider !== "atlassian" || !/^[A-Z][A-Z0-9_]{0,49}-\d{1,15}$/.test(key)) throw new Error("올바른 Jira 계정과 티켓 키가 필요해요.");
     const reference = await references(account);
-    const fields = ["summary","parent","subtasks","issuetype","status","assignee","reporter","watches","priority","updated","description",...reference.ids].join(",");
+    const fields = ["summary","parent","subtasks","issuetype","status","assignee","reporter","watches","priority","updated","description",...reference.ids, ...[reference.deploymentId].filter(Boolean)].join(",");
     const root = `/ex/jira/${encodeURIComponent(account.siteCloudId)}/rest/api/3/issue/${encodeURIComponent(key)}`;
     const row = await request(account, `${root}?${new URLSearchParams({fields})}`, {baseUrl:"https://api.atlassian.com"});
     if (row?.key !== key || !row.fields) throw new Error("요청한 Jira 티켓의 응답을 확인하지 못했어요.");

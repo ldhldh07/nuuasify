@@ -16,6 +16,7 @@ const uiOnly=process.env.NUUASIFY_SMOKE_UI_ONLY === "1";
 if (uiOnly && process.env.NUUASIFY_MIGRATION_FIXTURE) throw new Error("UI-only smoke cannot verify an encryption migration fixture.");
 const compatibility = JSON.parse(await fs.readFile(path.join(root,"identity.json"),"utf8"));
 let app;
+let nativeFocusVerified = false;
 const executablePath =
   process.env.NUUASIFY_SMOKE_EXECUTABLE || require("electron");
 const args = process.env.NUUASIFY_SMOKE_EXECUTABLE ? [] : [root];
@@ -357,7 +358,7 @@ try {
   await page.locator("#allNotificationsButton").click();
   await page.screenshot({ path: path.join(output, "13-inbox-view-modes.png") });
   await page
-    .getByRole("button", { name: /검색·필터와 관계없이 불러온 미읽음 알림/ })
+    .getByRole("button", { name: /검색, 필터와 관계없이 불러온 미읽음 알림/ })
     .click();
   assert.equal(await page.locator(".notification.read").count(), 5);
   assert.equal(await page.locator("#markAllButton").isDisabled(), true);
@@ -483,7 +484,7 @@ try {
   assert.equal(await page.locator("#content img").count(), 0);
   assert.match(await page.locator(".notification-title").innerText(), /<img/);
   assert.match(await page.locator("#syncStatus").innerText(), /오프라인/);
-  assert.match(await page.locator("#content .error-message").innerText(), /^GitLab · /);
+  assert.match(await page.locator("#content .error-message").innerText(), /^GitLab, /);
   await page.screenshot({ path: path.join(output, "05-offline-error.png") });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:changed", {
     accounts: [{ id: "unavailable", name: "Test", provider: "gitlab", error: "서비스에 연결할 수 없어요." }],
@@ -555,11 +556,11 @@ try {
     globalThis.bundleOpened = [];
     const now = Date.now();
     globalThis.bundleFixture = {
-      accounts: [{ id: "bundle-test", name: "테스트 사용자 · Atlassian", provider: "atlassian", baseUrl: "https://home.atlassian.com", lastSyncAt: now }],
+      accounts: [{ id: "bundle-test", name: "테스트 사용자, Atlassian", provider: "atlassian", baseUrl: "https://home.atlassian.com", lastSyncAt: now }],
       notifications: [0, 2, 4, 31].map((seconds, i) => ({
         id: `comment-${i}`, accountId: "bundle-test", product: "jira", actorName: "샘플 작성자",
         eventType: "comment", category: "work", subjectTitle: "예제 화면 필드 반영",
-        title: "샘플 작성자 님이 업무 항목에 댓글을 추가했습니다", description: "샘플 작성자 · 예제 화면 필드 반영",
+        title: "샘플 작성자 님이 업무 항목에 댓글을 추가했습니다", description: "샘플 작성자, 예제 화면 필드 반영",
         url: `https://team.example.invalid/browse/DEMO-2424?focusedCommentId=${i}`,
         timestamp: new Date(now - 60000 + seconds * 1000).toISOString(), read: i === 1,
       })), online: true,
@@ -588,7 +589,7 @@ try {
   await jiraService.click();
   assert.equal(await page.locator(".bundle-summary").count(), 1);
   assert.equal(await page.locator(".notification:visible").count(), 2);
-  assert.match(await page.locator(".bundle-title").innerText(), /DEMO-2424 · 댓글 3개/);
+  assert.match(await page.locator(".bundle-title").innerText(), /DEMO-2424, 댓글 3개/);
   assert.match(await page.locator(".bundle-note").innerText(), /읽지 않음 2개/);
   await page.screenshot({ path: path.join(output, "08-nuua-comment-bundle.png") });
   assert.equal(await page.locator('.bundle-children').first().evaluate(el=>getComputedStyle(el).borderLeftWidth), '0px');
@@ -713,7 +714,7 @@ try {
   assert.equal(await page.locator(".work-tabs .skeleton-count").count(),0);
   assert.equal(await page.locator("#inboxModes").isHidden(), true);
   assert.equal(await page.locator("#unreadButton").isDisabled(), true);
-  assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  assert.doesNotMatch(await page.locator(".workboard").innerText(), /리뷰 지정, 상태 미확인/);
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.orderOriginalIssues = globalThis.workFixture.accounts[0].issues;
     const base = globalThis.orderOriginalIssues[0];
@@ -724,14 +725,23 @@ try {
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await waitFor(() => page.locator('.work-status-group').count().then(n => n === 3), 'my work status groups');
-  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['배포·검증 확인 1', '진행 중 1', '할 일·백로그 1']);
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['배포 및 검증 확인 1', '진행 중 1', '할 일 / 백로그 1']);
   await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
   await app.evaluate(({ BrowserWindow }) => {
+    globalThis.workFixture.accounts[0].issues[0].deploymentStatus = "Dev 배포";
+    BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
+  });
+  await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).waitFor();
+  assert.equal(await page.locator('.work-followup').count(), 0);
+  assert.match(await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).innerText(), /배포 상태: Dev 배포/);
+  await page.getByRole('region', { name: '진행 중 (Dev 배포)', exact: true }).screenshot({ path: path.join(output, "dev-deployed-work.png") });
+  await app.evaluate(({ BrowserWindow }) => {
+    delete globalThis.workFixture.accounts[0].issues[0].deploymentStatus;
     globalThis.workFixture.accounts[0].issues[0].status = "Ready for Release";
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
   await waitFor(() => page.locator('.work-awaiting-next-step').count().then(n => n === 1), 'release-ready work remains in my work');
-  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['진행 중 1', '할 일·백로그 1', '후속 절차 대기 1']);
+  assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['진행 중 1', '할 일 / 백로그 1', '후속 절차 대기 1']);
   assert.equal(await page.locator('.work-awaiting-next-step .work-card').isVisible(), true);
   assert.equal(await page.locator('.work-awaiting-next-step .work-status.awaiting-next-step').innerText(), 'Ready for Release');
   assert.equal(await page.locator('.work-followup').count(), 0);
@@ -754,7 +764,7 @@ try {
   });
   const childToggle = page.locator('[data-work-children]');
   await waitFor(() => childToggle.count().then(n => n === 1), 'children summary');
-  assert.equal(await childToggle.innerText(), '하위 작업 2개 · 1개 완료');
+  assert.equal(await childToggle.innerText(), '하위 작업 2개, 1개 완료');
   assert.equal(await page.locator('.work-children-list').isVisible(), false);
   assert.equal(await page.locator('.work-children-progress').getAttribute('value'), '1');
   assert.equal(await page.locator('.work-children-progress').getAttribute('max'), '2');
@@ -818,7 +828,7 @@ try {
   assert.equal(tabMotion.length,2);assert.notEqual(tabMotion[0],tabMotion[1]);
   await assertSegmentIndicator(page);
   assert.equal(await page.locator(".work-card").count(),2);
-  assert.match(await page.locator(".workboard").innerText(), /리뷰 지정 · 상태 미확인/);
+  assert.match(await page.locator(".workboard").innerText(), /리뷰 지정, 상태 미확인/);
   assert.doesNotMatch(await page.locator(".workboard").innerText(), /Historical MR/);
   await page.screenshot({path:path.join(output,"15-review-requests.png")});
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -960,14 +970,14 @@ try {
     globalThis.workFixture.accounts[1].error = "업무 조회 권한을 확인해 주세요.";
     BrowserWindow.getAllWindows()[0].webContents.send("nuuasify:work-changed", globalThis.workFixture);
   });
-  await page.getByText(/GitLab 업무 · 업무 조회 권한/).waitFor();
+  await page.getByText(/GitLab 업무, 업무 조회 권한/).waitFor();
   await workCard.getByRole("link",{name:"Jira 열기 ↗",exact:true}).click();
   assert.equal((await app.evaluate(()=>globalThis.workOpened)).at(-1),"https://team.example.invalid/browse/DEMO-2424");
   assert.equal(await app.evaluate(() => globalThis.bundleWrites.length), writesBeforeWork);
   assert.equal(await page.locator(".work-card").count(), 3);
   await page.screenshot({ path: path.join(output, "11-work-partial-error.png") });
   assert.equal(await workCard.locator('.work-main-mrs + .work-followup').count(), 1);
-  assert.match(await workCard.locator('.work-followup').innerText(), /배포·검증 진행 상황/);
+  assert.match(await workCard.locator('.work-followup').innerText(), /배포 및 검증 진행 상황/);
   await page.screenshot({ path: path.join(output, "post-merge-guidance.png") });
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues[0].statusCategory = "done";
@@ -989,7 +999,7 @@ try {
   });
   await waitFor(() => workCard.locator('.work-main-mrs').count().then(count => count === 0), 'closed MR leaves main area');
   const closedToggle = workCard.locator('.work-reference-toggle');
-  assert.match(await closedToggle.innerText(), /참고 · 닫힌 MR/);
+  assert.match(await closedToggle.innerText(), /참고 및 닫힌 MR/);
   if (await closedToggle.getAttribute('aria-expanded') === 'false') await closedToggle.click();
   const closedWork = workCard.locator('.work-reference-list [data-mr-relationship="work"]');
   assert.match(await closedWork.innerText(), /닫힘/);
@@ -1074,12 +1084,19 @@ try {
     app.emit("second-instance", {}, [], process.cwd());
   });
   await waitFor(async () => (await page.locator("#viewTitle").innerText()) === "알림", "new arrival redirects on next open");
-  await page.getByRole("button", { name: "설정", exact: true }).click();
-  await app.evaluate(({ BrowserWindow, app }) => {
-    BrowserWindow.getAllWindows()[0].hide();
-    app.emit("second-instance", {}, [], process.cwd());
-  });
-  assert.equal(await page.locator("#viewTitle").innerText(), "설정");
+  await app.evaluate(({ app, BrowserWindow }) => { app.focus({ steal: true }); BrowserWindow.getAllWindows()[0].focus(); });
+  nativeFocusVerified = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused());
+  if (!uiOnly || nativeFocusVerified) {
+    await waitFor(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()), "inbox is actively observed before navigating away");
+    await page.evaluate(() => window.nuuasify.getState());
+    await page.getByRole("button", { name: "설정", exact: true }).click();
+    await app.evaluate(({ BrowserWindow, app }) => {
+      BrowserWindow.getAllWindows()[0].hide();
+      app.emit("second-instance", {}, [], process.cwd());
+    });
+    assert.equal(await page.locator("#viewTitle").innerText(), "설정");
+    nativeFocusVerified = true;
+  }
   await app.close();
   page = await launch();
   await page.getByRole("button", { name: "설정", exact: true }).click();
@@ -1089,6 +1106,8 @@ try {
       .isChecked(),
     true,
   );
+  await app.evaluate(({ BrowserWindow }) => { globalThis.testPopup = BrowserWindow.getAllWindows()[0]; });
+  if (!uiOnly || nativeFocusVerified) {
   await app.evaluate(async ({ BrowserWindow }) => {
     const popup = BrowserWindow.getAllWindows()[0];
     globalThis.testPopup = popup;
@@ -1132,6 +1151,7 @@ try {
     "blur hides window",
   );
   await app.evaluate(() => globalThis.testOtherWindow.close());
+  }
   const crashLogOffset = (await fs.readFile(env.NUUASIFY_DIAGNOSTIC_LOG, "utf8")).length;
   const rendererCrashed = page.waitForEvent("crash");
   await app.evaluate(({ app }) => {
@@ -1163,6 +1183,8 @@ try {
     JSON.stringify(
       {
         passed: true,
+        nativeFocusVerified,
+        skipped: nativeFocusVerified ? [] : ["native focus-dependent inbox acknowledgement", "blur hide", "keep-on-blur"],
         executablePath,
         appVersion: identity.appVersion,
         displayName,
@@ -1196,7 +1218,7 @@ try {
           "MR title, state, deduplication and original MR links without provenance labels or comment buttons",
           "bottom collapse closes ticket notifications without remote writes",
           "work and pending reviews have separate tabs",
-          "native reopen preserves state unless a new arrival has not been observed in inbox",
+          ...(nativeFocusVerified ? ["native reopen preserves state unless a new arrival has not been observed in inbox"] : []),
           "role badges, Jira title/key links and conditional post-merge guidance",
           "cold count/list skeletons, partial work loading, cached refresh and reduced motion",
           "offline/error state",
@@ -1204,8 +1226,7 @@ try {
           "settings persistence",
           ...(!uiOnly ? ["macOS safeStorage"] : []),
           "Escape hide",
-          "blur hide",
-          "keep-on-blur",
+          ...(nativeFocusVerified ? ["blur hide", "keep-on-blur"] : []),
         ],
         rendererErrors: errors,
       },
