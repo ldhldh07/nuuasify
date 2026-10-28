@@ -6,12 +6,12 @@ import { isNotificationBundle } from "./model.js";
 export function createNotificationController({ api, store, notify }) {
   // 메인 프로세스는 계정마다 읽음 요청을 하나씩만 받으므로, 처리 중에 누른 요청은 버리지 않고 뒤에 잇는다.
   let readQueue = Promise.resolve();
-  function setPendingReads(keys, read) {
-    store.update(state => ({ pendingReads: new Map([...state.pendingReads, ...keys.map(key => [key, read])]) }));
+  function setPendingReads(keys, intent) {
+    store.update(state => ({ pendingReads: new Map([...state.pendingReads, ...keys.map(key => [key, intent])]) }));
   }
-  function clearPendingReads(keys, read) {
-    // 응답을 기다리는 동안 같은 알림을 다시 누른 경우 나중 요청의 값을 남긴다.
-    store.update(state => ({ pendingReads: new Map([...state.pendingReads].filter(([key, value]) => !keys.includes(key) || value !== read)) }));
+  function clearPendingReads(keys, intent) {
+    // 같은 read 값이어도 다른 요청이면 최신 임시 상태를 유지한다.
+    store.update(state => ({ pendingReads: new Map([...state.pendingReads].filter(([key, value]) => !keys.includes(key) || value !== intent)) }));
   }
   async function markRead(accountId, ids, read) {
     const state = store.getState();
@@ -22,7 +22,8 @@ export function createNotificationController({ api, store, notify }) {
     }
     const generation = state.accountGeneration;
     const keys = ids.map(id => notificationKey({ accountId, id }));
-    setPendingReads(keys, read);
+    const intent = { read };
+    setPendingReads(keys, intent);
     const request = readQueue.then(async () => {
       try {
         for (const offset of Array.from({ length: Math.ceil(ids.length / 1000) }, (_, index) => index * 1000)) {
@@ -31,7 +32,7 @@ export function createNotificationController({ api, store, notify }) {
           if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
         }
       } catch (cause) { notify(cause.message); }
-      finally { if (store.getState().accountGeneration === generation) clearPendingReads(keys, read); }
+      finally { if (store.getState().accountGeneration === generation) clearPendingReads(keys, intent); }
     });
     readQueue = request;
     return request;

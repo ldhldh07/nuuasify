@@ -5,7 +5,7 @@ export function currentSnapshot(state) {
   if (state.demo) return state.demo;
   if (!state.pendingReads?.size) return state.live;
   return { ...state.live, notifications: state.live.notifications.map(item => {
-    const read = state.pendingReads.get(notificationKey(item));
+    const read = state.pendingReads.get(notificationKey(item))?.read;
     return read === undefined || read === item.read ? item : { ...item, read };
   }) };
 }
