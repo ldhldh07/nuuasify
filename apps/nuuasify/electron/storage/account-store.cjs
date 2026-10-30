@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { defaultNotificationRules, validateNotificationRules } = require("../services/notification-rules.cjs");
+const { defaultNotificationRules, upgradeDefaultNotificationRules, validateNotificationRules } = require("../services/notification-rules.cjs");
 
 const DEFAULT_SETTINGS = Object.freeze({
   keepWindowOnBlur: false,
@@ -25,13 +25,7 @@ class AccountStore {
       ? JSON.parse(fs.readFileSync(this.file, "utf8"))
       : { accounts: [], settings: { ...DEFAULT_SETTINGS } };
     this.data.settings = { ...DEFAULT_SETTINGS, ...this.data.settings };
-    const defaults = defaultNotificationRules();
-    this.data.settings.notificationRules = this.data.settings.notificationRules.map(rule => {
-      const current = defaults.find(entry => entry.id === rule.id);
-      const previous = current && { ...current, titleTemplate: current.titleTemplate.replace("${actor}님이", "${actor} 님이") };
-      return previous && Object.entries(previous).every(([key, value]) => rule[key] === value)
-        ? { ...rule, titleTemplate: current.titleTemplate } : rule;
-    });
+    this.data.settings.notificationRules = upgradeDefaultNotificationRules(this.data.settings.notificationRules);
   }
 
   accounts() {
@@ -116,7 +110,7 @@ class AccountStore {
   }
 
   settings() {
-    return { ...this.data.settings, notificationRules: this.data.settings.notificationRules.map(rule => ({ ...rule })) };
+    return { ...this.data.settings, notificationRules: structuredClone(this.data.settings.notificationRules) };
   }
 
   updateSettings(patch) {

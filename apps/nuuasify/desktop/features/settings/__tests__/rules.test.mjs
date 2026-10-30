@@ -60,3 +60,15 @@ test("editor escapes sample, patterns, preview and errors and has native labels 
   assert.match(markup, /role="alert">&lt;bad&gt;/);
   assert.match(markup, /readonly/);
 });
+
+
+test("actor-filter preview exposes captured subject and escaped hidden reason without saving settings", async () => {
+  const { store, controller } = fixture();
+  const rules = defaultNotificationRules(); rules[0].actorFilter = { mode: "blocklist", names: ["Writer"] };
+  await controller.previewCommentRules({ rulesText: JSON.stringify(rules), sampleText: sample });
+  assert.equal(store.getState().commentRuleEditor.preview.hidden, true);
+  assert.equal(store.getState().live.settings.notificationRules[0].actorFilter, undefined);
+  const markup = renderSettings({ settings: store.getState().live.settings, cliInstallation: {}, commentRuleEditor: store.getState().commentRuleEditor });
+  assert.match(markup, /숨김: Writer/); assert.match(markup, /숨김 명단에 포함/);
+  assert.match(markup, /allowlist/); assert.match(markup, /내 활동 숨기기가 우선/);
+});

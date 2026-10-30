@@ -5,14 +5,26 @@ const { createHash } = require("node:crypto");
 
 const DEFAULT_RULES = Object.freeze([
   { id: "gitlab-merge-request", name: "GitLab MR 티켓 언급", enabled: true,
-    pattern: "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$",
-    flags: "s", titleTemplate: "${actor}님이 MR에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
+    pattern: "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+    flags: "s", titleTemplate: "${actor}님이 MR에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project}\n${branch}" },
   { id: "gitlab-commit", name: "GitLab 커밋 티켓 언급", enabled: true,
-    pattern: "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$",
-    flags: "s", titleTemplate: "${actor}님이 커밋에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
+    pattern: "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+    flags: "s", titleTemplate: "${actor}님이 커밋에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project}\n${branch}" },
 ].map(rule => Object.freeze(rule)));
 
 const defaultNotificationRules = () => DEFAULT_RULES.map(rule => ({ ...rule }));
+
+function upgradeDefaultNotificationRules(rules) {
+  return rules.map(rule => {
+    const current = DEFAULT_RULES.find(entry => entry.id === rule.id);
+    if (!current) return rule;
+    const legacy = { ...current, pattern: current.pattern.replace("(?: on branch (?<branch>[^\\r\\n]+))?", " on branch (?<branch>[^\\r\\n]+)"),
+      descriptionTemplate: "${title} / ${project} / ${branch}" };
+    const normalized = { ...rule, titleTemplate: rule.titleTemplate?.replace("${actor} 님이", "${actor}님이") };
+    return [current, legacy].some(previous => Object.keys(normalized).length === Object.keys(previous).length
+      && Object.entries(previous).every(([key, value]) => normalized[key] === value)) ? { ...current } : rule;
+  });
+}
 const variables = template => [...template.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(match => match[1]);
 
 function compileRules(value = defaultNotificationRules()) {
@@ -35,6 +47,14 @@ function compileRules(value = defaultNotificationRules()) {
     catch (cause) { throw new Error(`${rule.name}: 패턴을 확인해 주세요. ${cause.message}`); }
     if (pattern.groupCount() > 24) throw new Error(`${rule.name}: 캡처 그룹은 최대 24개까지 사용할 수 있어요.`);
     const names = pattern.namedGroups();
+    if (input.actorFilter !== undefined) {
+      const filter = input.actorFilter;
+      if (!filter || !["all", "blocklist", "allowlist"].includes(filter.mode) || !Array.isArray(filter.names) || filter.names.length > 50
+        || filter.names.some(name => typeof name !== "string" || !name.trim() || name.length > 80))
+        throw new Error(`${rule.name}: actorFilter에는 mode와 최대 50개의 이름(각 80자 이내)을 지정해 주세요.`);
+      if (filter.mode !== "all" && !Object.hasOwn(names, "actor")) throw new Error(`${rule.name}: 이름 필터에는 actor 캡처 그룹이 필요해요.`);
+      rule.actorFilter = { mode: filter.mode, names: [...new Set(filter.names.map(name => name.trim().normalize("NFC")))] };
+    }
     for (const variable of variables(rule.titleTemplate + rule.descriptionTemplate)) {
       if (!["actor", "issue"].includes(variable) && !Object.hasOwn(names, variable)) throw new Error(`${rule.name}: ${variable} 변수가 패턴에 없어요.`);
     }
@@ -56,8 +76,16 @@ function formatComment(text, compiled, context = {}) {
     const groups = { actor: context.actorName || "", issue: context.subjectTitle || "", ...matcher.getNamedGroups() };
     const expand = template => template.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => Object.hasOwn(groups, name) ? String(groups[name] ?? "") : "").trim();
     const title = expand(rule.titleTemplate).slice(0, 240);
+    const result = { title, description: expand(rule.descriptionTemplate).slice(0, 1200), commentRuleId: rule.id };
+    const filter = rule.actorFilter;
+    const actor = String(matcher.getNamedGroups().actor ?? "").trim().normalize("NFC");
+    if (filter && filter.mode !== "all") {
+      const listed = filter.names.includes(actor);
+      if (filter.mode === "blocklist" ? listed : !listed)
+        return { ...result, hidden: true, matchedActor: actor, hiddenReason: filter.mode };
+    }
     if (!title) continue;
-    return { title, description: expand(rule.descriptionTemplate).slice(0, 1200), commentRuleId: rule.id };
+    return result;
   }
   return null;
 }
@@ -78,17 +106,17 @@ function createNotificationFormatter() {
       results.clear();
       try { compiled = compileRules(rules); } catch { compiled = []; }
     }
-    return items.map(item => {
-      if (item.product !== "jira" || !item.commentText) return item;
+    return items.flatMap(item => {
+      if (item.product !== "jira" || !item.commentText) return [item];
       const key = createHash("sha256").update(JSON.stringify([item.accountId, item.id, item.commentText, item.actorName, item.subjectTitle])).digest("hex");
       let result = results.get(key);
       if (result === undefined) result = formatComment(item.commentText, compiled, item);
       results.delete(key);
       if (results.size >= 256) results.delete(results.keys().next().value);
       results.set(key, result);
-      return result ? { ...item, ...result } : item;
+      return result?.hidden ? [] : [result ? { ...item, ...result } : item];
     });
   };
 }
 
-module.exports = { defaultNotificationRules, validateNotificationRules, previewNotificationRules, createNotificationFormatter };
+module.exports = { defaultNotificationRules, upgradeDefaultNotificationRules, validateNotificationRules, previewNotificationRules, createNotificationFormatter };

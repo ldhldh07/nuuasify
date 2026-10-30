@@ -162,3 +162,20 @@ test("old default author spacing upgrades without rewriting custom rules or disa
   fs.writeFileSync(store.file, JSON.stringify({ accounts: [], settings: { notificationRules: custom } }));
   assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, custom);
 });
+
+test("legacy branch-required defaults upgrade while customized patterns and actor lists persist independently", t => {
+  const { store, directory, encryption } = fixture(t);
+  const defaults = store.settings().notificationRules;
+  const legacy = { ...defaults[0], pattern: "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$", descriptionTemplate: "${title} / ${project} / ${branch}" };
+  fs.writeFileSync(store.file, JSON.stringify({ accounts: [], settings: { notificationRules: [legacy] } }));
+  assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, [defaults[0]]);
+  const custom = { ...legacy, actorFilter: { mode: "blocklist", names: ["Writer"] } };
+  store.updateSettings({ notificationRules: [custom] });
+  custom.actorFilter.names.push("not saved");
+  const returned = store.settings(); returned.notificationRules[0].actorFilter.names.push("not saved either");
+  const reopened = new AccountStore(directory, encryption);
+  assert.deepEqual(reopened.settings().notificationRules[0].actorFilter.names, ["Writer"]);
+  assert.equal(reopened.settings().notificationRules[0].pattern, legacy.pattern);
+  assert.throws(() => reopened.updateSettings({ notificationRules: [{ ...legacy, actorFilter: { mode: "unknown", names: [] } }] }));
+  assert.deepEqual(reopened.settings().notificationRules[0].actorFilter.names, ["Writer"]);
+});

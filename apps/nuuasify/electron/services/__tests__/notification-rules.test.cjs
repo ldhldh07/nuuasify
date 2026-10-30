@@ -9,7 +9,7 @@ test("default MR and commit rules handle linked and copied comments while retain
   const rules = defaultNotificationRules();
   const result = previewNotificationRules(rules, mr);
   assert.equal(result.title, "Writer님이 MR에서 이 티켓을 언급했습니다");
-  assert.equal(result.description, "Draft: fix(app): 추가 운전자 1명 / Team / App / fix/example");
+  assert.equal(result.description, "Draft: fix(app): 추가 운전자 1명 / Team / App\nfix/example");
   const commit = previewNotificationRules(rules, "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): 추가 운전자 1명");
   assert.equal(commit.title, "Writer님이 커밋에서 이 티켓을 언급했습니다");
   assert.equal(previewNotificationRules(rules, "일반적인 사람의 댓글"), null);
@@ -54,4 +54,51 @@ test("near-matching repeated input stays bounded and other products are untouche
   assert.equal(previewNotificationRules([rule], "a".repeat(3900) + "!"), null);
   const gitlab = { ...item, product: "gitlab" };
   assert.equal(createNotificationFormatter()([gitlab])[0], gitlab);
+});
+
+test("MR and commit comments without branch match linked authors even when Jira's actor differs", () => {
+  for (const kind of ["a commit", "a merge request"]) {
+    const result = previewNotificationRules(defaultNotificationRules(), `Writer (https://gitlab.example/writer) mentioned this issue in ${kind} (https://gitlab.example/commit/123) of Team / App (https://gitlab.example/app):\n\ntest: Sample`);
+    assert.match(result.title, /^Writer님이 /);
+    assert.equal(result.description, "test: Sample / Team / App");
+  }
+  const value = createNotificationFormatter()([{ ...item, actorName: "Integration user", actorId: "bot", commentText: "Writer mentioned this issue in a commit of Team / App:\ntest: Sample" }])[0];
+  assert.match(value.title, /^Writer님이 커밋/);
+  assert.equal(value.actorId, "bot");
+});
+
+test("per-rule actor lists use captured names and first-match hiding with cache-safe restoration", () => {
+  const rules = defaultNotificationRules();
+  rules[0].actorFilter = { mode: "blocklist", names: [" Writer ", "Writer"] };
+  const format = createNotificationFormatter();
+  const input = { ...item, actorName: "Integration user" };
+  assert.deepEqual(format([input], rules), []);
+  assert.equal(previewNotificationRules(rules, mr).hiddenReason, "blocklist");
+  assert.equal(previewNotificationRules(rules, mr).matchedActor, "Writer");
+  assert.equal(validateNotificationRules(rules)[0].actorFilter.names.length, 1);
+  rules[0].actorFilter.names = ["Other"];
+  assert.equal(format([{ ...input, read: true }], rules)[0].read, true);
+  assert.equal(input.read, false);
+  rules[0].actorFilter.mode = "allowlist";
+  assert.deepEqual(format([input], rules), []);
+  rules[0].actorFilter.names = ["Writer"];
+  assert.equal(format([input], rules)[0].url, item.url);
+  rules[0].actorFilter.names = [];
+  assert.deepEqual(format([input], rules), []);
+  rules[0].actorFilter.mode = "all";
+  assert.equal(format([input], rules).length, 1);
+  assert.equal(format([{ ...input, commentText: "ordinary comment" }], rules).length, 1);
+  assert.equal(format([{ ...input, product: "gitlab" }], rules).length, 1);
+});
+
+test("name matching is full, case-sensitive and NFC-normalized and invalid filters are rejected", () => {
+  const rule = { ...defaultNotificationRules()[0], actorFilter: { mode: "blocklist", names: ["가"] } };
+  const text = mr.replace("Writer", "가".normalize("NFD"));
+  assert.equal(previewNotificationRules([rule], text).hidden, true);
+  rule.actorFilter.names = ["Writ", "writer"];
+  assert.equal(previewNotificationRules([rule], mr).hidden, undefined);
+  for (const filter of [null, {}, { mode: "bad", names: [] }, { mode: "blocklist", names: "Writer" }, { mode: "blocklist", names: [""] }, { mode: "blocklist", names: ["x".repeat(81)] }, { mode: "blocklist", names: Array(51).fill("x") }])
+    assert.throws(() => validateNotificationRules([{ ...rule, actorFilter: filter }]), /actorFilter/);
+  assert.throws(() => validateNotificationRules([{ ...rule, pattern: "plain" }]), /actor 캡처/);
+  assert.equal(previewNotificationRules([{ ...rule, pattern: "^(?<actor>Writer)?x$", titleTemplate: "${actor}", descriptionTemplate: "", actorFilter: { mode: "allowlist", names: ["Writer"] } }], "x").hidden, true);
 });
