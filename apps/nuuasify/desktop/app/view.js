@@ -35,7 +35,7 @@ class AppView {
     const activeElement = document.activeElement;
     const shouldRestoreFocus = $("#content").contains(activeElement) || $("#inboxModes").contains(activeElement);
     const focusedKey = shouldRestoreFocus ? focusKey(activeElement) : null;
-    const focusPeers = focusedKey ? [...document.querySelectorAll("#content button, #content a, #content input, #content select, #content textarea, #inboxModes button")].filter(element => focusKey(element) === focusedKey) : [];
+    const focusPeers = focusedKey ? [...document.querySelectorAll("#content button, #content a, #content input, #content select, #content textarea, #content summary, #inboxModes button")].filter(element => focusKey(element) === focusedKey) : [];
     const focusedIndex = focusPeers.indexOf(activeElement);
     const selection = typeof activeElement.selectionStart === "number" ? [activeElement.selectionStart, activeElement.selectionEnd, activeElement.selectionDirection] : null;
     this.#renderHeader(model);
@@ -45,7 +45,7 @@ class AppView {
     this.#renderNavigation(model);
     this.#renderPage(model);
     if (focusedKey && !activeElement.isConnected) {
-      const candidates = [...document.querySelectorAll("#content button, #content a, #content input, #content select, #content textarea, #inboxModes button")]
+      const candidates = [...document.querySelectorAll("#content button, #content a, #content input, #content select, #content textarea, #content summary, #inboxModes button")]
         .filter(element => focusKey(element) === focusedKey && !element.disabled && element.getClientRects().length);
       const target = candidates[Math.min(focusedIndex, candidates.length - 1)];
       target?.focus({ preventScroll: true });
@@ -117,7 +117,7 @@ class AppView {
     const $ = selector => document.querySelector(selector);
     if (this.#draftComposing && model.page.kind === this.#pageKind) return;
     this.#draftComposing = false;
-    const drafts = [...$("#content").querySelectorAll("textarea[data-preserve-draft]")].map(element => ({ id: element.id, key: element.dataset.draftKey, value: element.value, height: element.style.height }));
+    const drafts = [...$("#content").querySelectorAll("input[data-preserve-draft], select[data-preserve-draft], textarea[data-preserve-draft], details[data-preserve-draft]")].map(element => ({ id: element.id, key: element.dataset.draftKey, value: element.value, checked: element.checked, open: element.open, height: element.style.height }));
     const scrollTop = $("#content").scrollTop;
     const nextPageMarkup = PAGE_VIEWS[model.page.kind](model.page.model);
     const isInboxUpdate = model.page.kind === "inbox" && this.#pageKind === "inbox" && nextPageMarkup !== this.#pageMarkup;
@@ -125,7 +125,12 @@ class AppView {
     if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
     for (const draft of drafts) {
       const target = document.getElementById(draft.id);
-      if (target?.dataset.draftKey === draft.key) { target.value = draft.value; target.style.height = draft.height; }
+      if (target?.dataset.draftKey === draft.key) {
+        if (draft.value !== undefined) target.value = draft.value;
+        if (draft.checked !== undefined) target.checked = draft.checked;
+        if (draft.open !== undefined) target.open = draft.open;
+        target.style.height = draft.height;
+      }
     }
     this.#pageKind = model.page.kind;
     $("#content").scrollTop = scrollTop;
