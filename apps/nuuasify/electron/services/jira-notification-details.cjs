@@ -16,7 +16,7 @@ function createJiraNotificationDetails(request, plainText, now = Date.now) {
     if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
     const at = now();
     const hasUsableHistory = values.some(history => Number.isFinite(Date.parse(history.created))
-      && history.author.displayName && history.items.length);
+      && history.author.displayName && history.items.some(change => change.field));
     cache.set(identity, {
       at, values,
       expiresAt: at + (hasUsableHistory ? SUCCESS_CACHE_TTL_MS : EMPTY_CACHE_TTL_MS),

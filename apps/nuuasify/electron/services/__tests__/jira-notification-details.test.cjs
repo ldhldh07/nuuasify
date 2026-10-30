@@ -125,11 +125,12 @@ test("a newly delivered notification invalidates history even when its event pre
 });
 
 test("empty, malformed, and permission-denied histories still retry after two minutes", async () => {
-  for (const status of [null, "malformed", 403]) {
+  for (const status of [null, "malformed", "empty-field", 403]) {
     let time = at + 500, calls = 0;
     const enrich = createJiraNotificationDetails(async () => {
       calls++;
       if (status === "malformed") return { total: 1, values: [{}] };
+      if (status === "empty-field") return { total: 1, values: [{ ...history, items: [{ field: "" }] }] };
       if (status) throw Object.assign(new Error("denied"), { status });
       return { total: 0, values: [] };
     }, plainText, () => time);
