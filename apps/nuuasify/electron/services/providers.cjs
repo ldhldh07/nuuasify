@@ -1,77 +1,12 @@
 "use strict";
 const { createWorkProvider } = require("./work-providers.cjs");
-const { createJiraNotificationDetails } = require("./jira-notification-details.cjs");
+const { createNotificationFeed } = require("./notification-feed.cjs");
 
-const ATLASSIAN_URL = "https://home.atlassian.com";
 const COMPANY_HOSTNAME = "nuuainc.atlassian.net";
 const ME_QUERY = `query NuuasifyMe { me { user { accountId name picture } }
   tenantContexts(hostNames: ["${COMPANY_HOSTNAME}"]) { cloudId hostName }
 }`;
 const SITE_QUERY = `query NuuasifySite { tenantContexts(hostNames: ["${COMPANY_HOSTNAME}"]) { cloudId hostName } }`;
-const FEED_QUERY = `query NuuasifyNotifications($first: Int, $after: String, $site: String) {
-  notifications {
-    notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site) {
-      pageInfo { hasNextPage endCursor }
-      nodes { headNotification {
-        notificationId timestamp readState category
-        content { type message url entity { title url } path { title url } actor { displayName ari } }
-      } }
-    }
-  }
-}`;
-
-function validateAccount(input) {
-  if (!input || !["atlassian", "gitlab"].includes(input.provider))
-    throw new Error("지원하지 않는 서비스예요.");
-  if (
-    typeof input.token !== "string" ||
-    !input.token.trim() ||
-    input.token.length > 16384
-  )
-    throw new Error("API 토큰을 입력해 주세요.");
-  if (
-    input.provider === "atlassian" &&
-    (typeof input.username !== "string" || !input.username.includes("@"))
-  ) {
-    throw new Error("Atlassian 계정 이메일을 입력해 주세요.");
-  }
-  let url;
-  try {
-    url = new URL(
-      input.provider === "atlassian" ? ATLASSIAN_URL : input.baseUrl,
-    );
-  } catch {
-    throw new Error("올바른 서버 주소를 입력해 주세요.");
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    !["", "/"].includes(url.pathname)
-  ) {
-    throw new Error("https://로 시작하는 서버 기본 주소를 입력해 주세요.");
-  }
-  const storage = input.storage ?? "keychain";
-  if (!["keychain", "session"].includes(storage)) throw new Error("토큰 저장 방식을 선택해 주세요.");
-  return {
-    storage,
-    provider: input.provider,
-    username: (input.username || "").trim(),
-    baseUrl: url.origin,
-    token: input.token.trim(),
-  };
-}
-
-function plainText(value) {
-  return String(value || "")
-    .replace(/<[^>]*>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">");
-}
-
 function retryAfterMilliseconds(value, now = Date.now()) {
   if (!value?.trim()) return null;
   if (/^\d+(?:\.\d+)?$/.test(value.trim())) {
@@ -83,7 +18,6 @@ function retryAfterMilliseconds(value, now = Date.now()) {
 }
 
 function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
-  const enrichJiraNotifications = createJiraNotificationDetails(request, plainText);
   async function request(account, pathname, { method = "GET", body, baseUrl = account.baseUrl, timeoutMs = 15000 } = {}) {
     const authorization =
       account.provider === "atlassian"
@@ -183,6 +117,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
   }
 
   const fetchWork = createWorkProvider(request);
+  const fetchNotifications = createNotificationFeed({ request, graphql, routingAri });
   return {
     async work(account, issueKeys = [], context = {}) {
       if (account.provider === "atlassian" && !account.siteCloudId) {
@@ -212,107 +147,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
       return { userId: String(user.id), name: user.name || user.username };
     },
 
-    async notifications(account, { continuation = null } = {}) {
-      const items = [];
-      let truncated = false;
-      const next = {};
-      if (account.provider === "atlassian") {
-        const site = await routingAri(account);
-        let after = continuation?.after || null;
-        const pages = continuation ? 1 : 10;
-        for (let page = 0; page < pages; page++) {
-          const data = await graphql(account, FEED_QUERY, {
-            first: 100,
-            after,
-            site,
-          });
-          const feed = data.notifications?.notificationFeed;
-          if (!Array.isArray(feed?.nodes))
-            throw new Error("Atlassian 알림 응답 형식이 예상과 달라요.");
-          for (const entry of feed.nodes) {
-            const item = entry.headNotification;
-            if (!item?.notificationId) continue;
-            const content = item.content || {};
-            const url = content.entity?.url || content.url || "";
-            const product = /confluence|wiki/i.test(`${content.type} ${url}`)
-              ? "confluence"
-              : /bitbucket/i.test(`${content.type} ${url}`)
-                ? "bitbucket"
-                : "jira";
-            items.push({
-              id: String(item.notificationId),
-              accountId: account.id,
-              product,
-              actorName: plainText(content.actor?.displayName),
-              actorId: String(content.actor?.ari || "").match(/^ari:cloud:identity::user\/(.+)$/)?.[1] || "",
-              eventType: String(content.type || ""),
-              category: String(item.category || ""),
-              subjectTitle: plainText(content.entity?.title),
-              title: plainText(
-                content.message || content.entity?.title || "새 알림",
-              ),
-              description: plainText(
-                [
-                  content.actor?.displayName,
-                  content.path?.title,
-                  content.entity?.title,
-                ]
-                  .filter(Boolean)
-                  .join(", "),
-              ),
-              url,
-              timestamp: item.timestamp,
-              read: String(item.readState).toLowerCase() === "read",
-            });
-          }
-          if (!feed.pageInfo?.hasNextPage) break;
-          const cursor = feed.pageInfo.endCursor;
-          if (!cursor || cursor === after)
-            throw new Error("Atlassian 알림 페이지를 이어서 읽지 못했어요.");
-          after = cursor;
-          if (page === pages - 1) { truncated = true; next.after = after; }
-        }
-      } else {
-        for (const state of ["pending", "done"]) {
-          const firstPage = continuation ? continuation[state] : 1;
-          if (!firstPage) continue;
-          const lastPage = continuation ? firstPage : 5;
-          for (let page = firstPage; page <= lastPage; page++) {
-            const rows = await request(
-              account,
-              `/api/v4/todos?state=${state}&per_page=100&page=${page}`,
-            );
-            if (!Array.isArray(rows))
-              throw new Error("GitLab 알림 응답 형식이 예상과 달라요.");
-            for (const row of rows)
-              items.push({
-                id: String(row.id),
-                accountId: account.id,
-                product: "gitlab",
-                eventType: String(row.action_name || ""),
-                actorName: String(row.author?.name || ""),
-                actorId: row.author?.id == null ? "" : String(row.author.id),
-                title: plainText(row.target?.title || row.body || "새 할 일"),
-                description: plainText(
-                  [row.project?.name_with_namespace, row.author?.name]
-                    .filter(Boolean)
-                    .join(", "),
-                ),
-                url: row.target_url || "",
-                timestamp: row.created_at,
-                read: row.state === "done",
-              });
-            if (rows.length < 100) break;
-            if (page === lastPage) { truncated = true; next[state] = page + 1; }
-          }
-        }
-      }
-      const notifications = [...new Map(items.map((item) => [item.id, item])).values()];
-      return {
-        items: account.provider === "atlassian" ? await enrichJiraNotifications(account, notifications) : notifications,
-        truncated, continuation: truncated ? next : null,
-      };
-    },
+    notifications: fetchNotifications,
 
     async markRead(account, ids, read) {
       if (account.provider === "atlassian") {
@@ -341,7 +176,5 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
 
 module.exports = {
   createProviders,
-  validateAccount,
-  plainText,
   retryAfterMilliseconds,
 };

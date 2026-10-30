@@ -1,7 +1,7 @@
 "use strict";
 
 const { EventEmitter } = require("node:events");
-const { validateAccount } = require("./providers.cjs");
+const { validateAccount } = require("./account-input.cjs");
 
 const POLL_INTERVAL_MS = 30000;
 const OPEN_REFRESH_MIN_AGE_MS = 10000;
