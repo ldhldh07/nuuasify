@@ -6,10 +6,10 @@ const { createHash } = require("node:crypto");
 const DEFAULT_RULES = Object.freeze([
   { id: "gitlab-merge-request", name: "GitLab MR 티켓 언급", enabled: true,
     pattern: "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$",
-    flags: "s", titleTemplate: "${actor} 님이 MR에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
+    flags: "s", titleTemplate: "${actor}님이 MR에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
   { id: "gitlab-commit", name: "GitLab 커밋 티켓 언급", enabled: true,
     pattern: "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$",
-    flags: "s", titleTemplate: "${actor} 님이 커밋에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
+    flags: "s", titleTemplate: "${actor}님이 커밋에서 이 티켓을 언급했습니다", descriptionTemplate: "${title} / ${project} / ${branch}" },
 ].map(rule => Object.freeze(rule)));
 
 const defaultNotificationRules = () => DEFAULT_RULES.map(rule => ({ ...rule }));

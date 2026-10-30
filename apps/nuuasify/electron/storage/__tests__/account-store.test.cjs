@@ -147,3 +147,18 @@ test("comment rules persist, reject invalid updates atomically, and are detached
   assert.equal(store.settings().hideOwnActivity, false);
   assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, []);
 });
+
+
+test("old default author spacing upgrades without rewriting custom rules or disabled choices", t => {
+  const { directory, encryption, store } = fixture(t);
+  const defaults = store.settings().notificationRules;
+  const previous = defaults.map(rule => ({ ...rule, titleTemplate: rule.titleTemplate.replace("${actor}님이", "${actor} 님이") }));
+  fs.writeFileSync(store.file, JSON.stringify({ accounts: [], settings: { notificationRules: previous } }));
+  const migrated = new AccountStore(directory, encryption);
+  assert.deepEqual(migrated.settings().notificationRules, defaults);
+  migrated.updateSettings({ unreadOnly: false });
+  assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, defaults);
+  const custom = [{ ...previous[0], descriptionTemplate: "custom" }, { ...previous[1], enabled: false }];
+  fs.writeFileSync(store.file, JSON.stringify({ accounts: [], settings: { notificationRules: custom } }));
+  assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, custom);
+});

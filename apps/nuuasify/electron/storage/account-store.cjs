@@ -25,6 +25,13 @@ class AccountStore {
       ? JSON.parse(fs.readFileSync(this.file, "utf8"))
       : { accounts: [], settings: { ...DEFAULT_SETTINGS } };
     this.data.settings = { ...DEFAULT_SETTINGS, ...this.data.settings };
+    const defaults = defaultNotificationRules();
+    this.data.settings.notificationRules = this.data.settings.notificationRules.map(rule => {
+      const current = defaults.find(entry => entry.id === rule.id);
+      const previous = current && { ...current, titleTemplate: current.titleTemplate.replace("${actor}님이", "${actor} 님이") };
+      return previous && Object.entries(previous).every(([key, value]) => rule[key] === value)
+        ? { ...rule, titleTemplate: current.titleTemplate } : rule;
+    });
   }
 
   accounts() {
