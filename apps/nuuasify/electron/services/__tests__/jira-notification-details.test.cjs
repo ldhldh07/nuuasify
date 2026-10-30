@@ -158,3 +158,41 @@ test("bounded history cache retains recently used tickets when it evicts old ent
   await enrich(account, [ticket(1)]);
   assert.equal(calls, 102);
 });
+
+
+test("generic updates support story, task and custom issue types while comment edits stay untouched", () => {
+  for (const type of ["업무 항목을", "스토리를", "작업을", "버그를", "에픽을", "사용자 정의 요청을"]) {
+    assert.equal(jiraUpdateIssueKey({ ...item, title: `Writer님이 ${type} 업데이트했습니다` }, account.siteHostname), "DEMO-1");
+  }
+  for (const type of ["story", "task", "bug", "epic"]) {
+    assert.equal(jiraUpdateIssueKey({ ...item, title: `Writer updated the ${type}` }, account.siteHostname), "DEMO-1");
+  }
+  for (const title of ["Writer님이 댓글을 업데이트했습니다", "Writer님이 코멘트를 업데이트했습니다", "Writer updated a comment", "Writer님이 스토리에 댓글을 추가했습니다", "Writer님이 스토리를 완료로 변경했습니다"]) {
+    assert.equal(jiraUpdateIssueKey({ ...item, title }, account.siteHostname), null);
+  }
+});
+
+test("story feed events show separate attachment and QA changes from one shared history fetch", async () => {
+  const firstAt = at - 3000;
+  const notifications = [firstAt, at].map((timestamp, index) => ({ notificationId: String(index), timestamp: new Date(timestamp).toISOString(), readState: "UNREAD", content: {
+    type: "updated", actor: { displayName: "Writer" }, message: "Writer 님이 스토리를 업데이트했습니다", entity: { url: item.url, title: "Sample story" },
+  } }));
+  let historyReads = 0;
+  const providers = createProviders(async url => {
+    if (String(url).includes("/changelog")) {
+      historyReads++;
+      return new Response(JSON.stringify({ total: 2, values: [
+        { created: new Date(firstAt - 200).toISOString(), author: { displayName: "Writer" }, items: [1, 2, 3, 4].map(n => ({ field: "Attachment", fieldId: "attachment", fromString: null, toString: `sample-${n}.png` })) },
+        history,
+      ] }));
+    }
+    return new Response(JSON.stringify({ data: { notifications: { notificationFeed: { pageInfo: { hasNextPage: false }, nodes: notifications.map(headNotification => ({ headNotification })) } } } }));
+  });
+  const { items } = await providers.notifications(account);
+  assert.equal(historyReads, 1);
+  assert.equal(items[0].title, "Writer님이 첨부파일 항목을 변경했습니다");
+  assert.match(items[0].description, /sample-1.png.*sample-2.png.*sample-3.png.*외 1개/);
+  assert.equal(items[1].title, "Writer님이 QA상태 항목을 변경했습니다");
+  assert.match(items[1].description, /QA상태: 없음 → Sandbox 확인완료/);
+  assert.equal(items[0].id, "0"); assert.equal(items[0].read, false); assert.equal(items[0].url, item.url);
+});
