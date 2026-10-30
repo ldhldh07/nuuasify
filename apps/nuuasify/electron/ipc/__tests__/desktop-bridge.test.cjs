@@ -34,7 +34,7 @@ test("comment rule preview validates inputs and returns the same display engine 
   const text = "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): Title";
   const response = await invoke(fixture.event, { text });
   assert.equal(response.ok, true); assert.equal(response.value.rules.length, 2);
-  assert.equal(response.value.result.title, "Writer 님이 커밋에서 이 티켓을 언급했습니다");
+  assert.equal(response.value.result.title, "Writer님이 커밋에서 이 티켓을 언급했습니다");
   assert.equal((await invoke(fixture.event, { text, rules: [] })).value.result, null);
   assert.equal((await invoke(fixture.event, { text: "x".repeat(4001) })).ok, false);
   assert.equal((await invoke(fixture.event, null)).ok, false);
