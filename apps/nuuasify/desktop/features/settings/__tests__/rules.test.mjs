@@ -54,8 +54,8 @@ test("editor escapes sample, patterns, preview and errors and has native labels 
     isOpen: true, busy: true, sampleText: "</textarea><script>alert(1)</script>", error: "<bad>", previewed: true, preview: { title: "<title>", description: "<body>" } } });
   assert.ok(!markup.includes("<script>"));
   assert.ok(markup.includes("&lt;/textarea&gt;"));
-  assert.match(markup, /for="commentRulesDraft"/);
-  assert.match(markup, /aria-describedby="commentRulesHelp"/);
+  assert.match(markup, /for="comment-rule-0-mode"/);
+  assert.match(markup, /aria-describedby="comment-rule-0-names-help"/);
   assert.match(markup, /aria-disabled="true"/);
   assert.match(markup, /role="alert">&lt;bad&gt;/);
   assert.match(markup, /readonly/);
@@ -69,6 +69,25 @@ test("actor-filter preview exposes captured subject and escaped hidden reason wi
   assert.equal(store.getState().commentRuleEditor.preview.hidden, true);
   assert.equal(store.getState().live.settings.notificationRules[0].actorFilter, undefined);
   const markup = renderSettings({ settings: store.getState().live.settings, cliInstallation: {}, commentRuleEditor: store.getState().commentRuleEditor });
-  assert.match(markup, /숨김: Writer/); assert.match(markup, /숨김 명단에 포함/);
-  assert.match(markup, /allowlist/); assert.match(markup, /내 활동 숨기기가 우선/);
+  assert.match(markup, /본문의 이름: Writer/); assert.match(markup, /숨길 이름 목록에 있어요/);
+  assert.match(markup, /이 이름만 표시/); assert.match(markup, /내 활동 숨기기’가 먼저/);
+});
+
+
+test("rule add, reorder and removal keep existing filters in the draft until saved", () => {
+  const { store, controller } = fixture();
+  const rules = defaultNotificationRules(); rules[0].actorFilter = { mode: "blocklist", names: ["Writer"] };
+  const draft = () => ({ rulesText: store.getState().commentRuleEditor.rulesText ?? JSON.stringify(rules), sampleText: sample });
+  assert.equal(controller.addCommentRule(draft()), 2);
+  let current = JSON.parse(store.getState().commentRuleEditor.rulesText);
+  assert.equal(current[2].enabled, false); assert.equal(current[2].id, "rule-1");
+  assert.deepEqual(current[0].actorFilter.names, ["Writer"]);
+  assert.equal(controller.moveCommentRule(2, -1, draft()), 1);
+  assert.equal(JSON.parse(store.getState().commentRuleEditor.rulesText)[1].id, "rule-1");
+  controller.removeCommentRule(1, draft());
+  assert.deepEqual(JSON.parse(store.getState().commentRuleEditor.rulesText), rules);
+  assert.deepEqual(store.getState().live.settings.notificationRules, defaultNotificationRules());
+  const before = store.getState().commentRuleEditor;
+  assert.equal(controller.moveCommentRule(0, -1, draft()), null);
+  assert.equal(store.getState().commentRuleEditor, before);
 });

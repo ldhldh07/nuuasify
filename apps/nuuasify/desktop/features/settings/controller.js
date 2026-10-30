@@ -9,8 +9,38 @@ export function createPreferencesController({ api, store, notify }) {
     catch (cause) { updateEditor({ error: cause.message }); }
     finally { updateEditor({ busy: false }); }
   }
+  function editRules(input, transform) {
+    if (editor().busy) return null;
+    try {
+      const changed = transform(JSON.parse(input.rulesText));
+      if (!changed) return null;
+      updateEditor({ ...input, rulesText: JSON.stringify(changed.rules, null, 2), revision: editor().revision + 1,
+        focusRuleId: changed.rules[changed.index]?.id, openSections: [], previewed: false, error: "", message: "변경한 내용은 아직 저장하지 않았어요." });
+      return changed.index;
+    } catch (cause) { updateEditor({ error: cause.message }); return null; }
+  }
   return {
     captureCommentRuleDraft,
+    addCommentRule(input) {
+      return editRules(input, rules => {
+        if (rules.length >= 20) throw new Error("규칙은 최대 20개까지 추가할 수 있어요.");
+        let number = 1;
+        while (rules.some(rule => rule.id === `rule-${number}`)) number++;
+        return { index: rules.length, rules: [...rules, { id: `rule-${number}`, name: "새 규칙", enabled: false,
+          pattern: "(?<actor>.+)", flags: "s", titleTemplate: "${actor}", descriptionTemplate: "" }] };
+      });
+    },
+    removeCommentRule(index, input) {
+      return editRules(input, rules => Number.isInteger(index) && index >= 0 && index < rules.length
+        ? { rules: rules.toSpliced(index, 1), index: Math.max(0, Math.min(index, rules.length - 2)) } : null);
+    },
+    moveCommentRule(index, direction, input) {
+      return editRules(input, rules => {
+        const next = index + direction;
+        return Number.isInteger(index) && [-1, 1].includes(direction) && index >= 0 && index < rules.length && next >= 0 && next < rules.length
+          ? { rules: rules.toSpliced(index, 1).toSpliced(next, 0, rules[index]), index: next } : null;
+      });
+    },
     toggleCommentRuleEditor(input) {
       if (editor().busy) return;
       captureCommentRuleDraft(input);
@@ -32,7 +62,7 @@ export function createPreferencesController({ api, store, notify }) {
     loadDefaultCommentRules(input) {
       return runRuleAction(input, async () => {
         const { rules } = await api.previewCommentRules({ text: "" });
-        updateEditor({ rulesText: JSON.stringify(rules, null, 2), revision: editor().revision + 1, previewed: false, message: "기본 규칙을 불러왔어요. 저장하면 적용됩니다." });
+        updateEditor({ rulesText: JSON.stringify(rules, null, 2), revision: editor().revision + 1, previewed: false, focusRuleId: null, openSections: [], message: "기본 규칙을 불러왔어요. 저장하면 적용됩니다." });
       });
     },
     async changeSetting(key, checked) {

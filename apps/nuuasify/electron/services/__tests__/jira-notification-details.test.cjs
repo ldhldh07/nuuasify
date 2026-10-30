@@ -13,7 +13,7 @@ const history = { created: "2026-10-30T10:49:24.135+0900", author: { displayName
 test("a unique same-author change just before the notification shows the field and transition", () => {
   const before = structuredClone(item);
   const value = describeUpdate(item, [history], plainText);
-  assert.equal(value.title, "Writer 님이 QA상태 항목을 변경했습니다");
+  assert.equal(value.title, "Writer님이 QA상태 항목을 변경했습니다");
   assert.match(value.description, /QA상태: 없음 → Sandbox 확인완료/);
   assert.deepEqual(item, before);
   assert.equal(value.id, item.id); assert.equal(value.read, item.read); assert.equal(value.url, item.url);

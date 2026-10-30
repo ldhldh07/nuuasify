@@ -33,7 +33,7 @@ function describeUpdate(item, histories, plainText) {
     return `${label}: ${before} → ${after}`;
   }).join(" / ");
   return { ...item,
-    title: `${item.actorName} 님이 ${fields.slice(0, 3).join(", ")}${fields.length > 3 ? ` 외 ${fields.length - 3}개` : ""} 항목을 변경했습니다`,
+    title: `${item.actorName}님이 ${fields.slice(0, 3).join(", ")}${fields.length > 3 ? ` 외 ${fields.length - 3}개` : ""} 항목을 변경했습니다`,
     description: `${summary}${changes.length > 3 ? ` 외 ${changes.length - 3}개` : ""}${item.subjectTitle ? ` / ${item.subjectTitle}` : ""}`,
   };
 }

@@ -1,3 +1,4 @@
+import { readCommentRuleDraft } from "../features/settings/editor-input.js";
 import { handleSegmentedKeydown } from "../shared/ui/segmented-control.js";
 
 export function bindAppEvents({ document, api, store, session, notifications, work, preferences, accounts, view }) {
@@ -7,9 +8,10 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     element.addEventListener(event, listener);
     disposers.push(() => element.removeEventListener(event, listener));
   }
-  const commentRuleDraft = () => {
-    const rules = $("#commentRulesDraft");
-    return rules ? { rulesText: rules.value, sampleText: $("#commentRulesSample").value } : null;
+  const commentRuleDraft = () => readCommentRuleDraft($("#content"));
+  const focusRule = (index, field = "summary") => {
+    const target = index === null ? null : document.getElementById(`comment-rule-${index}-${field}`);
+    (target || $("#addCommentRule"))?.focus();
   };
   for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => { preferences.captureCommentRuleDraft(commentRuleDraft()); session.navigate(button.dataset.view); });
   listen($("#inboxModes"), "click", event => {
@@ -41,6 +43,9 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (action === "clear-filter") session.clearProducts();
     else if (action === "test-notification") void preferences.sendTestNotification();
     else if (action === "notification-settings") void preferences.openNotificationSettings();
+    else if (action === "add-comment-rule") focusRule(preferences.addCommentRule(commentRuleDraft()), "name");
+    else if (action === "remove-comment-rule") focusRule(preferences.removeCommentRule(Number(button.dataset.ruleIndex), commentRuleDraft()));
+    else if (action === "move-comment-rule") focusRule(preferences.moveCommentRule(Number(button.dataset.ruleIndex), Number(button.dataset.ruleDirection), commentRuleDraft()));
     else if (action === "toggle-comment-rules") preferences.toggleCommentRuleEditor(commentRuleDraft());
     else if (action === "save-comment-rules") void preferences.saveCommentRules(commentRuleDraft());
     else if (action === "default-comment-rules") void preferences.loadDefaultCommentRules(commentRuleDraft());
