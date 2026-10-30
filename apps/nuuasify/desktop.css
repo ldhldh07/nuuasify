@@ -40,7 +40,8 @@ button:disabled {
 }
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible {
   outline: 2px solid var(--color-brand);
   outline-offset: 2px;
 }
@@ -969,3 +970,13 @@ h3.work-disclosure-label { margin: 0 auto 0 0; font-size: inherit; }
 .work-nested-heading span { color: var(--color-text-muted); font-weight: 400; }
 .work-nested > .work-card { margin-top: 10px; }
 .work-nested .work-nested { padding-left: 0; padding-right: 0; }
+
+.comment-rules { margin: 22px 0; }
+.comment-rules .field-label { display: block; margin: 16px 0 6px; font-weight: 600; }
+.comment-rules textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 10px; margin-bottom: 12px; border: 1px solid var(--color-line); border-radius: 8px; background: var(--color-surface); color: var(--color-text); font: 11px/1.6 ui-monospace, monospace; }
+.comment-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.comment-rules [aria-disabled="true"] { opacity: .6; cursor: wait; }
+.comment-rule-error { color: var(--color-error-label); }
+.comment-rule-preview { padding: 12px; border: 1px solid var(--color-line); border-radius: 8px; overflow-wrap: anywhere; }
+.comment-rule-preview h3 { font-size: 11px; margin: 0 0 8px; color: var(--color-text-muted); }
+.comment-rule-preview p { white-space: pre-wrap; font-size: 11px; }

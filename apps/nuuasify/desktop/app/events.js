@@ -7,7 +7,11 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     element.addEventListener(event, listener);
     disposers.push(() => element.removeEventListener(event, listener));
   }
-  for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => session.navigate(button.dataset.view));
+  const commentRuleDraft = () => {
+    const rules = $("#commentRulesDraft");
+    return rules ? { rulesText: rules.value, sampleText: $("#commentRulesSample").value } : null;
+  };
+  for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => { preferences.captureCommentRuleDraft(commentRuleDraft()); session.navigate(button.dataset.view); });
   listen($("#inboxModes"), "click", event => {
     const button = event.target.closest("[data-segment-value]");
     if (button && store.getState().view === "inbox") notifications.selectMode(button.dataset.segmentValue === "unread");
@@ -37,10 +41,18 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (action === "clear-filter") session.clearProducts();
     else if (action === "test-notification") void preferences.sendTestNotification();
     else if (action === "notification-settings") void preferences.openNotificationSettings();
+    else if (action === "toggle-comment-rules") preferences.toggleCommentRuleEditor(commentRuleDraft());
+    else if (action === "save-comment-rules") void preferences.saveCommentRules(commentRuleDraft());
+    else if (action === "default-comment-rules") void preferences.loadDefaultCommentRules(commentRuleDraft());
+    else if (action === "preview-comment-rules") void preferences.previewCommentRules(commentRuleDraft());
     else if (action === "install-cli") void preferences.installCli();
     if (isOpening) view.revealDisclosure(button);
   }
   listen($("#content"), "click", handleContentClick);
+  listen($("#content"), "compositionstart", event => { if (event.target.matches("[data-preserve-draft]")) view.setDraftComposing(true); });
+  listen($("#content"), "compositionend", event => {
+    if (event.target.matches("[data-preserve-draft]")) { view.setDraftComposing(false); store.update({}); }
+  });
   listen($("#content"), "change", event => {
     if (event.target.dataset.product) session.selectProduct(event.target.dataset.product, event.target.checked);
     if (event.target.dataset.setting) void preferences.changeSetting(event.target.dataset.setting, event.target.checked);

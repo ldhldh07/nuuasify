@@ -14,7 +14,7 @@ function pageModel(state, snapshot, now) {
       mode: state.workMode, query: state.query, busy: state.workBusy, error: state.workError,
       expanded: state.expandedWork, timelines: state.demo ? new Map() : state.timelines, expandedReferences: state.expandedReferences, expandedChildren: state.expandedChildren,
     });
-    case "settings": return { settings: state.live.settings, openAtLogin: state.live.openAtLogin, cliInstallation: state.cliInstallation };
+    case "settings": return { settings: state.live.settings, openAtLogin: state.live.openAtLogin, cliInstallation: state.cliInstallation, commentRuleEditor: state.commentRuleEditor };
     case "accounts": return state.live.accounts.map(account => ({
       id: account.id, name: account.name, initial: account.name?.slice(0, 1).toUpperCase() || "N",
       serviceName: account.provider === "atlassian" ? "Atlassian, Jira / Confluence" : "GitLab",

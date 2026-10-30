@@ -1,5 +1,40 @@
 export function createPreferencesController({ api, store, notify }) {
+  const editor = () => store.getState().commentRuleEditor;
+  const updateEditor = patch => store.update(state => ({ commentRuleEditor: { ...state.commentRuleEditor, ...patch } }));
+  const captureCommentRuleDraft = input => { if (input) updateEditor(input); };
+  async function runRuleAction(input, action) {
+    if (editor().busy) return;
+    updateEditor({ ...input, busy: true, error: "", message: "" });
+    try { await action(); }
+    catch (cause) { updateEditor({ error: cause.message }); }
+    finally { updateEditor({ busy: false }); }
+  }
   return {
+    captureCommentRuleDraft,
+    toggleCommentRuleEditor(input) {
+      if (editor().busy) return;
+      captureCommentRuleDraft(input);
+      updateEditor({ isOpen: !editor().isOpen });
+    },
+    previewCommentRules(input) {
+      return runRuleAction(input, async () => {
+        const { result } = await api.previewCommentRules({ rules: JSON.parse(editor().rulesText), text: editor().sampleText });
+        updateEditor({ preview: result, previewed: true });
+      });
+    },
+    saveCommentRules(input) {
+      return runRuleAction(input, async () => {
+        const snapshot = await api.updateSettings({ notificationRules: JSON.parse(editor().rulesText) });
+        store.applyServerSnapshot(snapshot);
+        updateEditor({ rulesText: JSON.stringify(snapshot.settings.notificationRules, null, 2), revision: editor().revision + 1, message: "규칙을 저장했어요.", previewed: false });
+      });
+    },
+    loadDefaultCommentRules(input) {
+      return runRuleAction(input, async () => {
+        const { rules } = await api.previewCommentRules({ text: "" });
+        updateEditor({ rulesText: JSON.stringify(rules, null, 2), revision: editor().revision + 1, previewed: false, message: "기본 규칙을 불러왔어요. 저장하면 적용됩니다." });
+      });
+    },
     async changeSetting(key, checked) {
       try {
         if (key === "openAtLogin") {
