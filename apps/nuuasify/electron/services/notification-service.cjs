@@ -7,6 +7,15 @@ const POLL_INTERVAL_MS = 30000;
 const OPEN_REFRESH_MIN_AGE_MS = 10000;
 const MAX_ERROR_BACKOFF_MS = 300000;
 
+function visibleActivities(items, accounts, settings) {
+  if (settings.hideOwnActivity === false) return items;
+  const accountById = new Map(accounts.map(account => [account.id, account]));
+  return items.filter(item => {
+    const account = accountById.get(item.accountId);
+    return !item.actorId || !account?.userId || item.actorId !== String(account.userId);
+  });
+}
+
 class NotificationService extends EventEmitter {
   constructor(store, providers, { now = () => Date.now() } = {}) {
     super();
@@ -21,18 +30,11 @@ class NotificationService extends EventEmitter {
     this.online = true;
   }
 
-  visibleActivities(items) {
-    if (this.store.settings().hideOwnActivity === false) return items;
-    const accounts = new Map(this.store.accounts().map(account => [account.id, account]));
-    return items.filter(item => {
-      const account = accounts.get(item.accountId);
-      return !item.actorId || !account?.userId || item.actorId !== String(account.userId);
-    });
-  }
-
   snapshot() {
+    const accounts = this.store.accounts();
+    const settings = this.store.settings();
     return {
-      accounts: this.store.accounts().map((account) => ({
+      accounts: accounts.map((account) => ({
         ...account,
         syncing: this.inflight.has(account.id),
         lastSyncAt: this.cache.get(account.id)?.lastSyncAt || null,
@@ -43,12 +45,12 @@ class NotificationService extends EventEmitter {
         olderError: this.cache.get(account.id)?.olderError || null,
         nextRetryAt: this.requestState.get(account.id)?.nextRetryAt || null,
       })),
-      notifications: this.visibleActivities([...this.cache.values()]
-        .flatMap((entry) => entry.items || []))
+      notifications: visibleActivities([...this.cache.values()]
+        .flatMap((entry) => entry.items || []), accounts, settings)
         .sort(
           (left, right) => new Date(right.timestamp) - new Date(left.timestamp),
         ),
-      settings: this.store.settings(),
+      settings,
       online: this.online,
     };
   }
@@ -149,9 +151,9 @@ class NotificationService extends EventEmitter {
         status.nextRetryAt = 0;
         status.rateLimited = false;
         if (previous?.lastSyncAt) {
-          const fresh = this.visibleActivities(result.items.filter(
+          const fresh = visibleActivities(result.items.filter(
             (item) => !item.read && !seen.has(item.id),
-          ));
+          ), this.store.accounts(), this.store.settings());
           if (fresh.length) this.emit("new-notifications", fresh);
         }
       } catch (cause) {

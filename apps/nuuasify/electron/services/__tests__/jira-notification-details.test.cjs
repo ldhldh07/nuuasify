@@ -1,7 +1,8 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createJiraNotificationDetails, describeUpdate, updateIssue } = require("../jira-notification-details.cjs");
+const { createJiraNotificationDetails } = require("../jira-notification-details.cjs");
+const { describeUpdate, jiraUpdateIssueKey } = require("../jira-notification-model.cjs");
 const { plainText, createProviders } = require("../providers.cjs");
 const account = { id: "a", provider: "atlassian", siteCloudId: "cloud", siteHostname: "team.atlassian.net", baseUrl: "https://home.atlassian.com" };
 const at = Date.parse("2026-10-30T01:49:24.373Z");
@@ -26,11 +27,11 @@ test("ambiguous, late, future, different-author, and malformed histories keep th
 });
 
 test("only generic updates on the connected Jira site are eligible", () => {
-  assert.equal(updateIssue(item, account.siteHostname), "DEMO-1");
+  assert.equal(jiraUpdateIssueKey(item, account.siteHostname), "DEMO-1");
   for (const patch of [{ title: "Writer commented" }, { product: "confluence" }, { actorName: "" },
     { url: "https://other.atlassian.net/browse/DEMO-1" }, { timestamp: "bad" }, { url: "javascript:alert(1)" },
     { url: "https://user:pass@team.atlassian.net/browse/DEMO-1" }]) {
-    assert.equal(updateIssue({ ...item, ...patch }, account.siteHostname), null);
+    assert.equal(jiraUpdateIssueKey({ ...item, ...patch }, account.siteHostname), null);
   }
 });
 
@@ -95,4 +96,63 @@ test("fetch budget limits each sync to eight distinct tickets", async () => {
   const many = Array.from({ length: 20 }, (_, i) => ({ ...item, id: String(i), url: `https://team.atlassian.net/browse/DEMO-${i}` }));
   assert.deepEqual(await enrich(account, many), many); assert.equal(calls, 8);
   await enrich(account, many); assert.equal(calls, 16);
+});
+
+test("unchanged successful history avoids periodic reads for fifteen minutes", async () => {
+  const start = at + 500;
+  let time = start, calls = 0;
+  const enrich = createJiraNotificationDetails(async () => { calls++; return { total: 1, values: [history] }; }, plainText, () => time);
+  for (let poll = 0; poll < 30; poll++) {
+    time = start + poll * 30000;
+    const [value] = await enrich(account, [item]);
+    assert.match(value.description, /QA상태: 없음 → Sandbox 확인완료/);
+  }
+  assert.equal(calls, 1);
+  time = start + 15 * 60000;
+  await enrich(account, [item]);
+  assert.equal(calls, 2);
+});
+
+test("a newly delivered notification invalidates history even when its event predates the cached read", async () => {
+  let calls = 0;
+  const enrich = createJiraNotificationDetails(async () => { calls++; return { total: 1, values: [history] }; }, plainText, () => at + 5000);
+  await enrich(account, [item]);
+  const lateArrival = { ...item, id: "late-arrival", timestamp: new Date(at - 2000).toISOString() };
+  await enrich(account, [item, lateArrival]);
+  assert.equal(calls, 2);
+  await enrich(account, [{ ...item, read: true }, lateArrival]);
+  assert.equal(calls, 2);
+});
+
+test("empty, malformed, and permission-denied histories still retry after two minutes", async () => {
+  for (const status of [null, "malformed", 403]) {
+    let time = at + 500, calls = 0;
+    const enrich = createJiraNotificationDetails(async () => {
+      calls++;
+      if (status === "malformed") return { total: 1, values: [{}] };
+      if (status) throw Object.assign(new Error("denied"), { status });
+      return { total: 0, values: [] };
+    }, plainText, () => time);
+    await enrich(account, [item]);
+    time += 119999;
+    await enrich(account, [item]);
+    assert.equal(calls, 1);
+    time++;
+    await enrich(account, [item]);
+    assert.equal(calls, 2);
+  }
+});
+
+test("bounded history cache retains recently used tickets when it evicts old entries", async () => {
+  let calls = 0;
+  const enrich = createJiraNotificationDetails(async () => { calls++; return { total: 1, values: [history] }; }, plainText, () => at + 500);
+  const ticket = i => ({ ...item, id: String(i), url: `https://team.atlassian.net/browse/DEMO-${i}` });
+  for (let i = 0; i < 100; i += 8) await enrich(account, Array.from({ length: Math.min(8, 100 - i) }, (_, j) => ticket(i + j)));
+  assert.equal(calls, 100);
+  await enrich(account, [ticket(0)]);
+  await enrich(account, [ticket(100)]);
+  await enrich(account, [ticket(0)]);
+  assert.equal(calls, 101);
+  await enrich(account, [ticket(1)]);
+  assert.equal(calls, 102);
 });
