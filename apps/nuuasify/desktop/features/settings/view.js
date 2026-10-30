@@ -8,6 +8,7 @@ export function renderSettings({ settings: options, openAtLogin, cliInstallation
     ${settingRow("keepWindowOnBlur", "다른 창을 눌러도 유지", "끄면 다른 곳을 클릭할 때 인박스를 숨깁니다.", options.keepWindowOnBlur)}
     ${settingRow("markAsReadOnOpen", "열 때 읽음으로 표시", "알림 링크를 열면 원래 서비스에도 반영합니다.", options.markAsReadOnOpen)}
     ${settingRow("showUnreadCount", "메뉴바에 읽지 않은 개수 표시", "끄면 숫자 대신 빨간 점으로 새 알림을 표시합니다.", options.showUnreadCount)}
+    ${settingRow("hideOwnActivity", "내 활동 숨기기", "내가 작성하거나 수정한 알림을 목록과 새 알림에서 숨깁니다. 끄면 다시 볼 수 있어요.", options.hideOwnActivity !== false)}
     ${settingRow("desktopNotifications", "새 알림을 macOS에 표시", "첫 조회 이후 새로 들어온 알림을 알려줍니다.", options.desktopNotifications)}
     <div class="notification-settings-actions"><button class="text-button" data-action="test-notification">테스트 알림 보내기</button><button class="text-button" data-action="notification-settings">macOS 알림 설정</button></div>
     ${settingRow("openAtLogin", "로그인 시 자동 실행", "로그인하면 메뉴바에서 조용히 시작합니다.", openAtLogin)}

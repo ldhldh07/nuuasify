@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   showUnreadCount: true,
   desktopNotifications: false,
   unreadOnly: true,
+  hideOwnActivity: true,
 });
 
 class AccountStore {

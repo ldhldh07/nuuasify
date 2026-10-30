@@ -346,3 +346,48 @@ test('older errors keep cursor/data, respect backoff, and removed accounts canno
   service.removeAccount('a');resolve({items:[{id:'old',accountId:'a'}]});await pending;
   assert.equal(service.snapshot().notifications.length,0);assert.equal(service.snapshot().accounts.length,0);
 });
+
+test("own activity is hidden by account ID without mutating cached items or remote read state", async () => {
+  const { store, providers } = fixture();
+  store.accounts = () => [{ id: "a", userId: "self", name: "Same name" }, { id: "b", userId: "other-account" }];
+  const items = [
+    { id: "self", accountId: "a", actorId: "self", read: false },
+    { id: "namesake", accountId: "a", actorId: "other", actorName: "Same name", read: false },
+    { id: "unknown", accountId: "a", actorName: "Same name", read: false },
+    { id: "mention", accountId: "a", actorId: "other", eventType: "mention", read: false },
+    { id: "other-account", accountId: "b", actorId: "self", read: false },
+  ];
+  const service = new NotificationService(store, providers);
+  service.cache.set("a", { items });
+  let remoteChanges = 0;
+  providers.markRead = async () => { remoteChanges++; };
+  assert.deepEqual(service.snapshot().notifications.map(item => item.id), ["namesake", "unknown", "mention", "other-account"]);
+  assert.equal(service.cache.get("a").items, items);
+  assert.equal(items[0].read, false);
+  service.updateSettings({ hideOwnActivity: false });
+  assert.equal(service.snapshot().notifications.length, 5);
+  service.updateSettings({ hideOwnActivity: true });
+  assert.equal(service.snapshot().notifications.length, 4);
+  assert.equal(remoteChanges, 0);
+});
+
+test("own arrivals do not emit desktop/inbox arrival events; other people's mentions still do", async () => {
+  const { store, providers } = fixture();
+  store.accounts = () => [{ id: "a", provider: "gitlab", userId: "self" }];
+  let items = [];
+  providers.notifications = async () => ({ items });
+  const service = new NotificationService(store, providers);
+  const events = [];
+  service.on("new-notifications", items => events.push(items));
+  await service.refresh();
+  items = [{ id: "own", accountId: "a", actorId: "self", read: false }];
+  await service.refresh();
+  assert.equal(events.length, 0);
+  items = [...items, { id: "mention", accountId: "a", actorId: "other", eventType: "mention", read: false }];
+  await service.refresh();
+  assert.deepEqual(events.map(items => items.map(item => item.id)), [["mention"]]);
+  service.updateSettings({ hideOwnActivity: false });
+  items = [...items, { id: "own-enabled", accountId: "a", actorId: "self", read: false }];
+  await service.refresh();
+  assert.deepEqual(events[1].map(item => item.id), ["own-enabled"]);
+});

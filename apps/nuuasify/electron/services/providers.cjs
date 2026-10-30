@@ -14,7 +14,7 @@ const FEED_QUERY = `query NuuasifyNotifications($first: Int, $after: String, $si
       pageInfo { hasNextPage endCursor }
       nodes { headNotification {
         notificationId timestamp readState category
-        content { type message url entity { title url } path { title url } actor { displayName } }
+        content { type message url entity { title url } path { title url } actor { displayName ari } }
       } }
     }
   }
@@ -244,6 +244,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
               accountId: account.id,
               product,
               actorName: plainText(content.actor?.displayName),
+              actorId: String(content.actor?.ari || "").match(/^ari:cloud:identity::user\/(.+)$/)?.[1] || "",
               eventType: String(content.type || ""),
               category: String(item.category || ""),
               subjectTitle: plainText(content.entity?.title),
@@ -290,6 +291,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
                 product: "gitlab",
                 eventType: String(row.action_name || ""),
                 actorName: String(row.author?.name || ""),
+                actorId: row.author?.id == null ? "" : String(row.author.id),
                 title: plainText(row.target?.title || row.body || "새 할 일"),
                 description: plainText(
                   [row.project?.name_with_namespace, row.author?.name]
