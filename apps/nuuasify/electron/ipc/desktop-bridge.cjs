@@ -1,4 +1,5 @@
 "use strict";
+const { defaultNotificationRules, validateNotificationRules, previewNotificationRules } = require("../services/notification-rules.cjs");
 
 function ticketActivityResponse(context) {
   return {
@@ -47,6 +48,11 @@ function registerDesktopBridge({ ipcMain, getWebContents, service, loadWork, con
     return ticketActivityResponse(context);
   });
   handle("nuuasify:settings", patch => service.updateSettings(patch || {}));
+  handle("nuuasify:comment-rules-preview", input => {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("미리보기 입력을 확인해 주세요.");
+    const rules = validateNotificationRules(input.rules ?? defaultNotificationRules());
+    return { rules, result: previewNotificationRules(rules, input.text ?? "") };
+  });
   handle("nuuasify:read", ({ accountId, ids, read }) => service.markRead(accountId, ids, read));
   handle("nuuasify:login", enabled => { desktop.setLaunchAtLogin(enabled === true); return desktop.getLoginState(); });
   handle("nuuasify:open", desktop.openExternal);

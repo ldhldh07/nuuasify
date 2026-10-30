@@ -402,8 +402,8 @@ test("comment display rules apply to snapshots and arrivals while original items
   await service.refresh();
   items = [{ id: "auto", accountId: "a", product: "jira", read: false, title: "댓글", url: "https://team.example/browse/DEMO-1", commentText: "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): Title" }];
   await service.refresh();
-  assert.match(service.snapshot().notifications[0].title, /커밋을 연결/);
-  assert.match(arrivals[0][0].title, /커밋을 연결/);
+  assert.match(service.snapshot().notifications[0].title, /커밋에서 이 티켓을 언급/);
+  assert.match(arrivals[0][0].title, /커밋에서 이 티켓을 언급/);
   assert.equal(service.cache.get("a").items[0].title, "댓글");
   service.updateSettings({ notificationRules: [] });
   assert.equal(service.snapshot().notifications[0].title, "댓글");

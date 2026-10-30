@@ -8,10 +8,10 @@ const item = { id: "1", accountId: "a", product: "jira", title: "Writer 님이 �
 test("default MR and commit rules handle linked and copied comments while retaining Draft", () => {
   const rules = defaultNotificationRules();
   const result = previewNotificationRules(rules, mr);
-  assert.equal(result.title, "Writer 님이 MR을 연결했습니다");
+  assert.equal(result.title, "Writer 님이 MR에서 이 티켓을 언급했습니다");
   assert.equal(result.description, "Draft: fix(app): 추가 운전자 1명 / Team / App / fix/example");
   const commit = previewNotificationRules(rules, "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): 추가 운전자 1명");
-  assert.equal(commit.title, "Writer 님이 커밋을 연결했습니다");
+  assert.equal(commit.title, "Writer 님이 커밋에서 이 티켓을 언급했습니다");
   assert.equal(previewNotificationRules(rules, "일반적인 사람의 댓글"), null);
 });
 
@@ -22,14 +22,14 @@ test("custom templates, order and disabled rules are respected without executing
   assert.equal(value.title, "Writer: Ticket");
   assert.deepEqual(rules, before);
   rules[0].enabled = false;
-  assert.equal(createNotificationFormatter()([item], rules)[0].title, "Writer 님이 MR을 연결했습니다");
+  assert.equal(createNotificationFormatter()([item], rules)[0].title, "Writer 님이 MR에서 이 티켓을 언급했습니다");
   assert.throws(() => validateNotificationRules([{ ...rules[0], titleTemplate: "${constructor}" }]), /변수가 패턴에/);
 });
 
 test("formatting cache preserves identity and live read state, and settings changes restore originals", () => {
   const format = createNotificationFormatter();
   const before = structuredClone(item);
-  assert.equal(format([item])[0].title, "Writer 님이 MR을 연결했습니다");
+  assert.equal(format([item])[0].title, "Writer 님이 MR에서 이 티켓을 언급했습니다");
   const [read] = format([{ ...item, read: true }]);
   assert.equal(read.read, true); assert.equal(read.url, item.url); assert.equal(read.id, item.id);
   assert.equal(format([item], [])[0], item);
