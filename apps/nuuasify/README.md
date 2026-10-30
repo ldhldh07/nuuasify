@@ -495,3 +495,13 @@ flowchart LR
 내가 작성하거나 수정한 알림은 기본적으로 숨깁니다. 서비스의 작성자 ID가 연결 계정 ID와 일치할 때만 적용하며, 이름만 같거나 작성자 ID가 없는 알림은 유지합니다. 설정의 `내 활동 숨기기`를 끄면 보관된 항목이 다시 표시됩니다. 원본 알림을 삭제하거나 읽음으로 바꾸지 않습니다. 목록, 미읽음 배지, macOS 새 알림과 CLI에 동일하게 적용합니다.
 
 Jira 변경 이력은 티켓별로 묶어 조회하며 단일 캐시를 최대 100개 유지합니다. 비어 있지 않은 성공 이력은 15분, 빈 결과와 권한 실패는 2분 동안 재사용합니다. 새 알림 ID나 캐시 이후 이벤트가 있으면 즉시 다시 조회합니다. 원본 이력이 새 알림 없이 수정되면 최대 15분 뒤 반영될 수 있습니다. 최근 사용한 항목을 우선 보관하며 조회 제한과 오류 재시도 대기는 유지합니다.
+
+### 알림 코드의 책임 경계
+
+- `account-input.cjs`: 연결 입력 검증. 네트워크나 provider를 참조하지 않습니다.
+- `providers.cjs`: 인증/HTTP/GraphQL 오류 처리와 프로필, 업무, 읽음 처리, 알림 수신 조합.
+- `notification-feed.cjs`: Atlassian/GitLab 페이지 수신과 중복 제거, 선택적 Jira 이력 보강 순서.
+- `notification-normalization.cjs`: 서비스 응답을 공통 알림으로 바꾸는 순수 변환. 계정 ID만 받고 자격 증명을 받지 않습니다.
+- `jira-notification-details.cjs`와 `jira-notification-model.cjs`: 이력 요청/캐시와 순수 이력 해석 분리.
+- `notification-service.cjs`: 계정별 동기화/읽음 상태 소유, 본인 활동 표시 정책, snapshot과 새 알림 이벤트.
+- `desktop/features/inbox`의 presenter → adapter → view: 필터/묶음 선택, 표시 모델 생성, HTML 표현. renderer는 외부 알림 API를 직접 호출하지 않습니다.

@@ -3,9 +3,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createProviders,
-  validateAccount,
   retryAfterMilliseconds,
 } = require("../providers.cjs");
+const { validateAccount } = require("../account-input.cjs");
 const account = {
   id: "a",
   provider: "atlassian",
