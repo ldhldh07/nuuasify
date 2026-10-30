@@ -85,7 +85,7 @@ function cardView(card) {
   const directRoles = card.relationships.filter(kind => kind !== "watcher");
   const roles = directRoles.length ? directRoles : card.relationships;
   return `<article class="work-card" data-work-card="${html(card.id)}">
-    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}${issue && roles.length ? `<div class="work-roles" role="group" aria-label="이 티켓에서 내 역할">${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>` : ""}</div>${ticketStatusView(issue, card.group)}</div>
+    <div class="work-card-heading"><div class="work-card-identity">${ticketIdentity(card)}</div>${issue ? `<div class="work-card-metadata"><div class="work-roles"${roles.length ? ' role="group" aria-label="이 티켓에서 내 역할"' : ""}>${roles.map(kind => `<span class="work-role work-role--${html(kind)}" data-role="${html(kind)}">${html(RELATIONSHIP_LABELS[kind])}</span>`).join("")}</div>${ticketStatusView(issue, card.group)}</div>` : ""}</div>
     <h2 class="work-title">${card.url ? link(card.title, card.url, "work-title-link") : html(card.title)}</h2>
     ${issue ? `${!roles.length ? `<p class="work-meta">${issue.referenceKnown === false ? "내 역할 일부 미확인" : "알림으로 연결됨"}</p>` : ""}<p class="work-meta">담당자 ${html(issue.assignee)}${issue.priority ? `, 우선순위 ${html(issue.priority)}` : ""}</p>` : ""}
     ${childrenView(card)}
