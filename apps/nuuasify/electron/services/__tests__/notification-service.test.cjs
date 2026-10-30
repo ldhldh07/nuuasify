@@ -408,3 +408,26 @@ test("comment display rules apply to snapshots and arrivals while original items
   service.updateSettings({ notificationRules: [] });
   assert.equal(service.snapshot().notifications[0].title, "댓글");
 });
+
+test("captured-actor filtering covers snapshots and arrivals without deleting cache; own ID filter stays first", async () => {
+  const { store, providers } = fixture();
+  store.accounts = () => [{ id: "a", provider: "gitlab", userId: "self" }];
+  let items = []; providers.notifications = async () => ({ items });
+  const service = new NotificationService(store, providers);
+  const arrivals = []; service.on("new-notifications", items => arrivals.push(items));
+  const { defaultNotificationRules } = require("../notification-rules.cjs");
+  const rules = defaultNotificationRules(); rules[1].actorFilter = { mode: "blocklist", names: ["Writer"] };
+  service.updateSettings({ notificationRules: rules });
+  await service.refresh();
+  const hidden = { id: "hidden", accountId: "a", actorId: "integration", actorName: "Bot", product: "jira", read: false, url: "https://team.example/browse/DEMO-1", commentText: "Writer mentioned this issue in a commit of Team / App:\ntest: Sample" };
+  items = [hidden]; await service.refresh();
+  assert.deepEqual(service.snapshot().notifications, []); assert.deepEqual(arrivals, []);
+  assert.equal(service.cache.get("a").items[0], hidden); assert.equal(hidden.read, false);
+  rules[1].actorFilter = { mode: "allowlist", names: ["Writer"] };
+  service.updateSettings({ notificationRules: rules });
+  assert.equal(service.snapshot().notifications.length, 1);
+  items = [...items, { ...hidden, id: "own", actorId: "self" }, { ...hidden, id: "other" }];
+  await service.refresh();
+  assert.deepEqual(arrivals[0].map(item => item.id), ["other"]);
+  assert.deepEqual(service.snapshot().notifications.map(item => item.id), ["hidden", "other"]);
+});

@@ -161,7 +161,8 @@ class NotificationService extends EventEmitter {
           const fresh = visibleActivities(result.items.filter(
             (item) => !item.read && !seen.has(item.id),
           ), this.store.accounts(), this.store.settings());
-          if (fresh.length) this.emit("new-notifications", this.formatNotifications(fresh, this.store.settings().notificationRules));
+          const displayed = this.formatNotifications(fresh, this.store.settings().notificationRules);
+          if (displayed.length) this.emit("new-notifications", displayed);
         }
       } catch (cause) {
         if (this.store.accounts().some((entry) => entry.id === id)) {

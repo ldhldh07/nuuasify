@@ -31,7 +31,7 @@ function renderCommentRules(rules, editor) {
     <button class="secondary" data-action="toggle-comment-rules" aria-expanded="${editor.isOpen}" aria-controls="commentRulePanel" ${busy}>${editor.isOpen ? "편집기 접기" : "규칙 편집"}</button>
     <div id="commentRulePanel" ${editor.isOpen ? "" : "hidden"} aria-busy="${editor.busy}">
       <label class="field-label" for="commentRulesDraft">댓글 규칙 (JSON)</label>
-      <p id="commentRulesHelp" class="field-hint">규칙마다 name, enabled, pattern, flags, titleTemplate, descriptionTemplate을 지정하세요. flags는 i, m, s를 지원합니다. 정규식의 이름 있는 그룹 (?&lt;name&gt;...)을 &#36;{name}으로 표시할 수 있어요. actor는 작성자, issue는 티켓 제목입니다. JSON에서는 역슬래시를 두 번 입력하세요. []를 저장하면 규칙이 꺼집니다. 미리보기에는 실제 알림의 작성자와 티켓 제목 대신 예시에서 캡처한 값을 사용하세요.</p>
+      <p id="commentRulesHelp" class="field-hint">규칙마다 name, enabled, pattern, flags, titleTemplate, descriptionTemplate을 지정하세요. flags는 i, m, s를 지원합니다. 정규식의 이름 있는 그룹 (?&lt;name&gt;...)을 &#36;{name}으로 표시할 수 있어요. actor는 작성자, issue는 티켓 제목입니다. JSON에서는 역슬래시를 두 번 입력하세요. []를 저장하면 규칙이 꺼집니다. 이름 필터는 규칙에 actorFilter: {"mode": "blocklist", "names": ["작성자"]}를 추가하세요. mode는 all(필터 없음), blocklist(명단 숨김), allowlist(명단만 표시)이며 actor 캡처를 사용합니다. 앞뒤 공백을 제외한 이름이 정확히 같을 때 적용합니다. 빈 allowlist는 모두 숨기며 기존 내 활동 숨기기가 우선합니다. 미리보기에는 실제 알림의 작성자와 티켓 제목 대신 예시에서 캡처한 값을 사용하세요.</p>
       <textarea id="commentRulesDraft" data-preserve-draft data-draft-key="${editor.revision}" aria-describedby="commentRulesHelp" spellcheck="false" maxlength="80000" rows="12" ${readonly}>${html(editor.rulesText ?? JSON.stringify(rules, null, 2))}</textarea>
       <div class="comment-rule-actions"><button class="primary" data-action="save-comment-rules" ${busy}>규칙 저장</button><button class="secondary" data-action="default-comment-rules" ${busy}>기본 규칙 불러오기</button></div>
       <label class="field-label" for="commentRulesSample">예시 댓글</label>
@@ -39,6 +39,6 @@ function renderCommentRules(rules, editor) {
       <button class="secondary" data-action="preview-comment-rules" ${busy}>미리보기</button>
       ${editor.error ? `<p class="field-hint comment-rule-error" role="alert">${html(editor.error)}</p>` : ""}
       <p class="field-hint" role="status">${html(editor.busy ? "처리 중…" : editor.message)}</p>
-      ${editor.previewed ? `<div class="comment-rule-preview"><h3>마지막 미리보기 결과</h3>${editor.preview ? `<strong>${html(editor.preview.title)}</strong><p>${html(editor.preview.description)}</p>` : `<p>일치하는 규칙이 없어요. 알림에는 원문을 표시합니다.</p>`}</div>` : ""}
+      ${editor.previewed ? `<div class="comment-rule-preview"><h3>마지막 미리보기 결과</h3>${editor.preview?.hidden ? `<p role="status">숨김: ${html(editor.preview.matchedActor || "(주체 없음)")} / ${editor.preview.hiddenReason === "blocklist" ? "숨김 명단에 포함된 주체입니다." : "표시 명단에 없는 주체입니다."}</p>` : ""}${editor.preview ? `<strong>${html(editor.preview.title)}</strong><p>${html(editor.preview.description)}</p>` : `<p>일치하는 규칙이 없어요. 알림에는 원문을 표시합니다.</p>`}</div>` : ""}
     </div></section>`;
 }
