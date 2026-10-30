@@ -28,3 +28,16 @@ test("activity IPC returns the display contract without full comments, descripti
   assert.doesNotMatch(JSON.stringify(response), /secret|comments|description|sources/);
   assert.deepEqual(response.changes, { unavailable: true, truncated: undefined });
 });
+
+test("comment rule preview validates inputs and returns the same display engine result", async () => {
+  const fixture = setup(), invoke = fixture.handlers.get("nuuasify:comment-rules-preview");
+  const text = "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): Title";
+  const response = await invoke(fixture.event, { text });
+  assert.equal(response.ok, true); assert.equal(response.value.rules.length, 2);
+  assert.equal(response.value.result.title, "Writer 님이 커밋을 연결했습니다");
+  assert.equal((await invoke(fixture.event, { text, rules: [] })).value.result, null);
+  assert.equal((await invoke(fixture.event, { text: "x".repeat(4001) })).ok, false);
+  assert.equal((await invoke(fixture.event, null)).ok, false);
+  await assert.rejects(invoke({ sender: {}, senderFrame: {} }, { text }), /허용하지/);
+  fixture.dispose();
+});

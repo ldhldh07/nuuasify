@@ -85,6 +85,11 @@ class NotificationService extends EventEmitter {
     return this.snapshot();
   }
 
+  notificationOptions(continuation = null) {
+    const rules = this.store.settings().notificationRules;
+    return { continuation, includeCommentDetails: rules === undefined || rules.some(rule => rule.enabled !== false) };
+  }
+
   requestStatus(id) {
     if (!this.requestState.has(id))
       this.requestState.set(id, {
@@ -131,7 +136,7 @@ class NotificationService extends EventEmitter {
         const previous = this.cache.get(id);
         const profileDue =
           !previous?.profileAt || this.now() - previous.profileAt >= 3600000;
-        const result = await this.providers.notifications(account);
+        const result = await this.providers.notifications(account, this.notificationOptions());
         const profile = profileDue
           ? await this.providers.profile(account)
           : null;
@@ -190,7 +195,7 @@ class NotificationService extends EventEmitter {
     previous.olderError = null;
     const task = Promise.resolve().then(async () => {
       try {
-        const result = await this.providers.notifications(account, { continuation: previous.continuation });
+        const result = await this.providers.notifications(account, this.notificationOptions(previous.continuation));
         if (this.cache.get(id) !== previous) return;
         // Existing entries win: duplicate older pages must not undo a local read mutation.
         this.cache.set(id, { ...previous, items: [...new Map([...result.items, ...previous.items].map(item => [item.id, item])).values()],

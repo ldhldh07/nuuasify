@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("nuuasify", {
     return () => ipcRenderer.removeListener("nuuasify:work-changed", listener);
   },
   updateSettings: (patch) => invoke("nuuasify:settings", patch),
+  previewCommentRules: input => invoke("nuuasify:comment-rules-preview", input),
   markRead: (accountId, ids, read) =>
     invoke("nuuasify:read", { accountId, ids, read }),
   openExternal: (url) => invoke("nuuasify:open", url),

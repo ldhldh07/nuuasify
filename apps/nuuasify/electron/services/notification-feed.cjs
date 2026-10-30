@@ -1,6 +1,7 @@
 "use strict";
 
 const { createJiraNotificationDetails } = require("./jira-notification-details.cjs");
+const { createJiraCommentDetails } = require("./jira-comment-details.cjs");
 const { plainText, normalizeAtlassianNotification, normalizeGitlabNotification } = require("./notification-normalization.cjs");
 
 const FEED_QUERY = `query NuuasifyNotifications($first: Int, $after: String, $site: String) {
@@ -17,6 +18,7 @@ const FEED_QUERY = `query NuuasifyNotifications($first: Int, $after: String, $si
 
 function createNotificationFeed({ request, graphql, routingAri }) {
   const enrichJiraNotifications = createJiraNotificationDetails(request, plainText);
+  const enrichJiraComments = createJiraCommentDetails(request);
 
   async function readAtlassian(account, continuation) {
     const site = await routingAri(account);
@@ -57,14 +59,13 @@ function createNotificationFeed({ request, graphql, routingAri }) {
     return { items, truncated, continuation: truncated ? next : null };
   }
 
-  return async (account, { continuation = null } = {}) => {
+  return async (account, { continuation = null, includeCommentDetails = true } = {}) => {
     const result = account.provider === "atlassian"
       ? await readAtlassian(account, continuation) : await readGitlab(account, continuation);
     const items = [...new Map(result.items.map(item => [item.id, item])).values()];
-    return {
-      ...result,
-      items: account.provider === "atlassian" ? await enrichJiraNotifications(account, items) : items,
-    };
+    if (account.provider !== "atlassian") return { ...result, items };
+    const updates = await enrichJiraNotifications(account, items);
+    return { ...result, items: includeCommentDetails ? await enrichJiraComments(account, updates) : updates };
   };
 }
 
