@@ -15,13 +15,17 @@ function normalizeAtlassianNotification(accountId, item) {
   const product = /confluence|wiki/i.test(`${content.type} ${url}`)
     ? "confluence"
     : /bitbucket/i.test(`${content.type} ${url}`) ? "bitbucket" : "jira";
+  const actorName = plainText(content.actor?.displayName);
+  const message = plainText(content.message || content.entity?.title || "새 알림");
+  const title = content.message && actorName && message.startsWith(actorName)
+    ? actorName + message.slice(actorName.length).replace(/^[ \t]+(?=님)/, "") : message;
   return {
     id: String(item.notificationId), accountId, product,
-    actorName: plainText(content.actor?.displayName),
+    actorName,
     actorId: String(content.actor?.ari || "").match(/^ari:cloud:identity::user\/(.+)$/)?.[1] || "",
     eventType: String(content.type || ""), category: String(item.category || ""),
     subjectTitle: plainText(content.entity?.title),
-    title: plainText(content.message || content.entity?.title || "새 알림"),
+    title,
     description: plainText([content.actor?.displayName, content.path?.title, content.entity?.title]
       .filter(Boolean).join(", ")),
     url, timestamp: item.timestamp,
