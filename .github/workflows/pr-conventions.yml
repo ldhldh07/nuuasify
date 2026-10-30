@@ -1,0 +1,35 @@
+name: PR conventions
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  naming:
+    name: Branch and PR naming
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Check branch and PR title
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const { pull_request: pr } = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const branch = /^(feat|fix|refactor|perf|test|docs|chore)\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.exec(pr.head.ref);
+          const title = /^(feat|fix|refactor|perf|test|docs|chore)\([a-z][a-z0-9]*(?:-[a-z0-9]+)*\)!?: \S.*$/u.exec(pr.title);
+          const errors = [];
+          if (!branch) errors.push('브랜치는 type/short-topic 형식을 사용하세요.');
+          if (!title) errors.push('PR 제목은 type(scope): 구체적인 설명 형식을 사용하세요.');
+          if (branch && title && branch[1] !== title[1]) errors.push('브랜치와 PR 제목의 type을 같게 맞추세요.');
+          if (errors.length) {
+            console.error(errors.join('\n'));
+            process.exitCode = 1;
+          } else console.log('브랜치와 PR 제목 형식이 기여 규칙에 맞습니다.');
+          NODE
