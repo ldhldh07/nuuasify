@@ -21,6 +21,15 @@ class NotificationService extends EventEmitter {
     this.online = true;
   }
 
+  visibleActivities(items) {
+    if (this.store.settings().hideOwnActivity === false) return items;
+    const accounts = new Map(this.store.accounts().map(account => [account.id, account]));
+    return items.filter(item => {
+      const account = accounts.get(item.accountId);
+      return !item.actorId || !account?.userId || item.actorId !== String(account.userId);
+    });
+  }
+
   snapshot() {
     return {
       accounts: this.store.accounts().map((account) => ({
@@ -34,8 +43,8 @@ class NotificationService extends EventEmitter {
         olderError: this.cache.get(account.id)?.olderError || null,
         nextRetryAt: this.requestState.get(account.id)?.nextRetryAt || null,
       })),
-      notifications: [...this.cache.values()]
-        .flatMap((entry) => entry.items || [])
+      notifications: this.visibleActivities([...this.cache.values()]
+        .flatMap((entry) => entry.items || []))
         .sort(
           (left, right) => new Date(right.timestamp) - new Date(left.timestamp),
         ),
@@ -140,9 +149,9 @@ class NotificationService extends EventEmitter {
         status.nextRetryAt = 0;
         status.rateLimited = false;
         if (previous?.lastSyncAt) {
-          const fresh = result.items.filter(
+          const fresh = this.visibleActivities(result.items.filter(
             (item) => !item.read && !seen.has(item.id),
-          );
+          ));
           if (fresh.length) this.emit("new-notifications", fresh);
         }
       } catch (cause) {

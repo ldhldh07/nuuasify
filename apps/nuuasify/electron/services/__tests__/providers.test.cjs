@@ -328,3 +328,18 @@ test("GraphQL errors record only structured fields for diagnostics", async () =>
   }] }]]);
   assert.ok(!JSON.stringify(records).includes("secret-token"));
 });
+
+test("Atlassian actor ARI and GitLab author ID normalize to stable actor IDs", async () => {
+  const atlassian = createProviders(async (_url, options) => {
+    assert.match(JSON.parse(options.body).query, /actor \{ displayName ari \}/);
+    return new Response(JSON.stringify({ data: { notifications: { notificationFeed: { pageInfo: {}, nodes: [
+      { headNotification: { notificationId: "1", content: { actor: { displayName: "Writer", ari: "ari:cloud:identity::user/712020:self" } } } },
+      { headNotification: { notificationId: "2", content: { actor: { displayName: "Writer", ari: "ari:cloud:automation::rule/not-a-user" } } } },
+    ] } } } }));
+  });
+  assert.deepEqual((await atlassian.notifications(account)).items.map(item => item.actorId), ["712020:self", ""]);
+  const gitlab = createProviders(async url => new Response(JSON.stringify(String(url).includes("state=pending") ? [
+    { id: 1, author: { id: 42, name: "Writer" } }, { id: 2, author: { name: "Writer" } },
+  ] : [])));
+  assert.deepEqual((await gitlab.notifications({ id: "g", provider: "gitlab", baseUrl: "https://gitlab.example.com", token: "secret" })).items.map(item => item.actorId), ["42", ""]);
+});

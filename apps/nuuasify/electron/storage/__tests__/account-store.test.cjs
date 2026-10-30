@@ -118,3 +118,19 @@ test("persistent and session accounts coexist without persisting session data", 
   assert.equal(store.credentials(temporary).token, "session-only-canary");
   assert.deepEqual(JSON.parse(fs.readFileSync(store.file)).accounts, []);
 });
+
+test("own activity is hidden by default for existing settings and opt-out persists", async (t) => {
+  const { directory, encryption, store } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(store.file, JSON.stringify({ accounts: [], settings: { unreadOnly: false } }));
+  const existing = new AccountStore(directory, encryption);
+  assert.equal(existing.settings().hideOwnActivity, true);
+  assert.equal(existing.settings().unreadOnly, false);
+  existing.updateSettings({ hideOwnActivity: false });
+  assert.equal(new AccountStore(directory, encryption).settings().hideOwnActivity, false);
+  const { renderSettings } = await import("../../../desktop/features/settings/view.js");
+  const render = settings => renderSettings({ settings, cliInstallation: {} });
+  assert.match(render({}), /data-setting="hideOwnActivity"[^>]*checked/);
+  assert.doesNotMatch(render({ hideOwnActivity: false }), /data-setting="hideOwnActivity"[^>]*checked/);
+  assert.match(render({}), /aria-label="내 활동 숨기기"/);
+});
