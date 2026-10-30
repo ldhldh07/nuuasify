@@ -641,6 +641,9 @@ try {
   await page.locator("[data-bundle]").click();
   assert.equal(await page.locator(".bundle-children .notification:visible").count(), 4);
   await page.locator(".bundle-children .open-notification").first().click();
+  assert.equal((await app.evaluate(() => globalThis.bundleOpened)).at(-1), "https://team.example.invalid/wiki/spaces/DEMO/history/103");
+  assert.equal(await page.locator(".bundle-children .notification-destination").count(), 4);
+  await page.locator(".bundle-children .notification-original").first().click();
   assert.equal((await app.evaluate(() => globalThis.bundleOpened)).at(-1), "https://team.example.invalid/wiki/spaces/DEMO/pages/103");
   await page.getByRole("button", { name: "묶음 4개 모두 읽음으로 표시", exact: true }).click();
   await waitFor(() => page.locator(".bundle-summary.read").count().then(n => n === 1), "Confluence bundle read");
@@ -726,6 +729,9 @@ try {
   });
   await waitFor(() => page.locator('.work-status-group').count().then(n => n === 3), 'my work status groups');
   assert.deepEqual(await page.locator('.work-group-heading').allTextContents(), ['배포 및 검증 확인 1', '진행 중 1', '할 일 / 백로그 1']);
+  assert.deepEqual(await page.locator('.work-status-group').evaluateAll(groups => groups.map(group => group.dataset.workGroup)), ['follow-up', 'in-progress', 'backlog']);
+  const groupBackgrounds = await page.locator('.work-group-heading').evaluateAll(headings => headings.map(heading => getComputedStyle(heading).backgroundColor));
+  assert.equal(new Set(groupBackgrounds).size, 3);
   await page.screenshot({ path: path.join(output, "my-work-status-groups.png") });
   await app.evaluate(({ BrowserWindow }) => {
     globalThis.workFixture.accounts[0].issues[0].deploymentStatus = "Dev 배포";

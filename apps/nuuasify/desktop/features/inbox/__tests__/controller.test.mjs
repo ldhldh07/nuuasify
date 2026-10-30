@@ -10,6 +10,24 @@ function setup(api) {
   return { store, messages, controller: createNotificationController({ api, store, notify: message => messages.push(message) }) };
 }
 const shownRead = (store, id = "1") => currentSnapshot(store.getState()).notifications.find(item => item.id === id).read;
+test("Confluence opens history or the original page and applies the existing read-on-open setting", async () => {
+  const opened = [], writes = [];
+  const { store, controller } = setup({
+    openExternal: async url => { opened.push(url); },
+    markRead: async (account, ids, read) => { writes.push([account, ids, read]); return store.getState().live; },
+  });
+  const item = { ...notification, product: "confluence", title: "Writer 님이 페이지를 업데이트했습니다",
+    url: "https://team.atlassian.net/wiki/spaces/OBT/pages/123/Example" };
+  store.applyServerSnapshot({ notifications: [item], settings: { markAsReadOnOpen: true } });
+  await controller.open("a", "1");
+  await controller.open("a", "1", { original: true });
+  assert.deepEqual(opened, ["https://team.atlassian.net/wiki/spaces/OBT/history/123/Example", item.url]);
+  assert.deepEqual(writes, [["a", ["1"], true], ["a", ["1"], true]]);
+  assert.equal(store.getState().live.notifications[0].url, item.url);
+  store.applyServerSnapshot({ settings: { markAsReadOnOpen: false } });
+  await controller.open("a", "1");
+  assert.equal(writes.length, 2);
+});
 test("read is shown before the server replies and a failed write restores the server state", async () => {
   const pending = deferred();
   const { store, messages, controller } = setup({ markRead: () => pending.promise });

@@ -29,7 +29,7 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (bundle) notifications.toggleBundle(account, bundle);
     else if (bundleRead) void notifications.markBundleRead(account, bundleRead);
     else if (read) void notifications.toggleRead(account, read);
-    else if (open) void notifications.open(account, open);
+    else if (open) void notifications.open(account, open, { original: button.dataset.openOriginal === "true" });
     else if (remove) void accounts.remove(remove);
     else if (action === "connect") accounts.open();
     else if (action === "demo") session.enterDemo();

@@ -28,6 +28,8 @@
   --color-warning: #fb9700;
   --color-warning-soft: #fff5e5;
   --color-warning-label: color-mix(in srgb, var(--color-warning) 45%, var(--color-secondary));
+  --color-work-active: #245fba;
+  --color-work-deployed: #226d62;
   --color-error: #f30b35;
   --color-error-soft: #fef3f5;
   --color-error-label: color-mix(in srgb, var(--color-error) 86%, #000);
