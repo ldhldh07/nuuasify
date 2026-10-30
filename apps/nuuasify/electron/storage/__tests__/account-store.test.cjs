@@ -134,3 +134,16 @@ test("own activity is hidden by default for existing settings and opt-out persis
   assert.doesNotMatch(render({ hideOwnActivity: false }), /data-setting="hideOwnActivity"[^>]*checked/);
   assert.match(render({}), /aria-label="내 활동 숨기기"/);
 });
+
+test("comment rules persist, reject invalid updates atomically, and are detached from returned settings", (t) => {
+  const { directory, encryption, store } = fixture(t);
+  const defaults = store.settings().notificationRules;
+  assert.equal(defaults.length, 2);
+  defaults[0].titleTemplate = "changed externally";
+  assert.notEqual(store.settings().notificationRules[0].titleTemplate, defaults[0].titleTemplate);
+  store.updateSettings({ notificationRules: [], hideOwnActivity: false });
+  assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, []);
+  assert.throws(() => store.updateSettings({ notificationRules: [{ pattern: "(" }], hideOwnActivity: true }));
+  assert.equal(store.settings().hideOwnActivity, false);
+  assert.deepEqual(new AccountStore(directory, encryption).settings().notificationRules, []);
+});

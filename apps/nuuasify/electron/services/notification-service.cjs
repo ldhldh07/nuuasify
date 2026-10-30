@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require("node:events");
 const { validateAccount } = require("./account-input.cjs");
+const { createNotificationFormatter } = require("./notification-rules.cjs");
 
 const POLL_INTERVAL_MS = 30000;
 const OPEN_REFRESH_MIN_AGE_MS = 10000;
@@ -28,6 +29,7 @@ class NotificationService extends EventEmitter {
     this.refreshAfterMutation = new Set();
     this.requestState = new Map();
     this.online = true;
+    this.formatNotifications = createNotificationFormatter();
   }
 
   snapshot() {
@@ -45,8 +47,8 @@ class NotificationService extends EventEmitter {
         olderError: this.cache.get(account.id)?.olderError || null,
         nextRetryAt: this.requestState.get(account.id)?.nextRetryAt || null,
       })),
-      notifications: visibleActivities([...this.cache.values()]
-        .flatMap((entry) => entry.items || []), accounts, settings)
+      notifications: this.formatNotifications(visibleActivities([...this.cache.values()]
+        .flatMap((entry) => entry.items || []), accounts, settings), settings.notificationRules)
         .sort(
           (left, right) => new Date(right.timestamp) - new Date(left.timestamp),
         ),
@@ -154,7 +156,7 @@ class NotificationService extends EventEmitter {
           const fresh = visibleActivities(result.items.filter(
             (item) => !item.read && !seen.has(item.id),
           ), this.store.accounts(), this.store.settings());
-          if (fresh.length) this.emit("new-notifications", fresh);
+          if (fresh.length) this.emit("new-notifications", this.formatNotifications(fresh, this.store.settings().notificationRules));
         }
       } catch (cause) {
         if (this.store.accounts().some((entry) => entry.id === id)) {
