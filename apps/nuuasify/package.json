@@ -90,5 +90,8 @@
   "type": "module",
   "bin": {
     "nuuasify": "cli/nuuasify.mjs"
+  },
+  "dependencies": {
+    "re2js": "2.9.1"
   }
 }

@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { defaultNotificationRules, validateNotificationRules } = require("../services/notification-rules.cjs");
 
 const DEFAULT_SETTINGS = Object.freeze({
   keepWindowOnBlur: false,
@@ -11,6 +12,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   desktopNotifications: false,
   unreadOnly: true,
   hideOwnActivity: true,
+  notificationRules: defaultNotificationRules(),
 });
 
 class AccountStore {
@@ -107,7 +109,7 @@ class AccountStore {
   }
 
   settings() {
-    return { ...this.data.settings };
+    return { ...this.data.settings, notificationRules: this.data.settings.notificationRules.map(rule => ({ ...rule })) };
   }
 
   updateSettings(patch) {
@@ -116,6 +118,7 @@ class AccountStore {
     for (const key of Object.keys(DEFAULT_SETTINGS)) {
       if (typeof patch[key] === "boolean") settings[key] = patch[key];
     }
+    if (Object.hasOwn(patch, "notificationRules")) settings.notificationRules = validateNotificationRules(patch.notificationRules);
     this.data.settings = settings;
     try {
       this.save();

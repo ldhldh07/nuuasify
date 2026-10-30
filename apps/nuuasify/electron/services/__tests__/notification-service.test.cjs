@@ -391,3 +391,20 @@ test("own arrivals do not emit desktop/inbox arrival events; other people's ment
   await service.refresh();
   assert.deepEqual(events[1].map(item => item.id), ["own-enabled"]);
 });
+
+test("comment display rules apply to snapshots and arrivals while original items remain recoverable", async () => {
+  const { store, providers } = fixture();
+  let items = [];
+  providers.notifications = async () => ({ items });
+  const service = new NotificationService(store, providers);
+  const arrivals = [];
+  service.on("new-notifications", items => arrivals.push(items));
+  await service.refresh();
+  items = [{ id: "auto", accountId: "a", product: "jira", read: false, title: "댓글", url: "https://team.example/browse/DEMO-1", commentText: "Writer mentioned this issue in a commit of Team / App on branch fix/example:\nfix(app): Title" }];
+  await service.refresh();
+  assert.match(service.snapshot().notifications[0].title, /커밋을 연결/);
+  assert.match(arrivals[0][0].title, /커밋을 연결/);
+  assert.equal(service.cache.get("a").items[0].title, "댓글");
+  service.updateSettings({ notificationRules: [] });
+  assert.equal(service.snapshot().notifications[0].title, "댓글");
+});
