@@ -49,10 +49,13 @@ nuuasify context DEMO-2424 --full
 
 ## 팀 작업과 자동 검사
 
+브랜치, 커밋, PR 제목과 본문은 [기여 규칙](CONTRIBUTING.md)을 따릅니다. PR 템플릿과 이름 형식 자동 검사도 같은 기준을 사용합니다.
+
 최신 main에서 기능 브랜치를 만들고 PR을 올립니다. 필수 리뷰 승인은 없으며 작성자가 직접 Squash merge할 수 있습니다. main 직접 푸시와 강제 푸시는 제한되며 병합한 브랜치는 자동 삭제됩니다. 충돌은 PR 작성자가 최신 main을 반영한 뒤 해결합니다.
 
 PR마다 GitHub Actions가 main과 합쳐진 코드에서 다음을 검사합니다.
 
+- PR 브랜치와 제목 형식 및 type 일치 검사
 - Node.js 22에서 JavaScript 문법 검사와 `npm test`
 - macOS에서 네이티브 모듈을 포함한 arm64 앱 패키징과 임시 서명 검증
 
