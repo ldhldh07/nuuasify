@@ -4,7 +4,8 @@ const FIELD_LABELS = { status: "상태", assignee: "담당자", reporter: "보�
 
 function jiraUpdateIssueKey(item, hostname) {
   if (item.product !== "jira" || !item.actorName ||
-    !/업무 항목을 업데이트했습니다$|updated (?:a |the )?(?:issue|work item)$/i.test(item.title || "") ||
+    !/(?:을|를) 업데이트했습니다$|updated (?:a |the )?(?:issue|work item|story|task|bug|epic)$/i.test(item.title || "") ||
+    /(?:댓글|코멘트)(?:을|를) 업데이트했습니다$|updated (?:a |the )?comment$/i.test(item.title || "") ||
     !Number.isFinite(Date.parse(item.timestamp))) return null;
   try {
     const url = new URL(item.url);
