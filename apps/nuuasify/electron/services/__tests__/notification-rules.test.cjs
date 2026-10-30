@@ -100,5 +100,5 @@ test("name matching is full, case-sensitive and NFC-normalized and invalid filte
   for (const filter of [null, {}, { mode: "bad", names: [] }, { mode: "blocklist", names: "Writer" }, { mode: "blocklist", names: [""] }, { mode: "blocklist", names: ["x".repeat(81)] }, { mode: "blocklist", names: Array(51).fill("x") }])
     assert.throws(() => validateNotificationRules([{ ...rule, actorFilter: filter }]), /actorFilter/);
   assert.throws(() => validateNotificationRules([{ ...rule, pattern: "plain" }]), /actor 캡처/);
-  assert.equal(previewNotificationRules([{ ...rule, pattern: "^(?<actor>Writer)?x$", titleTemplate: "${actor}", actorFilter: { mode: "allowlist", names: ["Writer"] } }], "x").hidden, true);
+  assert.equal(previewNotificationRules([{ ...rule, pattern: "^(?<actor>Writer)?x$", titleTemplate: "${actor}", descriptionTemplate: "", actorFilter: { mode: "allowlist", names: ["Writer"] } }], "x").hidden, true);
 });
