@@ -78,7 +78,7 @@ test("provider, body normalization and formatting compose through the existing f
     } }] } } } }));
   });
   const { items } = await providers.notifications(account);
-  assert.match(createNotificationFormatter()(items)[0].title, /커밋을 연결/);
+  assert.match(createNotificationFormatter()(items)[0].title, /커밋에서 이 티켓을 언급/);
   assert.equal(items[0].title, item.title);
   const disabled = await providers.notifications(account, { includeCommentDetails: false });
   assert.equal(disabled.items[0].commentText, undefined);
