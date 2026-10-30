@@ -1,5 +1,6 @@
 "use strict";
 const { createWorkProvider } = require("./work-providers.cjs");
+const { createJiraNotificationDetails } = require("./jira-notification-details.cjs");
 
 const ATLASSIAN_URL = "https://home.atlassian.com";
 const COMPANY_HOSTNAME = "nuuainc.atlassian.net";
@@ -82,7 +83,8 @@ function retryAfterMilliseconds(value, now = Date.now()) {
 }
 
 function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
-  async function request(account, pathname, { method = "GET", body, baseUrl = account.baseUrl } = {}) {
+  const enrichJiraNotifications = createJiraNotificationDetails(request, plainText);
+  async function request(account, pathname, { method = "GET", body, baseUrl = account.baseUrl, timeoutMs = 15000 } = {}) {
     const authorization =
       account.provider === "atlassian"
         ? `Basic ${Buffer.from(`${account.username}:${account.token}`).toString("base64")}`
@@ -98,7 +100,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
         },
         body: body ? JSON.stringify(body) : undefined,
         redirect: "error",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
       throw new Error(
@@ -303,8 +305,9 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
           }
         }
       }
+      const notifications = [...new Map(items.map((item) => [item.id, item])).values()];
       return {
-        items: [...new Map(items.map((item) => [item.id, item])).values()],
+        items: account.provider === "atlassian" ? await enrichJiraNotifications(account, notifications) : notifications,
         truncated, continuation: truncated ? next : null,
       };
     },
