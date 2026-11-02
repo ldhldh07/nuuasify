@@ -2,7 +2,7 @@
   --color-awaiting-next-step: #7053a5;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--color-text);
-  background: var(--color-canvas);
+  background: transparent;
   font-synthesis: none;
   font-size: 12px;
 }
@@ -60,6 +60,7 @@ summary:focus-visible {
   height: 100vh;
   overflow: clip;
   border-radius: 9px;
+  background: var(--color-canvas);
 }
 .sidebar {
   width: 46px;
