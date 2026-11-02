@@ -252,6 +252,8 @@ Tauri 패키징은 `assets/nuuasify.icns`를 앱 아이콘으로 사용합니다
 
 macOS 알림은 앱 설정과 운영체제 권한이 모두 필요합니다. **테스트 알림 보내기**로 표시 여부를 확인할 수 있습니다.
 
+macOS 전송은 권한 조회와 같은 `UNUserNotificationCenter`를 사용합니다. 테스트 알림은 OS의 전송 요청 수락을 기다리고, 요청 실패나 응답 대기는 화면에 안내합니다. 요청 수락은 실제 배너 표시 보장이 아니며 집중 모드와 시스템 알림 설정에 영향을 받습니다. 알림 클릭은 해당 항목으로 이동합니다. 진단 파일 `~/Library/Logs/com.doohyun.nudge/desktop-notifications.log`에는 요청·수락·실패·응답 대기 단계와 숫자 오류 코드만 기록하며, 본문·계정·대상 ID·토큰은 기록하지 않습니다. 파일은 64KiB에서 이전 파일 하나로 교체합니다.
+
 ### 내 활동 숨기기와 이름 필터
 
 **내 활동 숨기기**는 서비스가 제공한 작성자 ID와 연결 계정 ID가 같을 때만 적용합니다. 이름이 같다는 이유로 일반 댓글을 숨기지는 않습니다. 설정을 끄면 메모리에 보관된 항목이 다시 표시됩니다. 목록, 미읽음 배지, macOS 새 알림과 CLI에 같은 정책을 적용합니다.
@@ -544,9 +546,11 @@ Rust 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서�
 src-tauri/src/
   main.rs                  앱 조립, 트레이 등록, macOS 수명주기
   desktop.rs               창과 트레이 동작, 네이티브 명령 검증, 서비스 이벤트
+  desktop_notifications.rs macOS 알림 전송 결과, 클릭 관찰 수명, 제한된 진단 로그
   runtime.rs               앱 준비와 종료 수명, 제한된 명령과 공유 상세 조회 조합
   context_presenter.rs     UI와 CLI의 상세/활동 응답을 순수하게 투영
   native_service.rs        알림/업무/상세 조회, 동시 요청 병합과 재시도
+  service_models.rs        알림 feed/계정 업무 캐시와 검증된 티켓 상세 요청 타입
   providers.rs             인증 HTTP/GraphQL, 알림과 댓글 상세 캐시
   work_provider.rs         Jira/GitLab 업무와 상세 조회
   rules.rs                 선형 시간 정규식, 규칙 검증과 주체 필터
@@ -575,6 +579,8 @@ electron/, runtime/, cli/  기존 JS 구현을 보존한 개발용 비교 테스
 `src-tauri/src/main.rs`와 `desktop/app/renderer.js`가 네이티브 서비스와 UI의 조합 루트입니다. 웹 UI의 `tauri-bridge.js`는 제한된 명령과 이벤트만 사용합니다. 네트워크와 키체인 승인을 기다리는 동안 UI 상태 잠금을 유지하지 않으며, 계정별 동시 조회를 병합하고 종료 시 폴링과 소켓을 정리합니다.
 
 UI와 CLI의 상세 조회는 `Runtime::full_context`를 공유합니다. `context_presenter`는 조회 결과와 알림만 받아 공개 필드와 활동 응답을 만들며, 네트워크·캐시·소켓에는 의존하지 않습니다. 댓글/이력 캐시의 용량은 생성 시 캐시가 소유하고, 계정 테스트도 실제 앱과 같은 저장 API를 사용합니다.
+
+서비스의 알림 feed와 계정별 업무 캐시는 Rust 구조체로 소유하고, 티켓 상세 요청은 검증된 티켓 키와 갱신 정책으로 변환합니다. 공급자별 원본 항목과 추가 메타데이터는 JSON으로 보존합니다. 설정 편집의 일반 초안은 UI store가 소유하며, 이름 목록의 공백과 줄바꿈은 입력 중 그대로 유지합니다. 저장·미리보기 시 전송용 규칙으로 변환하고, 일반 상태 갱신에는 기존 입력 노드를 유지하여 커서와 한글 조합을 보존합니다. 계정 토큰 입력은 계정 dialog 안에서만 관리합니다.
 
 웹 UI와 네이티브 CLI의 업무 정책은 동일한 합성 입력을 기존 JavaScript와 Rust에 넣은 결과 비교로 검증합니다. Rust 테스트는 모듈 내부와 `src-tauri/tests/fixtures/`에 두고, 기존 JS 서비스는 회귀 비교 기준으로만 보존합니다. JavaScript `__tests__`와 서비스 소스는 배포 리소스에서 제외합니다. 실제 패키지 화면과 CLI 검증은 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
 
@@ -642,7 +648,7 @@ flowchart LR
 
 ### UI와 접근성
 
-자동 댓글 설정은 JSON 대신 규칙별 입력 폼을 사용합니다. DOM 값 읽기는 `settings/editor-input.js`, 초안 변경과 IPC 흐름은 controller, HTML 생성은 view가 담당합니다. 정규식 검증/이름 정책은 main의 `notification-rules.cjs`에만 두고 미리보기와 실제 알림이 공유합니다. 규칙 설정은 내부적으로 구조화된 JSON 데이터로 저장하며 토큰은 포함하지 않습니다.
+자동 댓글 설정은 JSON 대신 규칙별 입력 폼을 사용합니다. 입력 이벤트는 raw 초안을 store에 기록하고, `settings/editor-model.js`가 저장·미리보기용 규칙으로 변환합니다. 초안 변경과 IPC 흐름은 controller, HTML 생성은 view, 안정된 입력 노드 동기화는 `settings/dom.js`가 담당합니다. 정규식 검증/이름 정책은 Rust의 `rules.rs`에서 미리보기와 실제 알림이 공유합니다. 규칙 설정은 내부적으로 구조화된 JSON 데이터로 저장하며 토큰은 포함하지 않습니다.
 
 입력에는 label, 규칙 묶음에는 fieldset/legend, 접기에는 native details/summary를 사용합니다. 키보드 Tab으로 이동하고 Space/Enter로 규칙을 펼칠 수 있습니다. 자동 갱신에서 텍스트/선택/체크박스/펼침과 포커스/선택 영역을 보존하고 한글 조합 중에는 페이지 교체를 미룹니다. 저장/기본값 불러오기처럼 초안을 교체할 때는 revision을 바꿔 이전 DOM 값이 새 값을 덮어쓰지 않게 합니다.
 

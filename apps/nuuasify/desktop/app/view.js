@@ -4,6 +4,7 @@ import { renderInbox } from "../features/inbox/view.js";
 import { captureInboxLayout, animateInboxExits, clearInboxExits } from "../features/inbox/exit-animation.js";
 import { renderWorkboard } from "../features/work/view.js";
 import { renderSettings } from "../features/settings/view.js";
+import { updateSettingsDom } from "../features/settings/dom.js";
 import { renderAccounts } from "../features/accounts/view.js";
 import { renderFilters } from "../features/filters/view.js";
 import { renderSegmentedControl, captureSelectionPositions, animateSelectionChanges } from "../shared/ui/segmented-control.js";
@@ -18,6 +19,7 @@ class AppView {
   #pageMarkup;
   #inboxMarkup;
   #pageKind;
+  #settingsRevision;
   #draftComposing = false;
   setDraftComposing(value) { this.#draftComposing = value; }
   constructor(document) {
@@ -117,22 +119,17 @@ class AppView {
     const $ = selector => document.querySelector(selector);
     if (this.#draftComposing && model.page.kind === this.#pageKind) return;
     this.#draftComposing = false;
-    const drafts = [...$("#content").querySelectorAll("input[data-preserve-draft], select[data-preserve-draft], textarea[data-preserve-draft], details[data-preserve-draft]")].map(element => ({ id: element.id, key: element.dataset.draftKey, value: element.value, checked: element.checked, open: element.open, height: element.style.height }));
     const scrollTop = $("#content").scrollTop;
     const nextPageMarkup = PAGE_VIEWS[model.page.kind](model.page.model);
     if (model.page.kind !== this.#pageKind) clearInboxExits($("#content"));
     const isInboxUpdate = model.page.kind === "inbox" && this.#pageKind === "inbox" && nextPageMarkup !== this.#pageMarkup;
     const previousLayout = isInboxUpdate ? captureInboxLayout($("#content")) : null;
-    if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
-    for (const draft of drafts) {
-      const target = document.getElementById(draft.id);
-      if (target?.dataset.draftKey === draft.key) {
-        if (draft.value !== undefined) target.value = draft.value;
-        if (draft.checked !== undefined) target.checked = draft.checked;
-        if (draft.open !== undefined) target.open = draft.open;
-        target.style.height = draft.height;
-      }
-    }
+    const isSettingsUpdate = model.page.kind === "settings" && this.#pageKind === "settings";
+    const settingsRevision = model.page.model.commentRuleEditor?.revision;
+    if (isSettingsUpdate && this.#settingsRevision === settingsRevision) updateSettingsDom($("#content"), nextPageMarkup);
+    else if (nextPageMarkup !== this.#pageMarkup || model.page.kind !== this.#pageKind) $("#content").innerHTML = nextPageMarkup;
+    this.#pageMarkup = nextPageMarkup;
+    this.#settingsRevision = model.page.kind === "settings" ? settingsRevision : null;
     this.#pageKind = model.page.kind;
     $("#content").scrollTop = scrollTop;
     if (previousLayout) animateInboxExits($("#content"), previousLayout, model.page.model.readKeys);

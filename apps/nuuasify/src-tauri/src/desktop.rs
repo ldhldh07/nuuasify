@@ -11,7 +11,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent},
     Emitter, Manager, PhysicalPosition, Position, WindowEvent,
 };
-use tauri_plugin_notification::NotificationExt;
 
 #[derive(Default)]
 struct WindowState {
@@ -53,6 +52,9 @@ impl WindowState {
 pub(crate) struct Desktop {
     service: Arc<runtime::Runtime>,
     session: Mutex<Option<crate::session::SessionObserver>>,
+    #[cfg(target_os = "macos")]
+    notifications: Mutex<Option<crate::desktop_notifications::Observer>>,
+    notification_diagnostics: Arc<crate::desktop_notifications::Diagnostics>,
     window: Mutex<WindowState>,
     keep_menu: CheckMenuItem<tauri::Wry>,
     login_menu: CheckMenuItem<tauri::Wry>,
@@ -60,6 +62,7 @@ pub(crate) struct Desktop {
 
 impl Desktop {
     pub(crate) fn new(
+        app: &tauri::AppHandle,
         service: Arc<runtime::Runtime>,
         keep_menu: CheckMenuItem<tauri::Wry>,
         login_menu: CheckMenuItem<tauri::Wry>,
@@ -74,9 +77,27 @@ impl Desktop {
         })
         .map_err(|error| eprintln!("{error}"))
         .ok();
+        let log_directory = crate::test_directory()
+            .ok()
+            .map(|directory| directory.join("logs"))
+            .or_else(|| app.path().app_log_dir().ok());
+        let notification_diagnostics =
+            crate::desktop_notifications::Diagnostics::new(log_directory);
+        #[cfg(target_os = "macos")]
+        let notifications = {
+            let app = app.clone();
+            crate::desktop_notifications::observe(notification_diagnostics.clone(), move |target| {
+                show(&app, Some(target));
+            })
+            .map_err(|error| eprintln!("{error}"))
+            .ok()
+        };
         Self {
             service,
             session: Mutex::new(session),
+            #[cfg(target_os = "macos")]
+            notifications: Mutex::new(notifications),
+            notification_diagnostics,
             window: Mutex::new(WindowState {
                 requested,
                 ..Default::default()
@@ -88,6 +109,8 @@ impl Desktop {
 
     pub(crate) fn stop(&self) {
         self.session.lock().unwrap().take();
+        #[cfg(target_os = "macos")]
+        self.notifications.lock().unwrap().take();
         self.service.stop();
     }
 }
@@ -232,14 +255,9 @@ fn present_window(app: &tauri::AppHandle) {
     }
 }
 
-fn notify(app: &tauri::AppHandle, body: &str, targets: Value) -> Result<(), String> {
-    app.notification()
-        .builder()
-        .title("nuuasify")
-        .body(body)
-        .extra("targets", targets)
-        .show()
-        .map_err(|_| "macOS 알림을 보내지 못했어요.".into())
+async fn notify(app: &tauri::AppHandle, body: String, targets: Value) -> Result<Value, String> {
+    let diagnostics = app.state::<Desktop>().notification_diagnostics.clone();
+    crate::desktop_notifications::send(app.clone(), diagnostics, body, targets).await
 }
 
 pub(crate) fn service_event(app: &tauri::AppHandle, frame: Value) {
@@ -275,11 +293,20 @@ pub(crate) fn service_event(app: &tauri::AppHandle, frame: Value) {
                     .iter()
                     .map(|item| json!({"id":item["id"],"accountId":item["accountId"]}))
                     .collect();
-                let _ = notify(
-                    app,
-                    &format!("{}개의 새 알림이 있어요.", items.len()),
-                    json!(targets),
-                );
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if notify(
+                        &app,
+                        format!("{}개의 새 알림이 있어요.", items.len()),
+                        json!(targets),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        // Details are recorded by the privacy-safe notification boundary.
+                        eprintln!("nuuasify: desktop notification submission result unavailable");
+                    }
+                });
             }
         }
         "native-request" => {
@@ -422,10 +449,10 @@ pub(crate) async fn desktop_request(
         "test-notification" => {
             notify(
                 &app,
-                "테스트 알림이에요. 새 업무 알림도 여기에 표시됩니다.",
+                "테스트 알림이에요. 새 업무 알림도 여기에 표시됩니다.".into(),
                 json!([]),
-            )?;
-            Ok(json!({"requested":true}))
+            )
+            .await
         }
         "notification-settings" => {
             open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.doohyun.nudge")?;

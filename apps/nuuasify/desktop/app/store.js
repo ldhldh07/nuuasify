@@ -7,7 +7,7 @@ export function createAppState({ hasBridge = false, online = true } = {}) {
     work: { accounts: [], loaded: false, online: true },
     workRequested: false, workBusy: false, workError: "", workLoadedAt: 0, workMode: "mine",
     unreadOnly: true, expandedWork: new Set(), expandedReferences: new Set(), expandedChildren: new Set(), timelines: new Map(),
-    commentRuleEditor: { isOpen: false, rulesText: null, sampleText: null, revision: 0, preview: null, previewed: false, error: "", message: "", busy: false },
+    commentRuleEditor: { isOpen: false, rules: null, fieldEdits: {}, openSections: [], sampleText: null, revision: 0, preview: null, previewed: false, error: "", message: "", busy: false },
     cliInstallation: { busy: false, path: "", error: "" },
   };
 }

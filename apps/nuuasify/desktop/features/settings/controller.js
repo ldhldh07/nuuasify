@@ -1,68 +1,88 @@
+import { serializeCommentRuleDraft } from "./editor-model.js";
+
 export function createPreferencesController({ api, store, notify }) {
   const editor = () => store.getState().commentRuleEditor;
   const updateEditor = patch => store.update(state => ({ commentRuleEditor: { ...state.commentRuleEditor, ...patch } }));
-  const captureCommentRuleDraft = input => { if (input) updateEditor(input); };
-  async function runRuleAction(input, action) {
+  const savedRules = () => store.getState().live.settings.notificationRules ?? [];
+  const currentDraft = () => serializeCommentRuleDraft(editor(), savedRules());
+  const pinnedRules = () => editor().rules ?? savedRules();
+  async function runRuleAction(action) {
     if (editor().busy) return;
-    updateEditor({ ...input, busy: true, error: "", message: "" });
+    updateEditor({ rules: pinnedRules(), busy: true, error: "", message: "" });
     try { await action(); }
     catch (cause) { updateEditor({ error: cause.message }); }
     finally { updateEditor({ busy: false }); }
   }
-  function editRules(input, transform) {
+  function editRules(transform) {
     if (editor().busy) return null;
     try {
-      const changed = transform(JSON.parse(input.rulesText));
+      const previousEdits = editor().fieldEdits;
+      const draft = currentDraft();
+      const changed = transform(draft.rules);
       if (!changed) return null;
-      updateEditor({ ...input, rulesText: JSON.stringify(changed.rules, null, 2), revision: editor().revision + 1,
+      const fieldEdits = Object.fromEntries(changed.order.flatMap((sourceIndex, index) => previousEdits?.[sourceIndex] ? [[index, previousEdits[sourceIndex]]] : []));
+      updateEditor({ sampleText: draft.sampleText, fieldEdits, rules: changed.rules, revision: editor().revision + 1,
         focusRuleId: changed.rules[changed.index]?.id, openSections: [], previewed: false, error: "", message: "변경한 내용은 아직 저장하지 않았어요." });
       return changed.index;
     } catch (cause) { updateEditor({ error: cause.message }); return null; }
   }
   return {
-    captureCommentRuleDraft,
-    addCommentRule(input) {
-      return editRules(input, rules => {
+    changeCommentRuleField(index, field, value) {
+      if (editor().busy || !Number.isInteger(index) || index < 0 || !["id", "name", "enabled", "pattern", "flags", "titleTemplate", "descriptionTemplate", "mode", "names"].includes(field)) return;
+      updateEditor({ rules: pinnedRules(), focusRuleId: null,
+        fieldEdits: { ...editor().fieldEdits, [index]: { ...editor().fieldEdits?.[index], [field]: value } } });
+    },
+    changeCommentRuleSample(sampleText) {
+      if (!editor().busy) updateEditor({ sampleText });
+    },
+    changeCommentRuleDisclosure(id, open) {
+      const sections = new Set(editor().openSections);
+      if (open) sections.add(id); else sections.delete(id);
+      if (open === editor().openSections?.includes(id) && !editor().focusRuleId) return;
+      updateEditor({ openSections: [...sections], focusRuleId: null });
+    },
+    addCommentRule() {
+      return editRules(rules => {
         if (rules.length >= 20) throw new Error("규칙은 최대 20개까지 추가할 수 있어요.");
         let number = 1;
         while (rules.some(rule => rule.id === `rule-${number}`)) number++;
-        return { index: rules.length, rules: [...rules, { id: `rule-${number}`, name: "새 규칙", enabled: false,
+        return { index: rules.length, order: [...rules.keys(), null], rules: [...rules, { id: `rule-${number}`, name: "새 규칙", enabled: false,
           pattern: "(?<actor>.+)", flags: "s", titleTemplate: "${actor}", descriptionTemplate: "" }] };
       });
     },
-    removeCommentRule(index, input) {
-      return editRules(input, rules => Number.isInteger(index) && index >= 0 && index < rules.length
-        ? { rules: rules.toSpliced(index, 1), index: Math.max(0, Math.min(index, rules.length - 2)) } : null);
+    removeCommentRule(index) {
+      return editRules(rules => Number.isInteger(index) && index >= 0 && index < rules.length
+        ? { rules: rules.toSpliced(index, 1), order: [...rules.keys()].toSpliced(index, 1), index: Math.max(0, Math.min(index, rules.length - 2)) } : null);
     },
-    moveCommentRule(index, direction, input) {
-      return editRules(input, rules => {
+    moveCommentRule(index, direction) {
+      return editRules(rules => {
         const next = index + direction;
         return Number.isInteger(index) && [-1, 1].includes(direction) && index >= 0 && index < rules.length && next >= 0 && next < rules.length
-          ? { rules: rules.toSpliced(index, 1).toSpliced(next, 0, rules[index]), index: next } : null;
+          ? { rules: rules.toSpliced(index, 1).toSpliced(next, 0, rules[index]), order: [...rules.keys()].toSpliced(index, 1).toSpliced(next, 0, index), index: next } : null;
       });
     },
-    toggleCommentRuleEditor(input) {
+    toggleCommentRuleEditor() {
       if (editor().busy) return;
-      captureCommentRuleDraft(input);
-      updateEditor({ isOpen: !editor().isOpen });
+      updateEditor({ rules: pinnedRules(), isOpen: !editor().isOpen });
     },
-    previewCommentRules(input) {
-      return runRuleAction(input, async () => {
-        const { result } = await api.previewCommentRules({ rules: JSON.parse(editor().rulesText), text: editor().sampleText });
+    previewCommentRules() {
+      return runRuleAction(async () => {
+        const draft = currentDraft();
+        const { result } = await api.previewCommentRules({ rules: draft.rules, text: draft.sampleText });
         updateEditor({ preview: result, previewed: true });
       });
     },
-    saveCommentRules(input) {
-      return runRuleAction(input, async () => {
-        const snapshot = await api.updateSettings({ notificationRules: JSON.parse(editor().rulesText) });
+    saveCommentRules() {
+      return runRuleAction(async () => {
+        const snapshot = await api.updateSettings({ notificationRules: currentDraft().rules });
         store.applyServerSnapshot(snapshot);
-        updateEditor({ rulesText: JSON.stringify(snapshot.settings.notificationRules, null, 2), revision: editor().revision + 1, message: "규칙을 저장했어요.", previewed: false });
+        updateEditor({ rules: snapshot.settings.notificationRules, fieldEdits: {}, revision: editor().revision + 1, message: "규칙을 저장했어요.", previewed: false });
       });
     },
-    loadDefaultCommentRules(input) {
-      return runRuleAction(input, async () => {
+    loadDefaultCommentRules() {
+      return runRuleAction(async () => {
         const { rules } = await api.previewCommentRules({ text: "" });
-        updateEditor({ rulesText: JSON.stringify(rules, null, 2), revision: editor().revision + 1, previewed: false, focusRuleId: null, openSections: [], message: "기본 규칙을 불러왔어요. 저장하면 적용됩니다." });
+        updateEditor({ rules, fieldEdits: {}, revision: editor().revision + 1, previewed: false, focusRuleId: null, openSections: [], message: "기본 규칙을 불러왔어요. 저장하면 적용됩니다." });
       });
     },
     async changeSetting(key, checked) {
