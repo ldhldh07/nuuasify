@@ -58,9 +58,9 @@ export function createWorkController({ api, store, notify, now = Date.now }) {
   }
   return {
     load, loadTimeline,
-    async open(url) {
+    async open(url, { background = false } = {}) {
       if (store.getState().demo) return notify("샘플 업무예요. 연결한 계정에서는 원본을 열 수 있어요.");
-      try { await api.openExternal(url); } catch (cause) { notify(cause.message); }
+      try { await api.openExternal(url, { background }); } catch (cause) { notify(cause.message); }
     },
     receiveSnapshot(work) {
       if (store.getState().workRequested) store.update({ work, ...(!work.accounts.some(account => account.loading) ? { workLoadedAt: now() } : {}) });

@@ -9,8 +9,32 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, MenuEvent},
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent},
-    Emitter, Manager, PhysicalPosition, Position, WindowEvent,
+    Emitter, LogicalPosition, Manager, WindowEvent,
 };
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+struct LogicalBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+struct WindowAnchor {
+    tray: LogicalBounds,
+    work_area: LogicalBounds,
+}
+
+fn anchored_position(anchor: WindowAnchor, size: (f64, f64)) -> LogicalPosition<f64> {
+    let tray = anchor.tray;
+    let work = anchor.work_area;
+    LogicalPosition::new(
+        (tray.x + tray.width / 2.0 - size.0 / 2.0)
+            .clamp(work.x, (work.x + work.width - size.0).max(work.x)),
+        (tray.y + tray.height + 4.0).clamp(work.y, (work.y + work.height - size.1).max(work.y)),
+    )
+}
 
 #[derive(Default)]
 struct WindowState {
@@ -22,6 +46,7 @@ struct WindowState {
     snapshot: Value,
     pending_navigation: Option<Value>,
     show_revision: u64,
+    pending_anchor: Option<WindowAnchor>,
 }
 
 impl WindowState {
@@ -41,6 +66,7 @@ impl WindowState {
     fn cancel_show(&mut self) {
         self.requested = false;
         self.dialog = false;
+        self.pending_anchor = None;
         self.show_revision = self.show_revision.wrapping_add(1);
     }
 
@@ -115,18 +141,63 @@ impl Desktop {
     }
 }
 
-fn open_https(value: &str) -> Result<(), String> {
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalOpenOptions {
+    #[serde(default)]
+    background: bool,
+}
+
+fn external_open_request(args: &[Value]) -> Result<(&str, bool), String> {
+    let (url, options) = match args {
+        [Value::String(url)] => (url.as_str(), ExternalOpenOptions::default()),
+        [Value::String(url), options] if options.is_object() => (
+            url.as_str(),
+            serde_json::from_value::<ExternalOpenOptions>(options.clone())
+                .map_err(|_| "잘못된 링크 요청이에요.")?,
+        ),
+        _ => return Err("잘못된 링크 요청이에요.".into()),
+    };
+    Ok((url, options.background))
+}
+
+fn open_https(value: &str, background: bool) -> Result<(), String> {
     let url = tauri::Url::parse(value).map_err(|_| "열 수 없는 링크예요.")?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return Err("HTTPS 링크만 열 수 있어요.".into());
     }
-    open_url(url.as_str())
+    open_url(url.as_str(), background)
 }
 
-fn open_url(url: &str) -> Result<(), String> {
-    Command::new("/usr/bin/open")
-        .arg("--")
-        .arg(url)
+fn url_open_command(url: &str, background: bool) -> Command {
+    let mut command = Command::new("/usr/bin/open");
+    if background {
+        command.arg("-g");
+    }
+    command.arg("--").arg(url);
+    command
+}
+
+fn open_url(url: &str, background: bool) -> Result<(), String> {
+    let mut command = url_open_command(url, background);
+    // Packaged smoke exercises the real command boundary without opening browser tabs.
+    if std::env::var("NUUASIFY_TEST_EXTERNAL_OPENER").as_deref() == Ok("record") {
+        use std::io::Write;
+        let directory = test_directory()?;
+        let record = json!({
+            "program":command.get_program().to_string_lossy(),
+            "args":command.get_args().map(|arg|arg.to_string_lossy()).collect::<Vec<_>>()
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join("external-links.jsonl"))
+            .map_err(|_| "테스트 링크를 기록하지 못했어요.")?;
+        file.write_all(format!("{record}\n").as_bytes())
+            .map_err(|_| "테스트 링크를 기록하지 못했어요.")?;
+        return Ok(());
+    }
+    command
         .status()
         .map_err(|_| "링크를 열지 못했어요.".to_string())?
         .success()
@@ -182,9 +253,16 @@ fn hide(app: &tauri::AppHandle) {
 }
 
 pub(crate) fn show(app: &tauri::AppHandle, navigation: Option<Value>) {
+    show_anchored(app, navigation, None);
+}
+
+fn show_anchored(app: &tauri::AppHandle, navigation: Option<Value>, anchor: Option<WindowAnchor>) {
     let desktop = app.state::<Desktop>();
     let (revision, navigation) = {
         let mut state = desktop.window.lock().unwrap();
+        if anchor.is_some() {
+            state.pending_anchor = anchor;
+        }
         let Some(navigation) = state.request_show(navigation) else {
             return;
         };
@@ -218,40 +296,65 @@ pub(crate) fn show(app: &tauri::AppHandle, navigation: Option<Value>) {
 
 fn present_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if let Some(tray) = app.tray_by_id("main") {
-            if let Ok(Some(rect)) = tray.rect() {
-                let scale = window.scale_factor().unwrap_or(1.0);
-                let position = rect.position.to_physical::<f64>(scale);
-                let size = rect.size.to_physical::<f64>(scale);
-                let width = 500.0 * scale;
-                let mut x = position.x + size.width / 2.0 - width / 2.0;
-                let mut y = position.y + size.height + 4.0 * scale;
-                if let Ok(displays) = window.available_monitors() {
-                    if let Some(display) = displays.iter().find(|display| {
-                        let p = display.position();
-                        let s = display.size();
-                        position.x >= p.x as f64
-                            && position.x < p.x as f64 + s.width as f64
-                            && position.y >= p.y as f64
-                            && position.y < p.y as f64 + s.height as f64
-                    }) {
-                        let work = display.work_area();
-                        x = x.clamp(
-                            work.position.x as f64,
-                            (work.position.x as f64 + work.size.width as f64 - width)
-                                .max(work.position.x as f64),
-                        );
-                        y = y.min(work.position.y as f64 + work.size.height as f64 - 400.0 * scale);
-                    }
-                }
-                let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                    x.round() as i32,
-                    y.round() as i32,
-                )));
-            }
+        let anchor = {
+            let desktop = app.state::<Desktop>();
+            let mut state = desktop.window.lock().unwrap();
+            state.pending_anchor.take()
+        };
+        let anchor = anchor.or_else(|| app.tray_by_id("main").and_then(|tray| tray_anchor(&tray)));
+        if let (Some(anchor), Ok(size), Ok(scale)) =
+            (anchor, window.outer_size(), window.scale_factor())
+        {
+            let size = size.to_logical::<f64>(scale);
+            let _ = window.set_position(anchored_position(anchor, (size.width, size.height)));
         }
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+fn tray_anchor(tray: &TrayIcon) -> Option<WindowAnchor> {
+    #[cfg(target_os = "macos")]
+    {
+        // The status item's own screen supplies one logical coordinate space;
+        // physical monitor origins overlap when displays have different scales.
+        tray.with_inner_tray_icon(|inner| {
+            let item = inner.ns_status_item()?;
+            let mut geometry = [0.0_f64; 8];
+            unsafe extern "C" {
+                fn nuuasify_tray_geometry(
+                    item: *const std::ffi::c_void,
+                    geometry: *mut f64,
+                ) -> bool;
+            }
+            let valid = unsafe {
+                nuuasify_tray_geometry(
+                    std::ptr::from_ref(&*item).cast::<std::ffi::c_void>(),
+                    geometry.as_mut_ptr(),
+                )
+            };
+            valid.then_some(WindowAnchor {
+                tray: LogicalBounds {
+                    x: geometry[0],
+                    y: geometry[1],
+                    width: geometry[2],
+                    height: geometry[3],
+                },
+                work_area: LogicalBounds {
+                    x: geometry[4],
+                    y: geometry[5],
+                    width: geometry[6],
+                    height: geometry[7],
+                },
+            })
+        })
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = tray;
+        None
     }
 }
 
@@ -312,7 +415,7 @@ pub(crate) fn service_event(app: &tauri::AppHandle, frame: Value) {
         "native-request" => {
             let value = &frame["value"];
             let result = match value["method"].as_str() {
-                Some("open-external") => open_https(value["args"][0].as_str().unwrap_or("")),
+                Some("open-external") => open_https(value["args"][0].as_str().unwrap_or(""), false),
                 _ => Err("허용하지 않은 요청이에요.".into()),
             };
             let response = match result {
@@ -364,6 +467,22 @@ pub(crate) async fn desktop_request(
             .map_err(|_| "테스트 결과를 저장하지 못했어요.")?;
             Ok(Value::Null)
         }
+        "test-opened-links" => {
+            let directory = test_directory()?;
+            let text =
+                std::fs::read_to_string(directory.join("external-links.jsonl")).unwrap_or_default();
+            let links = text
+                .split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(serde_json::from_str::<Value>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| "테스트 링크를 읽지 못했어요.")?;
+            Ok(
+                json!({"links":links,"windowVisible":window.is_visible().unwrap_or(false),
+                "windowFocused":window.is_focused().unwrap_or(false),
+                "requested":desktop.window.lock().unwrap().requested}),
+            )
+        }
         "test-exit" => {
             test_directory()?;
             app.exit(0);
@@ -402,8 +521,14 @@ pub(crate) async fn desktop_request(
                     .map_err(|_| "캡처를 시작하지 못했어요.")?;
                 for _ in 0..100 {
                     if output.is_file() {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        let position = window.outer_position().ok().map(|position| {
+                            let position = position.to_logical::<f64>(scale);
+                            json!({"x":position.x,"y":position.y})
+                        });
                         return Ok(
-                            json!({"path":output,"windowVisible":window.is_visible().unwrap_or(false)}),
+                            json!({"path":output,"windowVisible":window.is_visible().unwrap_or(false),
+                                "placement":{"position":position,"anchor":app.tray_by_id("main").and_then(|tray|tray_anchor(&tray))}}),
                         );
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -420,7 +545,8 @@ pub(crate) async fn desktop_request(
             Ok(state)
         }
         "open" => {
-            open_https(args.first().and_then(Value::as_str).unwrap_or(""))?;
+            let (url, background) = external_open_request(&args)?;
+            open_https(url, background)?;
             Ok(Value::Null)
         }
         "hide" => {
@@ -455,7 +581,7 @@ pub(crate) async fn desktop_request(
             .await
         }
         "notification-settings" => {
-            open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.doohyun.nudge")?;
+            open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.doohyun.nudge", false)?;
             Ok(Value::Null)
         }
         "notification-enable" => {
@@ -484,7 +610,7 @@ pub(crate) async fn desktop_request(
             };
             let settings = matches!(status, "not-determined" | "denied");
             if settings {
-                open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.doohyun.nudge")?;
+                open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=com.doohyun.nudge", false)?;
             }
             Ok(json!({"status":status,"openedSettings":settings}))
         }
@@ -573,7 +699,7 @@ pub(crate) fn tray_event(tray: &TrayIcon, event: TrayIconEvent) {
         if visible {
             hide(app)
         } else {
-            show(app, None)
+            show_anchored(app, None, tray_anchor(tray))
         }
     }
 }
@@ -627,16 +753,111 @@ pub(crate) fn window_event(window: &tauri::Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn anchor(tray: (f64, f64, f64, f64), work: (f64, f64, f64, f64)) -> WindowAnchor {
+        WindowAnchor {
+            tray: LogicalBounds {
+                x: tray.0,
+                y: tray.1,
+                width: tray.2,
+                height: tray.3,
+            },
+            work_area: LogicalBounds {
+                x: work.0,
+                y: work.1,
+                width: work.2,
+                height: work.3,
+            },
+        }
+    }
+
+    #[test]
+    fn popup_is_centered_below_the_tray_in_logical_points() {
+        let position = anchored_position(
+            anchor((800.0, 0.0, 24.0, 24.0), (0.0, 24.0, 1512.0, 900.0)),
+            (500.0, 400.0),
+        );
+        assert_eq!(position, LogicalPosition::new(562.0, 28.0));
+    }
+
+    #[test]
+    fn popup_clamps_all_edges_and_handles_a_work_area_smaller_than_the_window() {
+        let work = (0.0, 24.0, 1000.0, 700.0);
+        for (tray, expected) in [
+            ((0.0, 0.0, 24.0, 24.0), (0.0, 28.0)),
+            ((990.0, 0.0, 24.0, 24.0), (500.0, 28.0)),
+            ((500.0, -80.0, 24.0, 24.0), (262.0, 24.0)),
+            ((500.0, 710.0, 24.0, 24.0), (262.0, 324.0)),
+        ] {
+            assert_eq!(
+                anchored_position(anchor(tray, work), (500.0, 400.0)),
+                LogicalPosition::new(expected.0, expected.1)
+            );
+        }
+        assert_eq!(
+            anchored_position(
+                anchor((20.0, 0.0, 24.0, 24.0), (-10.0, 24.0, 300.0, 200.0)),
+                (500.0, 400.0)
+            ),
+            LogicalPosition::new(-10.0, 24.0),
+        );
+    }
+
+    #[test]
+    fn popup_uses_the_clicked_display_even_with_negative_origins_and_different_dpi() {
+        // A window previously on a 2x screen still measures 500x400 logical points.
+        // An adjacent 1x screen can have a negative origin and its own menu bar.
+        let size = tauri::PhysicalSize::new(1000, 800).to_logical::<f64>(2.0);
+        assert_eq!(
+            anchored_position(
+                anchor(
+                    (-600.0, -900.0, 24.0, 24.0),
+                    (-1920.0, -876.0, 1920.0, 1056.0)
+                ),
+                (size.width, size.height)
+            ),
+            LogicalPosition::new(-838.0, -872.0),
+        );
+        let size = tauri::PhysicalSize::new(500, 400).to_logical::<f64>(1.0);
+        assert_eq!(
+            anchored_position(
+                anchor((2200.0, 0.0, 24.0, 24.0), (1512.0, 24.0, 1920.0, 1056.0)),
+                (size.width, size.height)
+            ),
+            LogicalPosition::new(1962.0, 28.0),
+        );
+    }
+
+    #[test]
+    fn popup_handles_a_one_x_display_above_a_two_x_primary_display() {
+        // Synthetic arrangement: 1680x1050 primary at 2x, 2560x1440 above it at 1x.
+        // Cocoa's upper display origin (-307,1050) becomes top-left (-307,-1440).
+        let upper = anchor(
+            (1000.0, -1440.0, 24.0, 24.0),
+            (-307.0, -1440.0, 2560.0, 1440.0),
+        );
+        assert_eq!(
+            anchored_position(upper, (500.0, 400.0)),
+            LogicalPosition::new(762.0, -1412.0)
+        );
+        let primary = anchor((1000.0, 0.0, 24.0, 30.0), (0.0, 30.0, 1680.0, 1020.0));
+        assert_eq!(
+            anchored_position(primary, (500.0, 400.0)),
+            LogicalPosition::new(762.0, 34.0)
+        );
+    }
+
     #[test]
     fn hidden_or_superseded_requests_cannot_reopen_the_window() {
         let mut state = WindowState {
             ready: true,
+            pending_anchor: Some(anchor((800.0, 0.0, 24.0, 24.0), (0.0, 24.0, 1512.0, 900.0))),
             ..Default::default()
         };
         state.request_show(None);
         let first = state.show_revision;
         assert!(state.accepts_show(first));
         state.cancel_show();
+        assert!(state.pending_anchor.is_none());
         assert!(!state.accepts_show(first));
         state.request_show(None);
         let second = state.show_revision;
@@ -676,7 +897,57 @@ mod tests {
             "https://u@example.com",
             "invalid",
         ] {
-            assert!(open_https(value).is_err());
+            for background in [false, true] {
+                assert!(open_https(value, background).is_err());
+            }
+        }
+    }
+    #[test]
+    fn external_open_options_preserve_legacy_foreground_and_reject_malformed_payloads() {
+        let url = "https://example.test/path?value=--args";
+        for (args, background) in [
+            (json!([url]), false),
+            (json!([url, {}]), false),
+            (json!([url, {"background":false}]), false),
+            (json!([url, {"background":true}]), true),
+        ] {
+            assert_eq!(
+                external_open_request(args.as_array().unwrap()).unwrap(),
+                (url, background)
+            );
+        }
+        for args in [
+            json!([]),
+            json!([null]),
+            json!([url, null]),
+            json!([url, true]),
+            json!([url, []]),
+            json!([url, "background"]),
+            json!([url, {"background":"true"}]),
+            json!([url, {"background":null}]),
+            json!([url, {"metaKey":true}]),
+            json!([url, {"background":true}, true]),
+        ] {
+            assert!(
+                external_open_request(args.as_array().unwrap()).is_err(),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn background_open_uses_os_focus_policy_without_shell_or_window_mutation() {
+        let url = "https://example.test/path?value=--args";
+        for background in [false, true] {
+            let command = url_open_command(url, background);
+            assert_eq!(command.get_program(), "/usr/bin/open");
+            let args = command.get_args().collect::<Vec<_>>();
+            let expected = if background {
+                vec!["-g", "--", url]
+            } else {
+                vec!["--", url]
+            };
+            assert_eq!(args, expected);
         }
     }
 }

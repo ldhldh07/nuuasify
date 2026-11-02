@@ -85,3 +85,15 @@ test("failed intent prefetch has a cooldown so restored focus cannot create a re
   assert.equal(calls, 2);
   await controller.loadTimeline(key, true); assert.equal(calls, 3);
 });
+
+
+test("work links forward background intent while demo links stay local", async () => {
+  const calls = [];
+  const { store, controller } = setup({ openExternal: async (...args) => calls.push(args) });
+  await controller.open(issue.url);
+  await controller.open(issue.url, { background: true });
+  assert.deepEqual(calls, [[issue.url, { background: false }], [issue.url, { background: true }]]);
+  store.update({ demo: store.getState().live });
+  await controller.open(issue.url, { background: true });
+  assert.equal(calls.length, 2);
+});

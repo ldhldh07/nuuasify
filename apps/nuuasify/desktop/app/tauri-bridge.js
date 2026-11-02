@@ -41,7 +41,7 @@ export async function createTauriBridge(tauri) {
     updateSettings: patch => invoke("settings", patch),
     previewCommentRules: input => invoke("comment-rules-preview", input),
     markRead: (accountId, ids, read) => invoke("read", { accountId, ids, read }),
-    openExternal: url => invoke("open", url),
+    openExternal: (url, { background = false } = {}) => invoke("open", url, { background }),
     setLaunchAtLogin: enabled => invoke("login", enabled),
     installCli: () => invoke("install-cli"),
     getRuntime: () => invoke("get-runtime"),

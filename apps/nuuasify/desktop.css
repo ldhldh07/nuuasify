@@ -60,7 +60,6 @@ summary:focus-visible {
   height: 100vh;
   overflow: clip;
   border-radius: 9px;
-  background: var(--color-canvas);
 }
 .sidebar {
   width: 46px;
@@ -120,6 +119,7 @@ summary:focus-visible {
 .workspace {
   flex: 1;
   min-width: 0;
+  background: var(--color-canvas);
   display: flex;
   flex-direction: column;
 }

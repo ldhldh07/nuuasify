@@ -74,12 +74,12 @@ export function createNotificationController({ api, store, notify }) {
           markRead(accountId, items.filter(item => item.accountId === accountId).map(item => item.id), true)));
       } finally { store.update({ markAllBusy: false }); }
     },
-    async open(accountId, id, { original = false } = {}) {
+    async open(accountId, id, { original = false, background = false } = {}) {
       const state = store.getState(), item = findNotification(accountId, id);
       if (!item) return;
       if (state.demo) notify("샘플 알림이에요. 계정을 연결하면 원래 문서나 이슈를 열 수 있어요.");
       else if (item.url) {
-        try { await api.openExternal(original ? item.url : notificationLinks(item).url); }
+        try { await api.openExternal(original ? item.url : notificationLinks(item).url, { background }); }
         catch (cause) { notify(cause.message); return; }
       } else notify("이 알림에는 열 수 있는 링크가 없어요.");
       if (store.getState().accountGeneration === state.accountGeneration && store.getState().demo === state.demo && currentSnapshot(store.getState()).settings.markAsReadOnOpen && !item.read) await markRead(accountId, [id], true);
