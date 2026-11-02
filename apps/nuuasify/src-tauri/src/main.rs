@@ -108,6 +108,12 @@ fn main() {
             }
         }));
     }
+    // macOS uses our UNUserNotificationCenter adapter; the plugin injects an
+    // unused renderer permission request that the desktop ACL does not expose.
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.plugin(tauri_plugin_notification::init());
+    }
     let app = builder
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
@@ -122,7 +128,6 @@ fn main() {
                 .args(["--background"])
                 .build(),
         )
-        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![desktop::desktop_request])
         .on_page_load(|window, payload| {
             if let Ok(directory) = test_directory() {

@@ -118,6 +118,7 @@ async function rendererChecks({ verifyNotification = false } = {}) {
     const recovered = await api.getState();
     check(recovered.notifications.some(item => item.id === "sample-comment" && item.url === comment.url && item.read === comment.read), "Other account state changed during retry");
     checks.retrySuccessAndAccountIsolation = true;
+    await capture("tauri-accounts.png");
     click('[data-view="inbox"]');
     await wait(() => $('[data-item-id="sample-todo"]'), "GitLab inbox row");
     for (const button of document.querySelectorAll('[data-group][aria-expanded="false"]')) button.click();

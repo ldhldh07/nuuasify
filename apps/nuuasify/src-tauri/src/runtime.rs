@@ -7,7 +7,6 @@ use crate::{
     providers::Providers,
     rules,
     storage::Cipher,
-    workboard,
 };
 use serde_json::{json, Value};
 use std::{
@@ -38,59 +37,25 @@ pub struct Runtime {
     server: Mutex<Option<control::Server>>,
     sequence: AtomicU64,
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
-    test_bin: Option<PathBuf>,
 }
 impl Runtime {
     pub fn spawn(callback: impl Fn(Value) + Send + Sync + 'static) -> Result<Arc<Self>, String> {
-        let directory = account_store::resolve_directory()?;
-        let test_directory = crate::test_directory().ok();
-        let mut fixture = Value::Null;
-        if test_directory.is_some() {
-            if let Some(path) = std::env::var_os("NUUASIFY_TEST_FIXTURE") {
-                let path = PathBuf::from(path);
-                if !path.is_absolute() {
-                    return Err("테스트 환경을 확인해 주세요.".into());
-                }
-                fixture = serde_json::from_slice(
-                    &std::fs::read(path).map_err(|_| "테스트 fixture를 읽지 못했어요.")?,
-                )
-                .map_err(|_| "테스트 fixture 형식을 확인해 주세요.")?;
-            }
-        }
-        Self::initialize(
-            callback,
-            directory,
-            fixture,
-            test_directory.map(|p| p.join("test-bin")),
-        )
-    }
-    /// Native hosts select a profile explicitly, without process-global test env.
-    #[allow(dead_code)] // Shared source: this entry belongs to the native library.
-    pub(crate) fn spawn_native(
-        callback: impl Fn(Value) + Send + Sync + 'static,
-        profile: Option<(PathBuf, Value)>,
-    ) -> Result<Arc<Self>, String> {
-        let (directory, fixture, test_bin) = match profile {
-            Some((directory, fixture)) => {
-                let test_bin = Some(directory.join("test-bin"));
-                (directory, fixture, test_bin)
-            }
-            None => (
-                account_store::resolve_production_directory()?,
-                Value::Null,
-                None,
-            ),
-        };
-        Self::initialize(callback, directory, fixture, test_bin)
-    }
-    fn initialize(
-        callback: impl Fn(Value) + Send + Sync + 'static,
-        directory: PathBuf,
-        fixture: Value,
-        test_bin: Option<PathBuf>,
-    ) -> Result<Arc<Self>, String> {
         let callback: Callback = Arc::new(callback);
         let init = std::thread::spawn(move || {
+            let directory = account_store::resolve_directory()?;
+            let mut fixture = Value::Null;
+            if crate::test_directory().is_ok() {
+                if let Some(path) = std::env::var_os("NUUASIFY_TEST_FIXTURE") {
+                    let path = PathBuf::from(path);
+                    if !path.is_absolute() {
+                        return Err("테스트 환경을 확인해 주세요.".into());
+                    }
+                    fixture = serde_json::from_slice(
+                        &std::fs::read(path).map_err(|_| "테스트 fixture를 읽지 못했어요.")?,
+                    )
+                    .map_err(|_| "테스트 fixture 형식을 확인해 주세요.")?;
+                }
+            }
             let store = if let Some(key) = fixture["derivedKey"].as_str() {
                 AccountStore::with_cipher(directory.clone(), Cipher::with_key(key)?)?
             } else {
@@ -130,7 +95,6 @@ impl Runtime {
                 server: Mutex::new(None),
                 sequence: AtomicU64::new(1),
                 pending: Mutex::new(HashMap::new()),
-                test_bin,
             });
             let server = control::Server::start(
                 directory.join("agent/control.sock"),
@@ -147,7 +111,7 @@ impl Runtime {
             (self.callback)(json!({"event":event,"value":value}));
         }
     }
-    fn request_input(&self, args: Value) -> Result<Value, String> {
+    pub async fn request(self: &Arc<Self>, method: &str, args: Value) -> Result<Value, String> {
         if self.closed.load(Ordering::Acquire) {
             return Err("앱이 종료 중이에요.".into());
         }
@@ -155,37 +119,23 @@ impl Runtime {
             .as_array()
             .filter(|a| a.len() <= 1)
             .ok_or("지원하지 않는 서비스 요청이에요.")?;
-        Ok(args.first().cloned().unwrap_or(Value::Null))
-    }
-    /// Blocking entry point for a native host's background request executor.
-    pub fn request_blocking(self: &Arc<Self>, method: &str, args: Value) -> Result<Value, String> {
-        let input = self.request_input(args)?;
-        // Host replies must remain possible while all ordinary request slots are
-        // occupied waiting for an external operation.
-        if method == "native-result" {
-            self.native_result(input);
-            return Ok(Value::Null);
-        }
+        let input = args.first().cloned().unwrap_or(Value::Null);
+        let method = method.to_owned();
         if self.active_requests.fetch_add(1, Ordering::AcqRel) >= 64 {
             self.active_requests.fetch_sub(1, Ordering::AcqRel);
             return Err("진행 중인 요청을 기다려 주세요.".into());
         }
-        struct Active<'a>(&'a AtomicUsize);
-        impl Drop for Active<'_> {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, Ordering::AcqRel);
-            }
-        }
-        let _guard = Active(&self.active_requests);
-        self.dispatch(method, input)
-    }
-    pub async fn request(self: &Arc<Self>, method: &str, args: Value) -> Result<Value, String> {
-        // Validate before scheduling, then validate again inside the operation so
-        // close racing with the executor cannot start a new service request.
-        self.request_input(args.clone())?;
         let runtime = self.clone();
-        let method = method.to_owned();
-        let task = tokio::task::spawn_blocking(move || runtime.request_blocking(&method, args));
+        let task = tauri::async_runtime::spawn_blocking(move || {
+            struct Active(Arc<Runtime>);
+            impl Drop for Active {
+                fn drop(&mut self) {
+                    self.0.active_requests.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _guard = Active(runtime.clone());
+            runtime.dispatch(&method, input)
+        });
         tokio::time::timeout(Duration::from_secs(180), task)
             .await
             .map_err(|_| "요청 시간이 초과됐어요.".to_owned())?
@@ -243,22 +193,6 @@ impl Runtime {
                 }
                 Ok(Value::Null)
             }
-            "workboard" => {
-                let mode = input["mode"].as_str().unwrap_or("all");
-                let query = input["query"].as_str().unwrap_or("");
-                if !["all", "tickets", "mine", "reviews"].contains(&mode)
-                    || query.chars().count() > 500
-                {
-                    return Err("업무 필터를 확인해 주세요.".into());
-                }
-                Ok(workboard::build(
-                    &self.service.work_snapshot(),
-                    &workboard::list(&self.service.snapshot()["notifications"]),
-                    mode,
-                    query,
-                ))
-            }
-            "default-comment-rules" => Ok(rules::default_rules()),
             "comment-rules-preview" => {
                 if !input.is_object() {
                     return Err("미리보기 입력을 확인해 주세요.".into());
@@ -281,12 +215,6 @@ impl Runtime {
                     &self.full_context(&input)?,
                 ))
             }
-            "full-context" => {
-                if !input.is_object() {
-                    return Err("잘못된 티켓 요청이에요.".into());
-                }
-                self.full_context(&input)
-            }
             "install-cli" => {
                 let exe = std::env::current_exe().map_err(|_| "앱 실행 경로를 찾지 못했어요.")?;
                 let app =
@@ -294,7 +222,10 @@ impl Runtime {
                 if input.as_str().map(PathBuf::from).as_ref() != Some(&app) {
                     return Err("설치한 nuuasify 앱에서 CLI를 설치할 수 있어요.".into());
                 }
-                cli::install(&app, self.test_bin.clone())
+                cli::install(
+                    &app,
+                    crate::test_directory().ok().map(|p| p.join("test-bin")),
+                )
             }
             _ => self.service.dispatch(method, input),
         }
@@ -339,10 +270,6 @@ impl Runtime {
         self.pending.lock().unwrap().remove(&id);
         reply.map_err(|_| "앱 응답을 기다리는 시간이 지났어요.".to_owned())??;
         Ok(())
-    }
-    #[allow(dead_code)] // Native event polling; the Tauri host uses callbacks.
-    pub(crate) fn has_native_request(&self, id: u64) -> bool {
-        self.pending.lock().unwrap().contains_key(&id)
     }
     pub fn native_result(&self, value: Value) {
         if let Some(id) = value["id"].as_u64() {

@@ -20,7 +20,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 | 알림이 남거나 갱신이 늦는 경우 | [문제 해결](#문제-해결), [조회 범위와 캐시](#조회-범위와-캐시) |
 | 개발, 구조, 검증 | [개발과 검증](#개발과-검증) |
 | Electron에서 Tauri와 Rust로 전환한 과정과 검증 범위 | [마이그레이션 기록](docs/tauri-migration.md) |
-| Rust 코어와 SwiftUI/AppKit 병렬 빌드, 상태/수명과 성능 비교 | [Swift 네이티브 전환 기록](docs/swift-native-migration.md) |
+| SwiftUI 실험 결과와 기존 UI 보존을 위한 전환 철회 | [SwiftUI 실험 기록](docs/swift-native-migration.md) |
 
 ## 현재 앱의 주요 동작
 
@@ -543,17 +543,7 @@ NUUASIFY_SMOKE_EXECUTABLE=/Applications/nuuasify.app/Contents/MacOS/nuuasify npm
 
 Node 테스트는 웹 UI와 기존 서비스 정책의 비교 기준을 검사합니다. Rust 테스트는 실제 provider HTTP 요청, 동기화·읽음·재시도·규칙·업무 정책, 동시 요청과 종료, 계정 파일과 암호화 호환성, CLI 소켓을 검사하며 Clippy로 정적 분석합니다. Tauri 스모크는 임시 프로필과 합성 응답으로 패키징한 WKWebView, Rust 서비스와 네이티브 CLI를 실행합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. JavaScript 타입 체크/린트 스크립트는 현재 없습니다.
 
-SwiftUI/AppKit와 기존 Rust 코어를 연결하는 네이티브 앱은 별도로 빌드합니다. 기본 개발/패키징 명령은 Tauri를 유지합니다.
-
-```sh
-npm run test:native
-npm run pack:native
-npm run smoke:native
-# 보존한 Tauri 기준본과 실제 패키지를 같은 합성 입력으로 비교:
-npm run benchmark:native -- --tauri /absolute/path/to/preserved-tauri.app
-```
-
-네이티브 검증본은 `native/build/nuuasify.app`에 생성됩니다. macOS 12 deployment target의 현재 아키텍처용 ad-hoc 서명 앱이며 회사 설치/실계정 검증이나 공증 배포본을 의미하지 않습니다. 책임 경계, CLI/저장 호환성, 측정 조건과 남은 수동 검증은 [Swift 네이티브 전환 기록](docs/swift-native-migration.md)에 정리합니다.
+UI와 조작은 기존 Tauri 화면을 유지합니다. SwiftUI/AppKit 실험은 메모리와 번들 비용이 줄었지만 기존 화면의 레이아웃과 컨트롤 표현을 바꾸었기 때문에 채택을 철회했습니다. 별도의 네이티브 빌드/테스트 경로는 제거했고, 댓글 사전 필터링과 지연 개선은 현재 Tauri의 Rust 서비스에 유지합니다. 실험 당시 측정과 검증 한계는 [SwiftUI 실험 기록](docs/swift-native-migration.md)에 보존합니다.
 
 다음은 패키징한 Tauri 앱의 WKWebView에서 합성 데이터로 확인한 화면입니다. 실제 계정과 macOS 알림·키체인 권한 검증은 포함하지 않습니다.
 

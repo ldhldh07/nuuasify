@@ -4,32 +4,18 @@ version = "0.12.24"
 edition = "2021"
 rust-version = "1.85"
 
-[lib]
-name = "nuuasify_core"
-crate-type = ["staticlib", "rlib"]
-
-[[bin]]
-name = "nuuasify"
-path = "src/main.rs"
-required-features = ["tauri-host"]
-
-[features]
-default = ["tauri-host"]
-tauri-host = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-autostart", "dep:tauri-plugin-notification", "dep:tauri-plugin-single-instance", "dep:cc"]
-native-core = []
-
 [build-dependencies]
-tauri-build = { version = "2", features = [], optional = true }
-cc = { version = "1", optional = true }
+tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"], optional = true }
-tauri-plugin-autostart = { version = "2", optional = true }
-tauri-plugin-notification = { version = "2", optional = true }
-tauri-plugin-single-instance = { version = "2", optional = true }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time", "rt-multi-thread"] }
+tokio = { version = "1", features = ["sync", "time"] }
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 pbkdf2 = "0.12"

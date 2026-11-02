@@ -172,7 +172,6 @@ impl Fixture {
             server: Mutex::new(None),
             sequence: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
-            test_bin: Some(directory.join("test-bin")),
         });
         Self {
             runtime,
@@ -287,6 +286,96 @@ fn cli_socket_is_private_and_preserves_live_socket_regular_files_and_symlinks() 
     .is_err());
 }
 
+#[test]
+fn stopped_runtime_keeps_profile_leased_until_its_last_owner_drops() {
+    // The fixture owns profile cleanup independently of the Runtime under test.
+    let profile = Fixture::new(false, false);
+    let runtime = Arc::new(Runtime {
+        service: profile.runtime.service.clone(),
+        callback: profile.runtime.callback.clone(),
+        arrivals: Arc::new(Mutex::new(Arrivals::default())),
+        closed: Arc::new(AtomicBool::new(false)),
+        started: AtomicBool::new(false),
+        ready_scheduled: AtomicBool::new(false),
+        lifecycle: Mutex::new(()),
+        active_requests: AtomicUsize::new(0),
+        server: Mutex::new(None),
+        sequence: AtomicU64::new(1),
+        pending: Mutex::new(HashMap::new()),
+    });
+    *runtime.server.lock().unwrap() =
+        Some(control::Server::start(profile.socket(), Arc::downgrade(&runtime)).unwrap());
+    let observer = Arc::downgrade(&runtime);
+    runtime.stop();
+    assert!(!profile.socket().exists());
+    assert!(control::Server::start(profile.socket(), observer.clone()).is_err());
+    drop(runtime);
+    assert!(observer.upgrade().is_none());
+    let reopened = control::Server::start(profile.socket(), observer).unwrap();
+    assert!(profile.socket().exists());
+    drop(reopened);
+    assert!(!profile.socket().exists());
+}
+
+#[test]
+fn stopped_runtime_rejects_inflight_account_add_without_overwriting_replacement_settings() {
+    let profile = Fixture::new(false, true);
+    let runtime = profile.runtime.clone();
+    let operation = thread::spawn(move || {
+        runtime.dispatch(
+            "account-add",
+            json!({"provider":"gitlab","baseUrl":"https://synthetic.invalid","token":"synthetic-only","storage":"keychain"}),
+        )
+    });
+    until(|| profile.peer.calls.load(Ordering::Acquire) > 0);
+    profile.runtime.stop();
+    let mut replacement = AccountStore::with_cipher(
+        profile.directory.clone(),
+        Cipher::with_key("AAAAAAAAAAAAAAAAAAAAAA==").unwrap(),
+    )
+    .unwrap();
+    replacement
+        .update_settings(&json!({"hideOwnActivity":false}))
+        .unwrap();
+    profile.peer.release.store(true, Ordering::Release);
+    assert!(operation.join().unwrap().unwrap_err().contains("종료"));
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(profile.directory.join("accounts.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted["accounts"], json!([]));
+    assert_eq!(persisted["settings"]["hideOwnActivity"], false);
+}
+
+#[test]
+fn stopped_service_poll_cannot_overwrite_replacement_settings_after_its_response() {
+    let profile = Fixture::new(false, true);
+    account_store::add(
+        &profile.store,
+        &json!({"provider":"gitlab","baseUrl":"https://synthetic.invalid","token":"synthetic-only","storage":"keychain"}),
+        &json!({"userId":"7","name":"Original profile"}),
+    )
+    .unwrap();
+    let service = profile.runtime.service.clone();
+    let polling = thread::spawn(move || service.refresh(0));
+    until(|| profile.peer.calls.load(Ordering::Acquire) > 0);
+    profile.runtime.stop();
+    let mut replacement = AccountStore::with_cipher(
+        profile.directory.clone(),
+        Cipher::with_key("AAAAAAAAAAAAAAAAAAAAAA==").unwrap(),
+    )
+    .unwrap();
+    replacement
+        .update_settings(&json!({"hideOwnActivity":false}))
+        .unwrap();
+    profile.peer.release.store(true, Ordering::Release);
+    polling.join().unwrap();
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(profile.directory.join("accounts.json")).unwrap())
+            .unwrap();
+    assert_eq!(persisted["settings"]["hideOwnActivity"], false);
+    assert_eq!(persisted["accounts"][0]["name"], "Original profile");
+}
+
 fn raw_reply(socket: &Path, bytes: &[u8]) -> Value {
     let mut stream = UnixStream::connect(socket).unwrap();
     stream
@@ -330,10 +419,7 @@ fn stopped_runtime_drops_inflight_events_and_releases_pending_native_requests() 
     thread::sleep(Duration::from_millis(50));
     f.runtime.emit("late", Value::Null);
     assert_eq!(f.events.lock().unwrap().len(), before);
-    assert!(tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(f.runtime.request("show", json!([])))
-        .is_err());
+    assert!(tauri::async_runtime::block_on(f.runtime.request("show", json!([]))).is_err());
 
     let f = Fixture::new(false, false);
     for url in [
@@ -413,14 +499,12 @@ fn context_fixture(document: Value, source_error: bool) -> Fixture {
     fixture
 }
 fn activity(fixture: &Fixture) -> Value {
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(
-            fixture
-                .runtime
-                .request("ticket-context", json!([{"key":"DEMO-1"}])),
-        )
-        .unwrap()
+    tauri::async_runtime::block_on(
+        fixture
+            .runtime
+            .request("ticket-context", json!([{"key":"DEMO-1"}])),
+    )
+    .unwrap()
 }
 fn keys_are(value: &Value, keys: &[&str]) {
     let actual: std::collections::BTreeSet<_> = value
@@ -436,10 +520,7 @@ fn keys_are(value: &Value, keys: &[&str]) {
 fn full_context_filters_sites_projects_and_products_and_whitelists_external_content() {
     let f = context_fixture(context_document(), false);
     f.runtime.service.refresh(0);
-    let full = f
-        .runtime
-        .request_blocking("full-context", json!([{"key":"demo-1"}]))
-        .unwrap();
+    let full = f.runtime.full_context(&json!({"key":"demo-1"})).unwrap();
     keys_are(
         &full,
         &[
@@ -613,34 +694,12 @@ fn source_failure_is_partial_without_staleness_and_missing_issue_errors_are_shar
         .runtime
         .full_context(&json!({"key":"DEMO-1"}))
         .unwrap_err();
-    let ui_error = tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(
-            missing
-                .runtime
-                .request("ticket-context", json!([{"key":"DEMO-1"}])),
-        )
-        .unwrap_err();
+    let ui_error = tauri::async_runtime::block_on(
+        missing
+            .runtime
+            .request("ticket-context", json!([{"key":"DEMO-1"}])),
+    )
+    .unwrap_err();
     assert_eq!(cli_error, "상세 티켓을 구성하지 못했어요.");
     assert_eq!(ui_error, cli_error);
-}
-
-#[test]
-fn native_replies_bypass_saturated_ordinary_request_slots() {
-    let fixture = Fixture::new(false, false);
-    let runtime = fixture.runtime.clone();
-    let operation = thread::spawn(move || runtime.open_external("https://example.invalid/fixture"));
-    until(|| fixture.runtime.has_native_request(1));
-    fixture.runtime.active_requests.store(64, Ordering::Release);
-    assert!(fixture
-        .runtime
-        .request_blocking("state", json!([]))
-        .is_err());
-    assert!(fixture
-        .runtime
-        .request_blocking("native-result", json!([{"id":1,"ok":true,"value":null}]))
-        .is_ok());
-    assert_eq!(fixture.runtime.active_requests.load(Ordering::Acquire), 64);
-    fixture.runtime.active_requests.store(0, Ordering::Release);
-    assert!(operation.join().unwrap().is_ok());
 }

@@ -1,4 +1,20 @@
-# Rust 코어와 Swift 네이티브 UI 전환 기록
+# SwiftUI 실험과 기존 UI 보존을 위한 전환 철회 기록
+
+> **현재 선택은 Tauri입니다.** 2026년 11월 2일 사용자는 기존 UI와 정확히 같아야 하며 그렇지 않으면 Tauri로 롤백하도록 요청했습니다. PR30의 SwiftUI 기본 컨트롤과 레이아웃은 이 기준을 충족하지 못했으므로 전환을 철회했습니다. 현재 소스에서 SwiftUI 화면과 전용 FFI/라이브러리/빌드/테스트 경로를 제거하고 원래 Tauri의 HTML/CSS/아이콘/창 호스트를 유지합니다. 댓글 사전 필터링·조회 지연 개선과 저장 종료/프로필 lease 보호는 Rust 서비스에 남깁니다. 앱 설치는 사용자 요청에 따라 보류했습니다.
+
+아래는 **채택하지 않은 PR30 실험 당시의 기록**입니다. 자원 수치는 당시의 두 패키지를 비교한 값이며 현재 Tauri 앱의 추가 절감으로 해석하지 않습니다. SwiftUI 코드와 재현 스크립트는 [PR30 소스](https://github.com/ldhldh07/nuuasify/tree/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify)에 남아 있고, 이 문서의 원본 측정과 합성 화면도 보존합니다. 화면 동등성을 확보하지 않은 상태에서 마이그레이션 완료를 보고한 판단을 정정합니다.
+
+## 기존 UI로 복귀한 검증
+
+기존 `37792b2`와 비교해 HTML/CSS/아이콘, 화면·상태·도메인 및 창 어댑터 99개 파일이 바이트 단위로 동일함을 확인했습니다. 호스트 진입점의 유일한 예외는 macOS에서 사용하지 않는 알림 플러그인 등록 제거입니다. 해당 플러그인의 자동 JavaScript가 ACL 밖의 권한 조회를 호출해 unhandled rejection을 만드는 문제를 실제 패키지에서 재현했습니다. macOS 권한/전송/클릭은 기존 `UNUserNotificationCenter` 직접 경로를 유지하고 다른 OS의 플러그인 등록도 유지합니다. 화면의 레이아웃·폰트·색·컨트롤은 바꾸지 않았습니다.
+
+철회 후 JavaScript 270개, Rust 131개와 fmt/Clippy를 통과했습니다. 제거한 FFI 검사에 있던 종료 안전성은 Runtime/Service 직접 회귀 3개로 옮겨 유지했습니다. 실제 패키지 스모크에서 재연결, 템플릿/필터, 읽음, 규칙 초안/조합 이벤트, 업무 상세, CLI, 암호문 fixture 4개를 확인했고 렌더러 오류와 예기치 않은 네트워크는 0건이었습니다. 테스트 알림은 OS 전송 수락과 `requested`/`accepted` 진단을 확인했으며 실제 배너/소리는 확인하지 않았습니다. 테스트 앱·소켓·임시 프로필은 정리했고 기존 사용자 앱은 유지했습니다. 회사 설치·실계정·실제 IME/VoiceOver 검증으로 확대 해석하지 않습니다.
+
+아래는 실제 복귀한 Tauri 패키지의 합성 계정 화면입니다.
+
+![기존 Tauri 계정 화면 유지](images/tauri-accounts.png)
+
+## PR30 실험 당시 기록
 
 2026년 11월 2일, 버전 `0.12.24`의 SwiftUI/AppKit 병렬 실행 경로를 기록합니다. 출발점은 Tauri 마이그레이션 문서를 정리한 main [`37792b2`](https://github.com/ldhldh07/nuuasify/commit/37792b218c5badf2f4fd2cf5d4838b4ddf46f806)입니다. Electron에서 Tauri로 전환한 이력과 당시 회사 Mac 검증은 [이전 기록](tauri-migration.md)에 보존합니다.
 
@@ -46,15 +62,15 @@ flowchart TD
 
 | 위치 | 소유하는 책임 |
 | --- | --- |
-| [`native/App.swift`](../native/App.swift) | 프로세스 진입점, CLI/storage/install-cli 분기와 앱 delegate 연결 |
-| [`native/NativeHost.swift`](../native/NativeHost.swift) | AppKit 패널/메뉴바, 표시와 포커스, 창 위치, 종료와 합성 실행 경계 |
-| [`native/NativeSystem.swift`](../native/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
-| [`native/CoreBridge.swift`](../native/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
-| [`native/Models.swift`](../native/Models.swift) | MainActor AppStore, 사용자 의도/초안, 명명된 표시 모델과 파생 값 |
-| [`native/Views.swift`](../native/Views.swift), [`WorkViews.swift`](../native/WorkViews.swift), [`SettingsViews.swift`](../native/SettingsViews.swift), [`AccountViews.swift`](../native/AccountViews.swift) | 네이티브 컨트롤 조합과 이벤트 전달. provider 조회나 규칙 실행을 소유하지 않음 |
-| [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs), [`ffi.rs`](../src-tauri/src/ffi.rs) | 호스트 독립 Rust 모듈과 C ABI 진입점 |
-| [`runtime.rs`](../src-tauri/src/runtime.rs), [`native_service.rs`](../src-tauri/src/native_service.rs) | 기존 UI/CLI 명령 조합, 서버 상태와 서비스 수명 |
-| [`control.rs`](../src-tauri/src/control.rs) | CLI 소켓, 프로필 독점 lease와 종료 중 소유권 |
+| [`native/App.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/App.swift) | 프로세스 진입점, CLI/storage/install-cli 분기와 앱 delegate 연결 |
+| [`native/NativeHost.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/NativeHost.swift) | AppKit 패널/메뉴바, 표시와 포커스, 창 위치, 종료와 합성 실행 경계 |
+| [`native/NativeSystem.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
+| [`native/CoreBridge.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
+| [`native/Models.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/Models.swift) | MainActor AppStore, 사용자 의도/초안, 명명된 표시 모델과 파생 값 |
+| [`native/Views.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/Views.swift), [`WorkViews.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/WorkViews.swift), [`SettingsViews.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/SettingsViews.swift), [`AccountViews.swift`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/AccountViews.swift) | 네이티브 컨트롤 조합과 이벤트 전달. provider 조회나 규칙 실행을 소유하지 않음 |
+| [`src-tauri/src/lib.rs`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/src-tauri/src/lib.rs), [`ffi.rs`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/src-tauri/src/ffi.rs) | 호스트 독립 Rust 모듈과 C ABI 진입점 |
+| [`runtime.rs`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/src-tauri/src/runtime.rs), [`native_service.rs`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/src-tauri/src/native_service.rs) | 기존 UI/CLI 명령 조합, 서버 상태와 서비스 수명 |
+| [`control.rs`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/src-tauri/src/control.rs) | CLI 소켓, 프로필 독점 lease와 종료 중 소유권 |
 
 Tauri 호스트도 동일한 Rust 서비스 소스와 정책을 계속 사용합니다. Tauri가 새 C ABI를 통해 실행하도록 다시 작성한 것은 아닙니다. `native-core` 빌드는 `--no-default-features --features native-core`를 사용하고, Tauri 호스트와 플러그인은 선택적인 `tauri-host` feature에 남겨 둡니다. Rust 코어의 HTTP/암호화 의존성은 유지하며 별도 Node sidecar는 없습니다.
 
@@ -78,7 +94,7 @@ Swift가 소유하는 것은 현재 화면, 검색/필터, 펼친 항목, 포커
 
 ## C ABI, 스레드와 수명
 
-공개 계약은 [`nuuasify_core.h`](../native/include/nuuasify_core.h)에 있습니다.
+공개 계약은 [`nuuasify_core.h`](https://github.com/ldhldh07/nuuasify/blob/f713077f796d54b0db7102ceb851c9cb33be4bbd/apps/nuuasify/native/include/nuuasify_core.h)에 있습니다.
 
 | 함수 | 계약 |
 | --- | --- |
@@ -160,9 +176,9 @@ Swift의 프로세스 종료는 Rust 표준 출력의 자동 정리를 거치지
 
 선언적 설계뿐 아니라 동작 계약, 상태/초안 수명, 명명, 네이티브 의미/접근성, 캐시/변경 연결과 기존 앱 일관성을 검토했습니다. 테스트 개수만으로 전체 리뷰 완료나 실계정 기능 동등성을 주장하지 않습니다.
 
-## 빌드와 검증 재현
+## PR30 당시의 빌드와 검증 재현
 
-아래 명령은 `apps/nuuasify`에서 실행합니다. Node는 개발/검증 스크립트를 위해 필요하며 네이티브 배포 앱에는 들어가지 않습니다. 현재 아키텍처의 Swift/CLT와 고정 Cargo 의존성을 사용합니다.
+아래 명령은 위에 고정한 PR30 소스의 `apps/nuuasify`에서 실행했던 기록입니다. 현재 Tauri 작업 트리에서는 네이티브 명령을 제거했습니다. Node는 개발/검증 스크립트를 위해 필요하며 네이티브 배포 앱에는 들어가지 않습니다. 현재 아키텍처의 Swift/CLT와 고정 Cargo 의존성을 사용합니다.
 
 ```sh
 npm ci
@@ -262,4 +278,4 @@ HOME에 `agent-desktop@1.0.1`을 별도로 설치하고 해당 호스트의 내�
 - macOS 12 실기기 실행, 정식 Developer ID 서명과 공증 배포
 - 장시간 실계정 데이터에서의 모든 기능 동등성과 메모리 안정성
 
-이 항목들을 확인한 뒤 기본 실행 경로 전환과 Tauri 제거 여부를 별도로 기록합니다. 기존 Tauri 기록의 회사 설치/실계정 확인은 당시 Tauri 앱에 대한 증거이며 새 Swift 네이티브 앱의 검증으로 승계하지 않습니다.
+위 항목들은 PR30 당시 남아 있던 확인 범위입니다. 이후 기존 UI 보존을 우선하여 SwiftUI 전환을 철회하고 Tauri를 유지하기로 결정했습니다. 기존 Tauri 기록의 회사 설치/실계정 확인은 당시 Tauri 앱에 대한 증거이며 이번 SwiftUI 실험의 검증으로 승계하지 않습니다.
