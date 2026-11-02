@@ -544,7 +544,8 @@ Rust 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서�
 src-tauri/src/
   main.rs                  앱 조립, 트레이 등록, macOS 수명주기
   desktop.rs               창과 트레이 동작, 네이티브 명령 검증, 서비스 이벤트
-  runtime.rs               앱 준비와 종료 수명, 제한된 서비스 명령
+  runtime.rs               앱 준비와 종료 수명, 제한된 명령과 공유 상세 조회 조합
+  context_presenter.rs     UI와 CLI의 상세/활동 응답을 순수하게 투영
   native_service.rs        알림/업무/상세 조회, 동시 요청 병합과 재시도
   providers.rs             인증 HTTP/GraphQL, 알림과 댓글 상세 캐시
   work_provider.rs         Jira/GitLab 업무와 상세 조회
@@ -572,6 +573,8 @@ electron/, runtime/, cli/  기존 JS 구현을 보존한 개발용 비교 테스
 ```
 
 `src-tauri/src/main.rs`와 `desktop/app/renderer.js`가 네이티브 서비스와 UI의 조합 루트입니다. 웹 UI의 `tauri-bridge.js`는 제한된 명령과 이벤트만 사용합니다. 네트워크와 키체인 승인을 기다리는 동안 UI 상태 잠금을 유지하지 않으며, 계정별 동시 조회를 병합하고 종료 시 폴링과 소켓을 정리합니다.
+
+UI와 CLI의 상세 조회는 `Runtime::full_context`를 공유합니다. `context_presenter`는 조회 결과와 알림만 받아 공개 필드와 활동 응답을 만들며, 네트워크·캐시·소켓에는 의존하지 않습니다. 댓글/이력 캐시의 용량은 생성 시 캐시가 소유하고, 계정 테스트도 실제 앱과 같은 저장 API를 사용합니다.
 
 웹 UI와 네이티브 CLI의 업무 정책은 동일한 합성 입력을 기존 JavaScript와 Rust에 넣은 결과 비교로 검증합니다. Rust 테스트는 모듈 내부와 `src-tauri/tests/fixtures/`에 두고, 기존 JS 서비스는 회귀 비교 기준으로만 보존합니다. JavaScript `__tests__`와 서비스 소스는 배포 리소스에서 제외합니다. 실제 패키지 화면과 CLI 검증은 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
 

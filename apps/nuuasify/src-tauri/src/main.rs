@@ -1,5 +1,6 @@
 mod account_store;
 mod cli;
+mod context_presenter;
 mod control;
 mod desktop;
 mod login;

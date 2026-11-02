@@ -22,13 +22,9 @@ struct RequestState {
     retry_after_until: u64,
 }
 impl RequestState {
-    fn fail(&mut self, now: u64, cause: &ProviderError, notification: bool) {
+    fn fail(&mut self, now: u64, cause: &ProviderError) {
         self.failures = self.failures.saturating_add(1);
-        let backoff = if notification {
-            (POLL_MS * 2_u64.pow(self.failures.min(4))).min(300_000)
-        } else {
-            (60_000 * 2_u64.pow(self.failures.saturating_sub(1).min(3))).min(300_000)
-        };
+        let backoff = (60_000 * 2_u64.pow(self.failures.saturating_sub(1).min(3))).min(300_000);
         let server = cause.retry_after_ms.unwrap_or(0);
         self.next_retry_at = now.saturating_add(backoff.max(server));
         self.rate_limited = cause.status == Some(429);
@@ -595,7 +591,7 @@ impl NativeService {
                         .notification_requests
                         .entry(id.into())
                         .or_default()
-                        .fail((self.now)(), &cause, true);
+                        .fail((self.now)(), &cause);
                     state.notifications.entry(id.into()).or_default().error = Some(cause.message);
                 }
             }
@@ -701,7 +697,7 @@ impl NativeService {
                             .notification_requests
                             .entry(id.into())
                             .or_default()
-                            .fail((self.now)(), &cause, true);
+                            .fail((self.now)(), &cause);
                     }
                 }
                 if let Some(entry) = state.notifications.get_mut(id) {
@@ -799,7 +795,7 @@ impl NativeService {
                             .notification_requests
                             .entry(id.into())
                             .or_default()
-                            .fail((self.now)(), cause, true);
+                            .fail((self.now)(), cause);
                     }
                 } else if account["provider"] == "gitlab" {
                     if let Some(entry) = state.notifications.get_mut(id) {
@@ -1041,7 +1037,7 @@ impl NativeService {
             .work_requests
             .entry(id.into())
             .or_default()
-            .fail((self.now)(), cause, false);
+            .fail((self.now)(), cause);
     }
     pub fn refresh_work(&self, min_age_ms: u64) -> Result<Value, String> {
         let flight = {
@@ -1127,11 +1123,11 @@ impl NativeService {
                         }
                     }
                     Err(cause) => {
-                        state.work_requests.entry(id.into()).or_default().fail(
-                            (self.now)(),
-                            &cause,
-                            false,
-                        );
+                        state
+                            .work_requests
+                            .entry(id.into())
+                            .or_default()
+                            .fail((self.now)(), &cause);
                         state.work.entry(id.into()).or_insert_with(|| json!({}))["error"] =
                             json!(cause.message);
                     }
@@ -1407,7 +1403,7 @@ impl NativeService {
                     Ok(self.cached_context(&entry, None, entry.retry.next_retry_at))
                 }
                 Err(cause) => {
-                    entry.retry.fail((self.now)(), &cause, false);
+                    entry.retry.fail((self.now)(), &cause);
                     entry.error = Some(cause.message.clone());
                     if cause.status.is_some_and(|s| s == 429 || s >= 500) {
                         self.defer_work(account_id, &cause);
@@ -1590,7 +1586,7 @@ mod tests {
         }
         fn account(&self, provider: &str) -> String {
             let profile = json!({"name":"합성 사용자","userId":"self","siteHostname":"team.atlassian.net","siteCloudId":"cloud"});
-            self.store.lock().unwrap().add(&json!({"storage":"session","provider":provider,"baseUrl":if provider=="gitlab" {"https://git.example.com"} else {"https://home.atlassian.com"},"username":"sample@example.com","token":"synthetic-private-token"}),&profile).unwrap()
+            crate::account_store::add(&self.store, &json!({"storage":"session","provider":provider,"baseUrl":if provider=="gitlab" {"https://git.example.com"} else {"https://home.atlassian.com"},"username":"sample@example.com","token":"synthetic-private-token"}),&profile).unwrap()
         }
         fn advance(&self, ms: u64) {
             self.clock.fetch_add(ms, Ordering::SeqCst);
@@ -1654,6 +1650,75 @@ mod tests {
             self.state.lock().unwrap().1 = true;
             self.changed.notify_all();
         }
+    }
+
+    #[test]
+    fn retry_backoff_preserves_delay_server_limit_and_reset_contract() {
+        for status in [None, Some(403), Some(429), Some(503)] {
+            for retry_after_ms in [None, Some(1_000), Some(90_000), Some(900_000)] {
+                let cause = ProviderError {
+                    message: "synthetic failure".into(),
+                    status,
+                    retry_after_ms,
+                };
+                let mut request = RequestState {
+                    last_attempt_at: Some(77),
+                    ..Default::default()
+                };
+                for (index, delay) in [60_000, 120_000, 240_000, 300_000, 300_000, 300_000]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let now = 1_000 + index as u64 * 1_000_000;
+                    request.fail(now, &cause);
+                    assert_eq!(request.failures, index as u32 + 1);
+                    assert_eq!(
+                        request.next_retry_at,
+                        now + delay.max(retry_after_ms.unwrap_or(0))
+                    );
+                    assert_eq!(request.rate_limited, status == Some(429));
+                    assert_eq!(request.retry_after_until, now + retry_after_ms.unwrap_or(0));
+                    assert_eq!(request.last_attempt_at, Some(77));
+                }
+                request.reset();
+                assert_eq!(request.failures, 0);
+                assert_eq!(request.next_retry_at, 0);
+                assert_eq!(request.retry_after_until, 0);
+                assert!(!request.rate_limited);
+                assert_eq!(request.last_attempt_at, Some(77));
+                request.fail(10_000_000, &cause);
+                assert_eq!(request.failures, 1);
+                assert_eq!(
+                    request.next_retry_at,
+                    10_000_000 + 60_000.max(retry_after_ms.unwrap_or(0))
+                );
+            }
+        }
+        let mut request = RequestState {
+            failures: u32::MAX,
+            ..Default::default()
+        };
+        request.fail(
+            u64::MAX - 1,
+            &ProviderError {
+                message: "synthetic limit".into(),
+                status: Some(429),
+                retry_after_ms: Some(900_000),
+            },
+        );
+        assert_eq!(request.failures, u32::MAX);
+        assert_eq!(request.next_retry_at, u64::MAX);
+        assert_eq!(request.retry_after_until, u64::MAX);
+        request.fail(
+            1_234,
+            &ProviderError {
+                message: "synthetic maximum server deadline".into(),
+                status: Some(429),
+                retry_after_ms: Some(u64::MAX),
+            },
+        );
+        assert_eq!(request.next_retry_at, u64::MAX);
+        assert_eq!(request.retry_after_until, u64::MAX);
     }
 
     #[test]

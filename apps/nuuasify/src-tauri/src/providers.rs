@@ -123,18 +123,26 @@ struct CacheEntry {
     ids: HashSet<String>,
     value: Value,
 }
-#[derive(Default)]
 struct DetailCache {
+    capacity: usize,
     entries: HashMap<String, CacheEntry>,
     order: VecDeque<String>,
     backoffs: HashMap<String, u64>,
 }
 impl DetailCache {
-    fn put(&mut self, key: String, value: CacheEntry, limit: usize) {
+    fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            backoffs: HashMap::new(),
+        }
+    }
+    fn put(&mut self, key: String, value: CacheEntry) {
         self.order.retain(|k| k != &key);
         self.entries.insert(key.clone(), value);
         self.order.push_back(key);
-        while self.order.len() > limit {
+        while self.order.len() > self.capacity {
             if let Some(k) = self.order.pop_front() {
                 self.entries.remove(&k);
             }
@@ -171,8 +179,8 @@ impl Providers {
         Ok(Self {
             client,
             fixture_endpoint: None,
-            comments: Mutex::default(),
-            histories: Mutex::default(),
+            comments: Mutex::new(DetailCache::new(256)),
+            histories: Mutex::new(DetailCache::new(100)),
             references: Mutex::default(),
             #[cfg(test)]
             transport: None,
@@ -647,7 +655,6 @@ impl Providers {
                                     ids,
                                     value: json!({"text":""}),
                                 },
-                                256,
                             );
                         }
                         None
@@ -655,7 +662,7 @@ impl Providers {
                 }
             };
             if let Some(entry) = entry {
-                self.comments.lock().unwrap().put(key, entry.clone(), 256);
+                self.comments.lock().unwrap().put(key, entry.clone());
                 if !text(&entry.value, "text").is_empty() {
                     for i in indices {
                         items[i]["commentText"] = entry.value["text"].clone();
@@ -772,7 +779,6 @@ impl Providers {
                                     ids,
                                     value: json!([]),
                                 },
-                                100,
                             );
                         }
                         continue;
@@ -793,7 +799,7 @@ impl Providers {
                     value: json!(values),
                 }
             };
-            self.histories.lock().unwrap().put(key, entry.clone(), 100);
+            self.histories.lock().unwrap().put(key, entry.clone());
             for i in indices {
                 items[i] = model::describe_update(&items[i], array(&entry.value));
             }
@@ -1133,6 +1139,49 @@ mod tests {
         ];
         p.enrich_notification_comments(&jira(), changed).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 11);
+    }
+    #[test]
+    fn comment_cache_bounds_entries_and_retains_recently_used_details() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, path, _, _, _, _| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"id":path.rsplit('/').next().unwrap(),"body":"Fetched comment"}))
+        });
+        let item = |index| json!({"id":format!("n{index}"),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={index}")});
+        for start in (1..=256).step_by(8) {
+            let items = (start..start + 8).map(item).collect();
+            let enriched = p.enrich_notification_comments(&jira(), items).unwrap();
+            assert!(enriched
+                .iter()
+                .all(|entry| entry["commentText"] == "Fetched comment"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 256);
+        let enriched = p
+            .enrich_notification_comments(&jira(), vec![item(1)])
+            .unwrap();
+        assert_eq!(enriched[0]["commentText"], "Fetched comment");
+        assert_eq!(calls.load(Ordering::SeqCst), 256);
+        p.enrich_notification_comments(&jira(), vec![item(257)])
+            .unwrap();
+        assert_eq!(p.comments.lock().unwrap().entries.len(), 256);
+        p.enrich_notification_comments(&jira(), vec![item(1)])
+            .unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            257,
+            "Recently used comment must stay cached"
+        );
+        let oldest = p
+            .enrich_notification_comments(&jira(), vec![item(2)])
+            .unwrap();
+        assert_eq!(oldest[0]["commentText"], "Fetched comment");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            258,
+            "Least recently used comment must be fetched again"
+        );
+        assert_eq!(p.comments.lock().unwrap().entries.len(), 256);
     }
     #[test]
     fn optional_comment_throttle_stops_further_calls_and_preserves_feed() {

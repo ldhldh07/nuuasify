@@ -17,7 +17,7 @@ Jira, Confluence, GitLab의 알림과 업무를 한곳에 모으는 개인용 ma
 
 ## 시작하기
 
-macOS 12 이상에서 Tauri 2와 WKWebView로 실행합니다. 화면은 Safari 16.4 이상에 해당하는 WebKit이 필요하므로 macOS와 Safari 업데이트를 적용해야 합니다. 개발에는 Node.js 22, Rust stable, Xcode Command Line Tools가 필요합니다. 설치 앱에는 동기화 서비스용 Node를 포함하므로 별도 Node 설치가 필요하지 않습니다.
+macOS 12 이상에서 Tauri 2와 WKWebView로 실행합니다. 화면은 Safari 16.4 이상에 해당하는 WebKit이 필요하므로 macOS와 Safari 업데이트를 적용해야 합니다. 개발에는 Node.js 22, Rust stable, Xcode Command Line Tools가 필요합니다. 설치 앱은 동기화 서비스와 CLI까지 Rust로 실행하며 별도 Node 설치가 필요하지 않습니다.
 
 ```sh
 cd apps/nuuasify

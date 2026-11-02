@@ -27,9 +27,20 @@ struct Peer {
     release: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    requests: Arc<Mutex<Vec<Value>>>,
 }
 impl Peer {
     fn new(block: bool) -> Self {
+        Self::responding(block, |input| {
+            assert!(["notifications", "profile"].contains(&input["method"].as_str().unwrap()));
+            if input["method"] == "profile" {
+                json!({"ok":true,"value":{"userId":"7","name":"Fixture"}})
+            } else {
+                json!({"ok":true,"value":{"items":[{"id":"synthetic","accountId":input["account"]["id"],"product":"gitlab","title":"Synthetic","read":false}],"truncated":false,"continuation":null}})
+            }
+        })
+    }
+    fn responding(block: bool, response: impl Fn(&Value) -> Value + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -37,6 +48,8 @@ impl Peer {
         let replies = Arc::new(AtomicUsize::new(0));
         let release = Arc::new(AtomicBool::new(!block));
         let stopped = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
         let (count, answered, ready, stop) = (
             calls.clone(),
             replies.clone(),
@@ -74,16 +87,12 @@ impl Peer {
                 reader.read_exact(&mut bytes).unwrap();
                 let input: Value = serde_json::from_slice(&bytes).unwrap();
                 assert!(input["account"].get("token").is_none());
-                assert!(["notifications", "profile"].contains(&input["method"].as_str().unwrap()));
+                recorded.lock().unwrap().push(input.clone());
                 count.fetch_add(1, Ordering::Release);
                 while !ready.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
                     thread::sleep(Duration::from_millis(2));
                 }
-                let body = if input["method"] == "profile" {
-                    r#"{"ok":true,"value":{"userId":"7","name":"Fixture"}}"#
-                } else {
-                    r#"{"ok":true,"value":{"items":[{"id":"synthetic","accountId":"unused","product":"gitlab","title":"Synthetic","read":false}],"truncated":false,"continuation":null}}"#
-                };
+                let body = serde_json::to_string(&response(&input)).unwrap();
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 answered.fetch_add(1, Ordering::Release);
             }
@@ -95,6 +104,7 @@ impl Peer {
             release,
             stopped,
             thread: Some(thread),
+            requests,
         }
     }
 }
@@ -114,20 +124,26 @@ struct Fixture {
     directory: PathBuf,
     events: Arc<Mutex<Vec<Value>>>,
     peer: Peer,
+    store: Arc<Mutex<AccountStore>>,
 }
 impl Fixture {
     fn new(account: bool, block: bool) -> Self {
+        let fixture = Self::with_peer(Peer::new(block));
+        if account {
+            fixture.account("gitlab");
+        }
+        fixture
+    }
+    fn with_peer(peer: Peer) -> Self {
         // macOS Unix socket paths are limited to 104 bytes.
         let directory = PathBuf::from("/tmp").join(format!("nuuasify-rt-{}", uuid::Uuid::new_v4()));
-        let mut store = AccountStore::with_cipher(
-            directory.clone(),
-            Cipher::with_key("AAAAAAAAAAAAAAAAAAAAAA==").unwrap(),
-        )
-        .unwrap();
-        if account {
-            store.add(&json!({"provider":"gitlab","baseUrl":"https://synthetic.invalid","token":"synthetic-only","storage":"session"}), &json!({"userId":"7","name":"Fixture"})).unwrap();
-        }
-        let peer = Peer::new(block);
+        let store = Arc::new(Mutex::new(
+            AccountStore::with_cipher(
+                directory.clone(),
+                Cipher::with_key("AAAAAAAAAAAAAAAAAAAAAA==").unwrap(),
+            )
+            .unwrap(),
+        ));
         let events = Arc::new(Mutex::new(Vec::new()));
         let recorded = events.clone();
         let callback: Callback = Arc::new(move |value| recorded.lock().unwrap().push(value));
@@ -140,7 +156,7 @@ impl Fixture {
             }
         });
         let service = NativeService::new(
-            Arc::new(Mutex::new(store)),
+            store.clone(),
             Arc::new(Providers::with_test_transport(&peer.endpoint).unwrap()),
             emit,
         );
@@ -162,7 +178,11 @@ impl Fixture {
             directory,
             events,
             peer,
+            store,
         }
+    }
+    fn account(&self, provider: &str) -> String {
+        account_store::add(&self.store, &json!({"provider":provider,"baseUrl":"https://synthetic.invalid","username":"synthetic@example.invalid","token":"synthetic-only","storage":"session"}), &json!({"userId":"7","name":"Fixture","siteHostname":"team.atlassian.net","siteCloudId":"synthetic-cloud"})).unwrap()
     }
     fn socket(&self) -> PathBuf {
         self.directory.join("agent/control.sock")
@@ -315,4 +335,253 @@ fn stopped_runtime_drops_inflight_events_and_releases_pending_native_requests() 
     f.runtime.stop();
     assert!(request.join().unwrap().is_err());
     assert!(f.runtime.pending.lock().unwrap().is_empty());
+}
+
+fn context_document() -> Value {
+    json!({
+        "issue":{"key":"DEMO-1","title":"Synthetic ticket","url":"https://team.atlassian.net/browse/DEMO-1","updatedAt":"2026-01-02T00:00:00Z","status":"Open","statusCategory":"new","assignedToMe":true,
+            "parent":{"key":"DEMO-0","title":"Parent","url":"https://team.atlassian.net/browse/DEMO-0","raw":"private-marker"},
+            "children":{"items":[{"key":"DEMO-2","title":"Child","url":"https://team.atlassian.net/browse/DEMO-2","raw":"private-marker"}],"truncated":false,"unavailable":false,"raw":"private-marker"},
+            "links":[{"kind":"design","url":"https://figma.com/design/synthetic","raw":"private-marker"}],"mergeRequestLinks":[],"raw":"private-marker"},
+        "description":{"text":"Synthetic external description","truncated":false,"raw":"private-marker"},
+        "comments":{"items":[{"id":"comment","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1","authorName":"Writer","text":"Synthetic comment","truncated":false,"raw":"private-marker"}],"total":1,"truncated":false,"unavailable":false,"raw":"private-marker"},
+        "changes":{"items":[{"id":"change","timestamp":"2026-01-01T00:00:00Z","authorName":"Writer","from":"Open","to":"Done","raw":"private-marker"}],"total":1,"truncated":false,"unavailable":false,"raw":"private-marker"},
+        "raw":"private-marker"
+    })
+}
+fn context_fixture(document: Value, source_error: bool) -> Fixture {
+    let peer = Peer::responding(false, move |request| {
+        let value = match request["method"].as_str().unwrap() {
+            "profile" => json!({"userId":"7","name":"Fixture"}),
+            "enrichNotificationComments" => request["items"].clone(),
+            "context" => document.clone(),
+            "notifications" => {
+                let items: Vec<_> = [
+                    ("same", "jira", "https://team.atlassian.net/browse/DEMO-1"),
+                    ("comment", "jira", "https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1#comment-1"),
+                    ("other-site", "jira", "https://other.atlassian.net/browse/DEMO-1"),
+                    ("other-path", "jira", "https://team.atlassian.net/browse/DEMO-2"),
+                    ("other-product", "confluence", "https://team.atlassian.net/browse/DEMO-1"),
+                ].into_iter().map(|(id,product,url)|json!({"id":id,"accountId":request["account"]["id"],"product":product,"url":url,"title":id,"timestamp":"2026-01-01T00:00:00Z","read":false,"raw":"private-marker"})).collect();
+                json!({"items":items,"continuation":null,"truncated":false})
+            }
+            "work" if source_error => {
+                return json!({"ok":false,"error":{"message":"Synthetic source unavailable","status":403}})
+            }
+            "work" => json!({"issues":[],"mergeRequests":[]}),
+            method => panic!("unexpected context fixture request: {method}"),
+        };
+        json!({"ok":true,"value":value})
+    });
+    let fixture = Fixture::with_peer(peer);
+    fixture.account("atlassian");
+    if source_error {
+        fixture.account("gitlab");
+    }
+    fixture
+}
+fn activity(fixture: &Fixture) -> Value {
+    tauri::async_runtime::block_on(
+        fixture
+            .runtime
+            .request("ticket-context", json!([{"key":"DEMO-1"}])),
+    )
+    .unwrap()
+}
+fn keys_are(value: &Value, keys: &[&str]) {
+    let actual: std::collections::BTreeSet<_> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(actual, keys.iter().copied().collect());
+}
+
+#[test]
+fn full_context_filters_sites_projects_and_products_and_whitelists_external_content() {
+    let f = context_fixture(context_document(), false);
+    f.runtime.service.refresh(0);
+    let full = f.runtime.full_context(&json!({"key":"demo-1"})).unwrap();
+    keys_are(
+        &full,
+        &[
+            "readOnly",
+            "online",
+            "sources",
+            "partial",
+            "fetchedAt",
+            "stale",
+            "error",
+            "nextRetryAt",
+            "full",
+            "externalContent",
+            "timeline",
+            "card",
+            "description",
+            "comments",
+            "changes",
+        ],
+    );
+    keys_are(&full["description"], &["text", "truncated", "format"]);
+    keys_are(
+        &full["comments"],
+        &["items", "total", "truncated", "unavailable"],
+    );
+    keys_are(
+        &full["comments"]["items"][0],
+        &["id", "url", "authorName", "text", "truncated"],
+    );
+    keys_are(
+        &full["changes"]["items"][0],
+        &["id", "timestamp", "authorName", "from", "to"],
+    );
+    keys_are(&full["card"]["issue"]["parent"], &["key", "title", "url"]);
+    keys_are(
+        &full["card"]["issue"]["children"]["items"][0],
+        &["key", "title", "url"],
+    );
+    keys_are(&full["card"]["links"][0], &["kind", "url"]);
+    let ids: std::collections::BTreeSet<_> = full["card"]["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["same", "comment"].into_iter().collect());
+    assert_eq!(full["card"]["notificationCount"], 2);
+    assert_eq!(full["description"]["format"], "plain-text");
+    assert_eq!(full["partial"], false);
+    assert!(!full.to_string().contains("private-marker"));
+    assert!(!full.to_string().contains("synthetic-only"));
+}
+
+#[test]
+fn cli_full_context_and_renderer_activity_share_cached_query_and_null_changes() {
+    let mut document = context_document();
+    document["changes"] = Value::Null;
+    let f = context_fixture(document, false);
+    f.serve();
+    let full = cli::send(
+        &json!({"command":"context","params":{"key":"DEMO-1","full":true}}),
+        &f.socket(),
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    let ui = activity(&f);
+    keys_are(
+        &ui,
+        &[
+            "timeline",
+            "fetchedAt",
+            "stale",
+            "error",
+            "nextRetryAt",
+            "partial",
+            "changes",
+        ],
+    );
+    for field in [
+        "timeline",
+        "fetchedAt",
+        "stale",
+        "error",
+        "nextRetryAt",
+        "partial",
+        "changes",
+    ] {
+        assert_eq!(ui[field], full[field], "{field}");
+    }
+    assert_eq!(ui["changes"], Value::Null);
+    assert_eq!(
+        f.peer
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "context")
+            .count(),
+        1
+    );
+    f.runtime.dispatch("online", json!(false)).unwrap();
+    let stale = f.runtime.full_context(&json!({"key":"DEMO-1"})).unwrap();
+    let stale_ui = activity(&f);
+    assert_eq!(stale["stale"], true);
+    assert_eq!(stale["online"], false);
+    assert_eq!(stale["partial"], true);
+    assert_eq!(stale_ui["partial"], true);
+    assert_eq!(stale["fetchedAt"], full["fetchedAt"]);
+    for field in ["timeline", "fetchedAt", "stale", "error", "nextRetryAt"] {
+        assert_eq!(stale_ui[field], stale[field], "{field}");
+    }
+    assert!(stale["error"].as_str().unwrap().contains("오프라인"));
+    assert_eq!(
+        f.peer
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "context")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn full_and_activity_preserve_distinct_partial_contracts_and_optional_history_flags() {
+    for field in ["description", "comments"] {
+        let mut document = context_document();
+        document[field]["truncated"] = json!(true);
+        let f = context_fixture(document, false);
+        let full = f.runtime.full_context(&json!({"key":"DEMO-1"})).unwrap();
+        assert_eq!(full["partial"], true, "{field}");
+        assert_eq!(activity(&f)["partial"], false, "{field}");
+    }
+    for field in ["unavailable", "truncated"] {
+        let mut document = context_document();
+        document["changes"][field] = json!(true);
+        document["changes"]["error"] = json!("Synthetic optional history error");
+        let f = context_fixture(document, false);
+        let full = f.runtime.full_context(&json!({"key":"DEMO-1"})).unwrap();
+        let ui = activity(&f);
+        assert_eq!(full["partial"], true);
+        assert_eq!(ui["partial"], true);
+        keys_are(&ui["changes"], &["unavailable", "truncated"]);
+        assert_eq!(ui["changes"][field], true);
+        assert_eq!(full["changes"]["error"], "Synthetic optional history error");
+        assert!(ui["changes"].get("error").is_none());
+    }
+}
+
+#[test]
+fn source_failure_is_partial_without_staleness_and_missing_issue_errors_are_shared() {
+    let f = context_fixture(context_document(), true);
+    let full = f.runtime.full_context(&json!({"key":"DEMO-1"})).unwrap();
+    let ui = activity(&f);
+    assert_eq!(full["partial"], true);
+    assert_eq!(ui["partial"], true);
+    assert_eq!(full["stale"], false);
+    assert_eq!(full["error"], Value::Null);
+    let source = full["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["provider"] == "gitlab")
+        .unwrap();
+    assert_eq!(source["error"], "Synthetic source unavailable");
+    let mut document = context_document();
+    document["issue"] = Value::Null;
+    let missing = context_fixture(document, false);
+    let cli_error = missing
+        .runtime
+        .full_context(&json!({"key":"DEMO-1"}))
+        .unwrap_err();
+    let ui_error = tauri::async_runtime::block_on(
+        missing
+            .runtime
+            .request("ticket-context", json!([{"key":"DEMO-1"}])),
+    )
+    .unwrap_err();
+    assert_eq!(cli_error, "상세 티켓을 구성하지 못했어요.");
+    assert_eq!(ui_error, cli_error);
 }
