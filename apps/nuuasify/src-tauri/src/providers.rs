@@ -130,6 +130,40 @@ struct DetailCache {
     order: VecDeque<String>,
     backoffs: HashMap<String, u64>,
 }
+
+pub(crate) struct CommentDetailPass {
+    pub urgent_ids: HashSet<String>,
+    pub urgent_slots: usize,
+    pub max_requests: usize,
+}
+impl Default for CommentDetailPass {
+    fn default() -> Self {
+        Self {
+            urgent_ids: HashSet::new(),
+            urgent_slots: 1,
+            max_requests: 8,
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct CommentSchedule {
+    pub attempted: usize,
+    pub eligible_remaining: bool,
+    pub next_eligible_at: Option<u64>,
+}
+pub(crate) struct CommentDetails {
+    pub items: Vec<Value>,
+    pub schedule: CommentSchedule,
+}
+struct CommentLease<'a> {
+    owners: &'a Mutex<HashSet<String>>,
+    account_id: String,
+}
+impl Drop for CommentLease<'_> {
+    fn drop(&mut self) {
+        self.owners.lock().unwrap().remove(&self.account_id);
+    }
+}
 impl DetailCache {
     fn new(capacity: usize) -> Self {
         Self {
@@ -162,6 +196,7 @@ pub struct Providers {
     fixture_endpoint: Option<String>,
     comments: Mutex<DetailCache>,
     comment_cursors: Mutex<VecDeque<(String, String)>>,
+    comment_owners: Mutex<HashSet<String>>,
     histories: Mutex<DetailCache>,
     references: Mutex<HashMap<String, (u64, Value)>>,
     #[cfg(test)]
@@ -183,6 +218,7 @@ impl Providers {
             fixture_endpoint: None,
             comments: Mutex::new(DetailCache::new(COMMENT_CACHE_LIMIT)),
             comment_cursors: Mutex::default(),
+            comment_owners: Mutex::default(),
             histories: Mutex::new(DetailCache::new(100)),
             references: Mutex::default(),
             #[cfg(test)]
@@ -580,21 +616,68 @@ impl Providers {
     pub fn enrich_notification_comments(
         &self,
         account: &Value,
-        mut items: Vec<Value>,
+        items: Vec<Value>,
     ) -> Result<Vec<Value>, ProviderError> {
+        self.stream_comment_details(
+            account,
+            items,
+            &CommentDetailPass::default(),
+            &mut |_| {},
+            &|| true,
+        )
+        .map(|result| result.items)
+    }
+    pub(crate) fn stream_comment_details(
+        &self,
+        account: &Value,
+        mut items: Vec<Value>,
+        pass: &CommentDetailPass,
+        resolved: &mut dyn FnMut(&[Value]),
+        active: &dyn Fn() -> bool,
+    ) -> Result<CommentDetails, ProviderError> {
+        let account_id = text(account, "id");
+        if !self
+            .comment_owners
+            .lock()
+            .unwrap()
+            .insert(account_id.into())
+        {
+            return Ok(CommentDetails {
+                items,
+                schedule: CommentSchedule::default(),
+            });
+        }
+        let _lease = CommentLease {
+            owners: &self.comment_owners,
+            account_id: account_id.into(),
+        };
+        if !active() {
+            return Ok(CommentDetails {
+                items,
+                schedule: CommentSchedule::default(),
+            });
+        }
         if let Some(result) = self.fixture(
             "enrichNotificationComments",
             account,
             json!({"items":items}),
         ) {
-            return result.and_then(|v| {
+            items = result.and_then(|v| {
                 v.as_array()
                     .cloned()
                     .ok_or_else(|| ProviderError::new("테스트 댓글 응답을 확인하지 못했어요."))
-            });
+            })?;
+            if active() {
+                resolved(&items);
+            }
+            let schedule = self.comment_schedule(account, &items, 0);
+            return Ok(CommentDetails { items, schedule });
         }
         if text(account, "siteCloudId").is_empty() || text(account, "siteHostname").is_empty() {
-            return Ok(items);
+            return Ok(CommentDetails {
+                items,
+                schedule: CommentSchedule::default(),
+            });
         }
         let mut groups: Vec<(String, String, String, Vec<usize>)> = Vec::new();
         for (i, item) in items.iter().enumerate() {
@@ -613,7 +696,6 @@ impl Providers {
                 }
             }
         }
-        let account_id = text(account, "id");
         let start = self
             .comment_cursors
             .lock()
@@ -625,24 +707,36 @@ impl Providers {
         let priority = {
             let at = self.current_time();
             let cache = self.comments.lock().unwrap();
-            groups.iter().position(|(key, _, _, indices)| {
-                !cache.entries.get(key).is_some_and(|entry| {
-                    at < entry.expires_at_ms
-                        && indices
+            groups
+                .iter()
+                .enumerate()
+                .filter(|(_, (key, _, _, indices))| {
+                    !cache.entries.get(key).is_some_and(|entry| {
+                        at < entry.expires_at_ms
+                            && indices
+                                .iter()
+                                .all(|i| entry.ids.contains(&string(&items[*i]["id"])))
+                    }) && (pass.urgent_ids.is_empty()
+                        || indices
                             .iter()
-                            .all(|i| entry.ids.contains(&string(&items[*i]["id"])))
+                            .any(|i| pass.urgent_ids.contains(&string(&items[*i]["id"]))))
                 })
-            })
+                .map(|(index, _)| index)
+                .take(pass.urgent_slots.min(7))
+                .collect::<Vec<_>>()
         };
         // One recent miss keeps priority; the remaining slots advance independently
         // of TTL and LRU eviction so older comments cannot be starved by refreshes.
-        let order = priority.into_iter().chain(
+        let order = priority.iter().copied().chain(
             (start..groups.len())
                 .chain(0..start)
-                .filter(|index| Some(*index) != priority),
+                .filter(|index| !priority.contains(index)),
         );
         let mut fetched = 0;
         for index in order {
+            if !active() {
+                break;
+            }
             let (key, issue, comment, indices) = groups[index].clone();
             let at = self.current_time();
             let ids: HashSet<String> = indices.iter().map(|i| string(&items[*i]["id"])).collect();
@@ -663,11 +757,11 @@ impl Providers {
             let entry = if let Some(cached) = cached {
                 Some(cached)
             } else {
-                if blocked || fetched >= 8 {
+                if blocked || fetched >= pass.max_requests.min(8) {
                     continue;
                 }
                 fetched += 1;
-                if Some(index) != priority {
+                if !priority.contains(&index) {
                     self.advance_comment_cursor(account_id, &key);
                 }
                 let endpoint = format!(
@@ -700,7 +794,7 @@ impl Providers {
                                 fetched_at_ms: at,
                                 expires_at_ms: at + 2 * 60000,
                                 ids,
-                                value: json!({"text":""}),
+                                value: json!({"text":"","unavailable":true}),
                             })
                         } else {
                             None
@@ -711,14 +805,77 @@ impl Providers {
             if let Some(entry) = entry {
                 self.comments.lock().unwrap().put(key, entry.clone());
                 if entry.value["text"].is_string() {
-                    for i in indices {
-                        items[i]["commentText"] = entry.value["text"].clone();
-                        items[i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
+                    for i in &indices {
+                        items[*i]["commentText"] = entry.value["text"].clone();
+                        items[*i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
+                        items[*i]["commentTextUnavailable"] =
+                            json!(entry.value["unavailable"] == true);
+                    }
+                    if active() {
+                        resolved(
+                            &indices
+                                .iter()
+                                .map(|i| items[*i].clone())
+                                .collect::<Vec<_>>(),
+                        );
                     }
                 }
             }
         }
-        Ok(items)
+        let schedule = self.comment_schedule(account, &items, fetched);
+        Ok(CommentDetails { items, schedule })
+    }
+    pub(crate) fn comment_schedule(
+        &self,
+        account: &Value,
+        items: &[Value],
+        attempted: usize,
+    ) -> CommentSchedule {
+        let now = self.current_time();
+        let cache = self.comments.lock().unwrap();
+        let blocked_until = cache
+            .backoffs
+            .get(text(account, "id"))
+            .copied()
+            .unwrap_or(0);
+        let mut schedule = CommentSchedule {
+            attempted,
+            ..Default::default()
+        };
+        for item in items.iter().filter(|item| {
+            !item["commentText"].is_string() || item["commentTextUnavailable"] == true
+        }) {
+            let Some((issue, comment)) =
+                model::comment_reference(item, text(account, "siteHostname"))
+            else {
+                continue;
+            };
+            let key = format!(
+                "{}:{}:{issue}:{comment}",
+                text(account, "id"),
+                text(account, "siteCloudId")
+            );
+            let deadline = cache
+                .entries
+                .get(&key)
+                .filter(|entry| entry.ids.contains(&string(&item["id"])))
+                .map_or(blocked_until, |entry| {
+                    blocked_until.max(entry.expires_at_ms)
+                });
+            if deadline <= now {
+                schedule.eligible_remaining = true;
+            } else {
+                schedule.next_eligible_at = Some(
+                    schedule
+                        .next_eligible_at
+                        .map_or(deadline, |old| old.min(deadline)),
+                );
+            }
+        }
+        if schedule.eligible_remaining {
+            schedule.next_eligible_at = None;
+        }
+        schedule
     }
     fn enrich_histories(
         &self,
@@ -884,7 +1041,7 @@ fn http_error(status: u16, content_type: &str, retry: Option<u64>) -> ProviderEr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -894,7 +1051,7 @@ mod tests {
             Arc,
         },
     };
-    pub(super) fn provider(
+    pub(crate) fn provider(
         fetch: impl Fn(
                 &Value,
                 &str,
@@ -1333,7 +1490,7 @@ mod tests {
     }
     #[test]
     fn empty_or_restricted_comment_details_explicitly_clear_previous_text() {
-        for status in [200, 403] {
+        for status in [200, 403, 404] {
             let calls = Arc::new(AtomicUsize::new(0));
             let captured = calls.clone();
             let p = provider(move |_, path, _, _, _, _| {
@@ -1351,11 +1508,144 @@ mod tests {
                 .enrich_notification_comments(&jira(), vec![item.clone()])
                 .unwrap();
             assert_eq!(original[0]["commentText"], "Original comment");
+            assert_eq!(original[0]["commentTextUnavailable"], false);
             item["id"] = json!("edited");
             item["commentText"] = json!("Original comment");
+            item["commentTextUnavailable"] = json!(true);
             let changed = p.enrich_notification_comments(&jira(), vec![item]).unwrap();
             assert_eq!(changed[0]["commentText"], "", "status {status}");
+            assert_eq!(
+                changed[0]["commentTextUnavailable"],
+                status != 200,
+                "status {status}"
+            );
         }
+    }
+    #[test]
+    fn restricted_comment_metadata_waits_for_negative_cache_expiry_and_clears_after_success() {
+        use std::sync::atomic::AtomicU64;
+        for status in [403, 404] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let captured = calls.clone();
+            let mut p = provider(move |_, path, _, _, _, _| {
+                if captured.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(http_error(status, "application/json", None));
+                }
+                Ok(json!({"id":path.rsplit('/').next().unwrap(),"body":"Fetched comment"}))
+            });
+            let clock = Arc::new(AtomicU64::new(1000));
+            let now = clock.clone();
+            p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+            let item = json!({"id":"one","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1"});
+            let unavailable = p.enrich_notification_comments(&jira(), vec![item]).unwrap();
+            assert_eq!(unavailable[0]["commentTextUnavailable"], true);
+            clock.store(120_999, Ordering::SeqCst);
+            let cached = p
+                .enrich_notification_comments(&jira(), unavailable)
+                .unwrap();
+            assert_eq!(cached[0]["commentTextUnavailable"], true);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.store(121_000, Ordering::SeqCst);
+            let resolved = p.enrich_notification_comments(&jira(), cached).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(resolved[0]["commentText"], "Fetched comment");
+            assert_eq!(resolved[0]["commentTextUnavailable"], false);
+        }
+    }
+    #[test]
+    fn detail_schedule_respects_throttle_and_negative_cache_deadlines_without_early_requests() {
+        use std::sync::atomic::AtomicU64;
+        for (status, delay) in [(429, 90_000), (403, 120_000), (404, 120_000)] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let captured = count.clone();
+            let mut p = provider(move |_, _, _, _, _, _| {
+                if captured.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err(http_error(status, "application/json", Some(90_000)));
+                }
+                Ok(json!({"id":"1","body":""}))
+            });
+            let clock = Arc::new(AtomicU64::new(1000));
+            let now = clock.clone();
+            p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+            let items = vec![
+                json!({"id":"one","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1"}),
+            ];
+            let first = p
+                .stream_comment_details(
+                    &jira(),
+                    items,
+                    &CommentDetailPass::default(),
+                    &mut |_| {},
+                    &|| true,
+                )
+                .unwrap();
+            assert_eq!(first.schedule.attempted, 1);
+            assert!(!first.schedule.eligible_remaining);
+            assert_eq!(first.schedule.next_eligible_at, Some(1000 + delay));
+            clock.store(999 + delay, Ordering::SeqCst);
+            let second = p
+                .stream_comment_details(
+                    &jira(),
+                    first.items,
+                    &CommentDetailPass::default(),
+                    &mut |_| {},
+                    &|| true,
+                )
+                .unwrap();
+            assert_eq!(second.schedule.attempted, 0);
+            assert!(!second.schedule.eligible_remaining);
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+            clock.store(1000 + delay, Ordering::SeqCst);
+            let resumed = p
+                .stream_comment_details(
+                    &jira(),
+                    second.items,
+                    &CommentDetailPass::default(),
+                    &mut |_| {},
+                    &|| true,
+                )
+                .unwrap();
+            assert_eq!(resumed.schedule.attempted, 1);
+            assert_eq!(count.load(Ordering::SeqCst), 2);
+            assert_eq!(resumed.items[0]["commentTextUnavailable"], false);
+        }
+    }
+    #[test]
+    fn urgent_followup_keeps_a_rotating_fair_slot_and_cancellation_stops_after_first_result() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let p = provider(move |_, path, _, _, _, _| {
+            let id = path.rsplit('/').next().unwrap().to_owned();
+            captured.lock().unwrap().push(id.clone());
+            Ok(json!({"id":id,"body":"Resolved"}))
+        });
+        let items = (1..=20).map(|id| json!({"id":id.to_string(),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={id}")})).collect::<Vec<_>>();
+        p.advance_comment_cursor("a", "a:cloud:DEMO-1:9");
+        let pass = CommentDetailPass {
+            urgent_ids: (1..=8).map(|id| id.to_string()).collect(),
+            urgent_slots: 7,
+            max_requests: 8,
+        };
+        let batch = p
+            .stream_comment_details(&jira(), items.clone(), &pass, &mut |_| {}, &|| true)
+            .unwrap();
+        assert_eq!(batch.schedule.attempted, 8);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["1", "2", "3", "4", "5", "6", "7", "10"]
+        );
+        assert!(batch.schedule.eligible_remaining);
+        calls.lock().unwrap().clear();
+        let active = std::sync::atomic::AtomicBool::new(true);
+        let mut resolved = |_: &[Value]| active.store(false, Ordering::SeqCst);
+        p.stream_comment_details(&jira(), items, &pass, &mut resolved, &|| {
+            active.load(Ordering::SeqCst)
+        })
+        .unwrap();
+        assert!(
+            calls.lock().unwrap().len() <= 1,
+            "No HTTP after the first callback cancels the owner"
+        );
     }
     #[test]
     fn comment_cache_bounds_entries_and_retains_recently_used_details() {

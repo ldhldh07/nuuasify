@@ -357,7 +357,14 @@ fn context_fixture(document: Value, source_error: bool) -> Fixture {
     let peer = Peer::responding(false, move |request| {
         let value = match request["method"].as_str().unwrap() {
             "profile" => json!({"userId":"7","name":"Fixture"}),
-            "enrichNotificationComments" => request["items"].clone(),
+            "enrichNotificationComments" => {
+                let mut items = request["items"].as_array().unwrap().clone();
+                for item in &mut items {
+                    item["commentText"] = json!("Synthetic resolved comment");
+                    item["commentTextUnavailable"] = json!(false);
+                }
+                json!(items)
+            }
             "context" => document.clone(),
             "notifications" => {
                 let items: Vec<_> = [
