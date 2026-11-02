@@ -204,23 +204,44 @@ impl Drop for Fixture {
 #[test]
 fn renderer_ready_is_the_only_start_barrier_and_shutdown_cancels_its_delay() {
     let f = Fixture::new(true, false);
+    let start_gate = f.runtime.lifecycle.lock().unwrap();
+    let owners = Arc::strong_count(&f.runtime);
     f.runtime.dispatch("online", json!(true)).unwrap();
     f.runtime.dispatch("show", Value::Null).unwrap();
-    thread::sleep(Duration::from_millis(120));
+    assert!(!f.runtime.ready_scheduled.load(Ordering::Acquire));
+    assert!(!f.runtime.started.load(Ordering::Acquire));
     assert_eq!(f.peer.calls.load(Ordering::Acquire), 0);
     let scheduled = Instant::now();
     f.runtime.dispatch("ready", Value::Null).unwrap();
     f.runtime.dispatch("ready", Value::Null).unwrap();
-    thread::sleep(Duration::from_millis(40));
+    // The lifecycle gate, rather than a short sleep, keeps the single ready
+    // worker from starting even if CI deschedules this test for over 100ms.
+    assert!(f.runtime.ready_scheduled.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&f.runtime), owners + 1);
+    assert!(!f.runtime.started.load(Ordering::Acquire));
     assert_eq!(f.peer.calls.load(Ordering::Acquire), 0);
+    drop(start_gate);
     until(|| f.peer.calls.load(Ordering::Acquire) > 0);
     assert!(scheduled.elapsed() >= Duration::from_millis(100));
+
     let cancelled = Fixture::new(true, false);
+    let cancel_gate = cancelled.runtime.lifecycle.lock().unwrap();
+    let owners = Arc::strong_count(&cancelled.runtime);
     cancelled.runtime.dispatch("ready", Value::Null).unwrap();
-    cancelled.runtime.stop();
-    thread::sleep(Duration::from_millis(150));
+    assert_eq!(Arc::strong_count(&cancelled.runtime), owners + 1);
+    // Exercise the delayed worker's already-closed branch deterministically.
+    // The in-flight shutdown test covers public Runtime::stop. This fixture
+    // has no server/pending requests and its service has never started. Stop
+    // that service explicitly because Runtime::stop will see closed=true.
+    cancelled.runtime.service.stop();
+    cancelled.runtime.closed.store(true, Ordering::Release);
+    drop(cancel_gate);
+    // The worker owns the only extra Runtime Arc, so this waits for completion
+    // rather than assuming a fixed sleep was long enough for it to run.
+    until(|| Arc::strong_count(&cancelled.runtime) == owners);
     assert_eq!(cancelled.peer.calls.load(Ordering::Acquire), 0);
     assert!(!cancelled.runtime.started.load(Ordering::Acquire));
+    assert!(cancelled.runtime.dispatch("ready", Value::Null).is_err());
 }
 
 #[test]
