@@ -135,6 +135,7 @@ impl Default for State {
 pub struct NativeService {
     store: Arc<Mutex<AccountStore>>,
     providers: Arc<Providers>,
+    notification_rules: rules::RuleFormatter,
     emit: Emit,
     now: Clock,
     state: Mutex<State>,
@@ -173,6 +174,7 @@ impl NativeService {
         Arc::new(Self {
             store,
             providers,
+            notification_rules: rules::RuleFormatter::default(),
             emit,
             now,
             state: Mutex::new(State::default()),
@@ -260,7 +262,9 @@ impl NativeService {
         let online = state.online;
         drop(state);
         let items = visible_activities(items, &accounts, &settings);
-        let mut notifications = rules::format_items(&items, &settings["notificationRules"]);
+        let mut notifications = self
+            .notification_rules
+            .format_items(&items, &settings["notificationRules"]);
         notifications.sort_by_key(|item| std::cmp::Reverse(timestamp(item)));
         json!({"accounts":public_accounts,"notifications":notifications,"settings":settings,"online":online})
     }
@@ -628,7 +632,7 @@ impl NativeService {
         match result {
             Ok(Some(fresh)) if previous.as_ref().is_some_and(|p| p.last_sync_at.is_some()) => {
                 let settings = self.store_settings();
-                arrivals = rules::format_items(
+                arrivals = self.notification_rules.format_items(
                     &visible_activities(fresh, &self.store_accounts(), &settings),
                     &settings["notificationRules"],
                 );
@@ -799,7 +803,7 @@ impl NativeService {
             candidates
         };
         let settings = self.store_settings();
-        let arrivals = rules::format_items(
+        let arrivals = self.notification_rules.format_items(
             &visible_activities(candidates, &self.store_accounts(), &settings),
             &settings["notificationRules"],
         );
