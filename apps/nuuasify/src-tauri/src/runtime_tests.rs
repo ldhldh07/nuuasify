@@ -172,6 +172,7 @@ impl Fixture {
             server: Mutex::new(None),
             sequence: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
+            test_bin: Some(directory.join("test-bin")),
         });
         Self {
             runtime,
@@ -203,23 +204,44 @@ impl Drop for Fixture {
 #[test]
 fn renderer_ready_is_the_only_start_barrier_and_shutdown_cancels_its_delay() {
     let f = Fixture::new(true, false);
+    let start_gate = f.runtime.lifecycle.lock().unwrap();
+    let owners = Arc::strong_count(&f.runtime);
     f.runtime.dispatch("online", json!(true)).unwrap();
     f.runtime.dispatch("show", Value::Null).unwrap();
-    thread::sleep(Duration::from_millis(120));
+    assert!(!f.runtime.ready_scheduled.load(Ordering::Acquire));
+    assert!(!f.runtime.started.load(Ordering::Acquire));
     assert_eq!(f.peer.calls.load(Ordering::Acquire), 0);
     let scheduled = Instant::now();
     f.runtime.dispatch("ready", Value::Null).unwrap();
     f.runtime.dispatch("ready", Value::Null).unwrap();
-    thread::sleep(Duration::from_millis(40));
+    // The lifecycle gate, rather than a short sleep, keeps the single ready
+    // worker from starting even if CI deschedules this test for over 100ms.
+    assert!(f.runtime.ready_scheduled.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&f.runtime), owners + 1);
+    assert!(!f.runtime.started.load(Ordering::Acquire));
     assert_eq!(f.peer.calls.load(Ordering::Acquire), 0);
+    drop(start_gate);
     until(|| f.peer.calls.load(Ordering::Acquire) > 0);
     assert!(scheduled.elapsed() >= Duration::from_millis(100));
+
     let cancelled = Fixture::new(true, false);
+    let cancel_gate = cancelled.runtime.lifecycle.lock().unwrap();
+    let owners = Arc::strong_count(&cancelled.runtime);
     cancelled.runtime.dispatch("ready", Value::Null).unwrap();
-    cancelled.runtime.stop();
-    thread::sleep(Duration::from_millis(150));
+    assert_eq!(Arc::strong_count(&cancelled.runtime), owners + 1);
+    // Exercise the delayed worker's already-closed branch deterministically.
+    // The in-flight shutdown test covers public Runtime::stop. This fixture
+    // has no server/pending requests and its service has never started. Stop
+    // that service explicitly because Runtime::stop will see closed=true.
+    cancelled.runtime.service.stop();
+    cancelled.runtime.closed.store(true, Ordering::Release);
+    drop(cancel_gate);
+    // The worker owns the only extra Runtime Arc, so this waits for completion
+    // rather than assuming a fixed sleep was long enough for it to run.
+    until(|| Arc::strong_count(&cancelled.runtime) == owners);
     assert_eq!(cancelled.peer.calls.load(Ordering::Acquire), 0);
     assert!(!cancelled.runtime.started.load(Ordering::Acquire));
+    assert!(cancelled.runtime.dispatch("ready", Value::Null).is_err());
 }
 
 #[test]
@@ -308,7 +330,10 @@ fn stopped_runtime_drops_inflight_events_and_releases_pending_native_requests() 
     thread::sleep(Duration::from_millis(50));
     f.runtime.emit("late", Value::Null);
     assert_eq!(f.events.lock().unwrap().len(), before);
-    assert!(tauri::async_runtime::block_on(f.runtime.request("show", json!([]))).is_err());
+    assert!(tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(f.runtime.request("show", json!([])))
+        .is_err());
 
     let f = Fixture::new(false, false);
     for url in [
@@ -353,7 +378,14 @@ fn context_fixture(document: Value, source_error: bool) -> Fixture {
     let peer = Peer::responding(false, move |request| {
         let value = match request["method"].as_str().unwrap() {
             "profile" => json!({"userId":"7","name":"Fixture"}),
-            "enrichNotificationComments" => request["items"].clone(),
+            "enrichNotificationComments" => {
+                let mut items = request["items"].as_array().unwrap().clone();
+                for item in &mut items {
+                    item["commentText"] = json!("Synthetic resolved comment");
+                    item["commentTextUnavailable"] = json!(false);
+                }
+                json!(items)
+            }
             "context" => document.clone(),
             "notifications" => {
                 let items: Vec<_> = [
@@ -381,12 +413,14 @@ fn context_fixture(document: Value, source_error: bool) -> Fixture {
     fixture
 }
 fn activity(fixture: &Fixture) -> Value {
-    tauri::async_runtime::block_on(
-        fixture
-            .runtime
-            .request("ticket-context", json!([{"key":"DEMO-1"}])),
-    )
-    .unwrap()
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(
+            fixture
+                .runtime
+                .request("ticket-context", json!([{"key":"DEMO-1"}])),
+        )
+        .unwrap()
 }
 fn keys_are(value: &Value, keys: &[&str]) {
     let actual: std::collections::BTreeSet<_> = value
@@ -402,7 +436,10 @@ fn keys_are(value: &Value, keys: &[&str]) {
 fn full_context_filters_sites_projects_and_products_and_whitelists_external_content() {
     let f = context_fixture(context_document(), false);
     f.runtime.service.refresh(0);
-    let full = f.runtime.full_context(&json!({"key":"demo-1"})).unwrap();
+    let full = f
+        .runtime
+        .request_blocking("full-context", json!([{"key":"demo-1"}]))
+        .unwrap();
     keys_are(
         &full,
         &[
@@ -576,12 +613,34 @@ fn source_failure_is_partial_without_staleness_and_missing_issue_errors_are_shar
         .runtime
         .full_context(&json!({"key":"DEMO-1"}))
         .unwrap_err();
-    let ui_error = tauri::async_runtime::block_on(
-        missing
-            .runtime
-            .request("ticket-context", json!([{"key":"DEMO-1"}])),
-    )
-    .unwrap_err();
+    let ui_error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(
+            missing
+                .runtime
+                .request("ticket-context", json!([{"key":"DEMO-1"}])),
+        )
+        .unwrap_err();
     assert_eq!(cli_error, "상세 티켓을 구성하지 못했어요.");
     assert_eq!(ui_error, cli_error);
+}
+
+#[test]
+fn native_replies_bypass_saturated_ordinary_request_slots() {
+    let fixture = Fixture::new(false, false);
+    let runtime = fixture.runtime.clone();
+    let operation = thread::spawn(move || runtime.open_external("https://example.invalid/fixture"));
+    until(|| fixture.runtime.has_native_request(1));
+    fixture.runtime.active_requests.store(64, Ordering::Release);
+    assert!(fixture
+        .runtime
+        .request_blocking("state", json!([]))
+        .is_err());
+    assert!(fixture
+        .runtime
+        .request_blocking("native-result", json!([{"id":1,"ok":true,"value":null}]))
+        .is_ok());
+    assert_eq!(fixture.runtime.active_requests.load(Ordering::Acquire), 64);
+    fixture.runtime.active_requests.store(0, Ordering::Release);
+    assert!(operation.join().unwrap().is_ok());
 }

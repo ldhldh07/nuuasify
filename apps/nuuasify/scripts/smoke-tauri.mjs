@@ -2,26 +2,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn, execFile, execFileSync } from "node:child_process";
-import { pbkdf2Sync } from "node:crypto";
-import { createServer } from "node:http";
+import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { startFixture, checkNativeCipher } from "./synthetic-provider.mjs";
+
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-async function checkNativeCipher(executable) {
-  const fixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
-  const key = pbkdf2Sync(fixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
-  const call = (operation, value) => JSON.parse(execFileSync(executable, ["--storage", operation], { input: JSON.stringify({ key, value }), encoding: "utf8" })).value;
-  for (const item of fixture.fixtures) {
-    assert.equal(call("encrypt", item.plaintext), item.ciphertext);
-    assert.equal(call("decrypt", item.ciphertext), item.plaintext);
-  }
-  return { electronVersion:fixture.electron, fixtures:fixture.fixtures.length, actualNativeBinary:true, persistedAccountsInSmoke:true, realKeychainAccessed:false };
-}
 
 function parseOptions(args) {
   const options = {
@@ -287,46 +277,6 @@ async function rendererChecks({ verifyNotification = false } = {}) {
   }
 }
 
-async function startFixture(profile, executable) {
-  const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
-  const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
-  const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {input:JSON.stringify({key:derivedKey,value:"synthetic-only-token"}),encoding:"utf8"})).value;
-  await fs.writeFile(path.join(profile,"accounts.json"),JSON.stringify({accounts:[
-    {id:"sample-atlassian",provider:"atlassian",baseUrl:"https://home.atlassian.com",siteHostname:"team.atlassian.net",siteCloudId:"sample-cloud",username:"sample@example.test",userId:"self",name:"합성 Jira 계정",encryptedToken},
-    {id:"sample-gitlab",provider:"gitlab",baseUrl:"https://git.example.test",userId:"self",name:"합성 GitLab 계정",encryptedToken}
-  ],settings:{keepWindowOnBlur:true,unreadOnly:false,hideOwnActivity:false,desktopNotifications:false}}),{mode:0o600});
-  const metrics={gitlabAttempts:0,atlassianReads:0,readMutations:[],contextReads:0,unexpectedNetwork:0};
-  const save=()=>fs.writeFile(path.join(profile,"metrics.json"),JSON.stringify(metrics));
-  const issue={key:"DEMO-1",title:"합성 Tauri 마이그레이션 검증",url:"https://team.atlassian.net/browse/DEMO-1",status:"진행 중",statusCategory:"indeterminate",assignedToMe:true,assignee:"예시 담당자",referenceKnown:true,mergeRequestLinks:[],links:[]};
-  let read=false;
-  const server=createServer(async(req,res)=>{
-    try {
-      let data="";for await(const part of req)data+=part;
-      assert.ok(data.length<128*1024);const input=JSON.parse(data),account=input.account;
-      assert.equal(account.token,undefined);assert.equal(account.encryptedToken,undefined);
-      let value;
-      switch(input.method){
-        case "profile":value={userId:account.userId,name:account.name,...(account.siteHostname?{siteHostname:account.siteHostname,siteCloudId:account.siteCloudId}:{})};break;
-        case "notifications":
-          if(account.provider==="gitlab"){
-            metrics.gitlabAttempts++;await save();await delay(500);
-            if(metrics.gitlabAttempts<=2){res.end(JSON.stringify({ok:false,error:{message:"합성 GitLab 연결 실패 "+metrics.gitlabAttempts}}));return;}
-            value={items:[{id:"sample-todo",accountId:account.id,product:"gitlab",title:"합성 검증 MR 리뷰 요청",description:"Sample / App",url:"https://git.example.test/sample/app/-/merge_requests/7",timestamp:"2026-11-02T01:00:00Z",read:false}],continuation:null};
-          }else{
-            metrics.atlassianReads++;value={items:[{id:"sample-comment",accountId:account.id,product:"jira",title:"연동 사용자님이 업무 항목에 댓글을 추가했습니다",subjectTitle:issue.title,description:issue.title,actorName:"연동 사용자",actorId:"integration",eventType:"jira-issue-comment",commentText:"예시 작성자 mentioned this issue in a commit of Sample / App:\n\nfeat(app): 합성 커밋을 확인한다",url:issue.url+"?focusedCommentId=1",timestamp:"2026-11-02T00:55:00Z",read}],continuation:null};
-          }break;
-        case "enrichNotificationComments":value=input.items;break;
-        case "markRead":metrics.readMutations.push({ids:input.ids,read:input.read});read=input.read;value=null;break;
-        case "work":value={issues:account.provider==="atlassian"?[issue]:[],mergeRequests:[]};break;
-        case "context":metrics.contextReads++;value={issue,description:{text:"실제 업무가 아닌 합성 검증 데이터입니다.",truncated:false},comments:{total:0,items:[],truncated:false,unavailable:false},changes:{items:[],truncated:false,unavailable:false}};break;
-        default:metrics.unexpectedNetwork++;throw new Error("Unknown fixture method");
-      }
-      await save();res.setHeader("Content-Type","application/json");res.end(JSON.stringify({ok:true,value}));
-    }catch{metrics.unexpectedNetwork++;await save();res.statusCode=500;res.end("fixture failure");}
-  });
-  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));await save();
-  return {configuration:{derivedKey,endpoint:`http://127.0.0.1:${server.address().port}/provider`},close:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
-}
 
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { if (error.code === "ESRCH") return false; throw error; }

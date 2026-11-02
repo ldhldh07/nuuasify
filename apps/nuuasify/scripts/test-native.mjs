@@ -1,0 +1,38 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { swiftSDK } from "./swift-toolchain.mjs";
+
+const execute = promisify(execFile);
+const root = fileURLToPath(new URL("../", import.meta.url));
+const testArguments = process.argv.slice(2);
+if (testArguments.some(argument => argument !== "--gui-session")) throw new Error("Usage: test-native.mjs [--gui-session]");
+if (process.platform !== "darwin") throw new Error("Swift native tests require macOS.");
+const output = await fs.mkdtemp(path.join(os.tmpdir(), "nuuasify-swift-tests-"));
+const sdk = await swiftSDK();
+const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos12.0`;
+const run = async (command, args) => {
+  const result = await execute(command, args, { cwd: root, timeout: 120000, maxBuffer: 2 * 1024 * 1024 });
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+};
+try {
+  const compiler = ["swiftc", "-sdk", sdk, "-target", target, "-parse-as-library"];
+  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
+  await run(path.join(output, "store-tests"), []);
+  await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
+  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/Models.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
+  await run(path.join(output, "bridge-tests"), []);
+  if (testArguments.includes("--gui-session")) {
+    await run("/usr/bin/xcrun", [...compiler,
+      "-import-objc-header", "native/include/nuuasify_core.h",
+      "native/Models.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
+      "native/tests/TerminationTests.swift", path.join(output, "bridge-stub.o"),
+      "-o", path.join(output, "termination-tests"),
+    ]);
+    await run(path.join(output, "termination-tests"), ["--gui-session"]);
+  }
+} finally { await fs.rm(output, { recursive: true, force: true }); }

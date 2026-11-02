@@ -1,6 +1,6 @@
 //! Stateful application services. Network work never runs while a state/store lock is held.
 use crate::account_store::AccountStore;
-use crate::providers::{ProviderError, Providers};
+use crate::providers::{CommentDetailPass, ProviderError, Providers};
 use crate::rules;
 use crate::service_models::{
     valid_ticket_key, AccountWork, ContextFreshness, NotificationFeed, TicketContextRequest,
@@ -14,6 +14,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const POLL_MS: u64 = 30_000;
 const WORK_MS: u64 = 120_000;
+const COMMENT_FIELDS: [&str; 3] = [
+    "commentText",
+    "commentTextTruncated",
+    "commentTextUnavailable",
+];
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -64,6 +69,7 @@ impl Flight {
 #[derive(Clone, Default)]
 struct NotificationEntry {
     feed: NotificationFeed,
+    pending_arrivals: HashSet<String>,
     last_sync_at: Option<u64>,
     profile_at: Option<u64>,
     history_loaded: bool,
@@ -133,6 +139,7 @@ pub struct NativeService {
     now: Clock,
     state: Mutex<State>,
     publication: Mutex<()>,
+    persistence: Mutex<()>,
     running: AtomicBool,
     stopped: AtomicBool,
     poll_generation: AtomicU64,
@@ -170,6 +177,7 @@ impl NativeService {
             now,
             state: Mutex::new(State::default()),
             publication: Mutex::new(()),
+            persistence: Mutex::new(()),
             running: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             poll_generation: AtomicU64::new(0),
@@ -183,19 +191,29 @@ impl NativeService {
         crate::account_store::credentials(&self.store, id)
     }
     fn store_add(&self, input: &Value, profile: &Value) -> Result<String, String> {
-        crate::account_store::add(&self.store, input, profile)
+        self.with_store_write(|| crate::account_store::add(&self.store, input, profile))
     }
     fn store_remove(&self, id: &str) -> Result<(), String> {
-        self.store.lock().unwrap().remove(id)
+        self.with_store_write(|| self.store.lock().unwrap().remove(id))
     }
     fn store_update_profile(&self, id: &str, profile: &Value) -> Result<(), String> {
-        self.store.lock().unwrap().update_profile(id, profile)
+        self.with_store_write(|| self.store.lock().unwrap().update_profile(id, profile))
     }
     fn store_settings(&self) -> Value {
         self.store.lock().unwrap().settings()
     }
     fn store_update_settings(&self, patch: &Value) -> Result<Value, String> {
-        self.store.lock().unwrap().update_settings(patch)
+        self.with_store_write(|| self.store.lock().unwrap().update_settings(patch))
+    }
+    fn with_store_write<T>(&self, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        // A service worker can outlive its Runtime/CLI lease. Serialize the
+        // persisted mutation with stop so that worker can never commit an old
+        // AccountStore snapshot after another runtime opens this profile.
+        let _guard = self.persistence.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err("앱이 종료 중이에요.".into());
+        }
+        write()
     }
     fn account_exists(&self, id: &str) -> bool {
         self.store_accounts().iter().any(|a| a["id"] == id)
@@ -305,10 +323,10 @@ impl NativeService {
         }
     }
     pub fn start(self: &Arc<Self>) {
-        if self.running.swap(true, Ordering::SeqCst) {
+        let _guard = self.persistence.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) || self.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.stopped.store(false, Ordering::SeqCst);
         let generation = self.poll_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || loop {
@@ -380,6 +398,7 @@ impl NativeService {
         }
     }
     pub fn stop(&self) {
+        let _write_guard = self.persistence.lock().unwrap();
         let _guard = self.wake.0.lock().unwrap();
         self.running.store(false, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
@@ -446,11 +465,7 @@ impl NativeService {
         previous: &[Value],
     ) -> Result<NotificationFeed, ProviderError> {
         let settings = self.store_settings();
-        let include_comments = settings.get("notificationRules").is_none_or(|rules| {
-            rules
-                .as_array()
-                .is_some_and(|rules| rules.iter().any(|r| r["enabled"] != false))
-        });
+        let include_comments = comment_rules_enabled(&settings);
         let enrich = account["provider"] == "atlassian" && include_comments;
         let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
         let mut result: NotificationFeed = serde_json::from_value(result)
@@ -469,7 +484,7 @@ impl NativeService {
                 items.push(item.clone());
             }
         }
-        if enrich {
+        if enrich && has_value(continuation) {
             items = self
                 .providers
                 .enrich_notification_comments(account, items)?;
@@ -527,35 +542,6 @@ impl NativeService {
                 .map(|p| p.feed.items.clone())
                 .unwrap_or_default();
             let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
-            // Keep resolved bodies when the bounded detail cache evicts them;
-            // new notification/comment identities and newly fetched bodies win.
-            if let Some(previous) = &previous {
-                for item in &mut result.items {
-                    if item.get("commentText").is_some() {
-                        continue;
-                    }
-                    let reference = crate::notification_model::comment_reference(
-                        item,
-                        text(&account, "siteHostname"),
-                    );
-                    if reference.is_none() {
-                        continue;
-                    }
-                    if let Some(old) = previous.feed.items.iter().find(|old| {
-                        old["id"] == item["id"]
-                            && crate::notification_model::comment_reference(
-                                old,
-                                text(&account, "siteHostname"),
-                            ) == reference
-                    }) {
-                        for field in ["commentText", "commentTextTruncated"] {
-                            if let Some(value) = old.get(field) {
-                                item[field] = value.clone();
-                            }
-                        }
-                    }
-                }
-            }
             let profile = if profile_due {
                 Some(self.providers.profile(&account)?)
             } else {
@@ -568,6 +554,16 @@ impl NativeService {
                 self.store_update_profile(id, &profile)
                     .map_err(provider_error)?;
             }
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(id).unwrap_or(&0) != generation {
+                return Ok(None);
+            }
+            // A detail worker may finish while the full feed is in flight.
+            // Merge from current state, never its older pre-network snapshot.
+            let current = state.notifications.get(id);
+            if let Some(current) = current {
+                preserve_comment_bodies(&account, &current.feed.items, &mut result.items);
+            }
             let now = (self.now)();
             let seen: HashSet<ValueKey> = previous
                 .as_ref()
@@ -579,18 +575,36 @@ impl NativeService {
                         .collect()
                 })
                 .unwrap_or_default();
-            let fresh = result
-                .items
-                .iter()
-                .filter(|i| i["read"] != true && !seen.contains(&ValueKey(i["id"].to_string())))
-                .cloned()
-                .collect::<Vec<_>>();
+            let mut fresh = Vec::new();
+            let mut pending_arrivals = HashSet::new();
+            let initialized = previous.as_ref().is_some_and(|p| p.last_sync_at.is_some());
+            let include_comments = comment_rules_enabled(&self.store_settings());
+            for item in result.items.iter().filter(|item| item["read"] != true) {
+                let reference = crate::notification_model::comment_reference(
+                    item,
+                    text(&account, "siteHostname"),
+                );
+                let identity = json!([item["id"], reference]).to_string();
+                let deferred =
+                    current.is_some_and(|entry| entry.pending_arrivals.contains(&identity));
+                if !initialized || (seen.contains(&ValueKey(item["id"].to_string())) && !deferred) {
+                    continue;
+                }
+                // A missing body can still change the title or hide the captured
+                // actor. Keep its arrival eligible until the provider resolves it.
+                if comment_body_pending(item, &account, include_comments) {
+                    pending_arrivals.insert(identity);
+                } else {
+                    fresh.push(item.clone());
+                }
+            }
             if let Some(previous) = previous.as_ref().filter(|p| p.history_loaded) {
                 result.continuation = previous.feed.continuation.clone();
                 result.truncated = has_value(&result.continuation);
             }
             let entry = NotificationEntry {
                 feed: result,
+                pending_arrivals,
                 last_sync_at: Some(now),
                 profile_at: if profile_due {
                     Some(now)
@@ -601,10 +615,6 @@ impl NativeService {
                 older_error: previous.as_ref().and_then(|p| p.older_error.clone()),
                 ..Default::default()
             };
-            let mut state = self.state.lock().unwrap();
-            if *state.generations.get(id).unwrap_or(&0) != generation {
-                return Ok(None);
-            }
             state.notifications.insert(id.into(), entry);
             state
                 .notification_requests
@@ -613,6 +623,7 @@ impl NativeService {
                 .reset();
             Ok(Some(fresh))
         })();
+        let succeeded = matches!(result, Ok(Some(_)));
         let mut arrivals = Vec::new();
         match result {
             Ok(Some(fresh)) if previous.as_ref().is_some_and(|p| p.last_sync_at.is_some()) => {
@@ -650,13 +661,216 @@ impl NativeService {
             self.providers.forget_comment_schedule(id);
         }
         flight.finish(Ok(Value::Null));
-        if !arrivals.is_empty()
+        let notified = !arrivals.is_empty()
+            && self.online()
             && self.active(id, generation)
-            && !self.stopped.load(Ordering::SeqCst)
-        {
+            && !self.stopped.load(Ordering::SeqCst);
+        if notified {
             (self.emit)("new-notifications", json!(arrivals));
         }
         self.publish();
+        if succeeded {
+            self.hydrate_comment_details(id, generation, notified);
+        }
+    }
+    fn comment_details_active(&self, id: &str, generation: u64) -> bool {
+        !self.stopped.load(Ordering::SeqCst)
+            && self.online()
+            && self.active(id, generation)
+            && comment_rules_enabled(&self.store_settings())
+    }
+    fn hydrate_comment_details(&self, id: &str, generation: u64, mut notified: bool) {
+        if !self.comment_details_active(id, generation) {
+            return;
+        }
+        let Ok(account) = self.store_credentials(id) else {
+            return;
+        };
+        if account["provider"] != "atlassian" {
+            return;
+        }
+        let input = || {
+            let state = self.state.lock().unwrap();
+            let entry = state.notifications.get(id)?;
+            let urgent_ids = entry
+                .feed
+                .items
+                .iter()
+                .filter(|item| {
+                    item["read"] != true
+                        && entry
+                            .pending_arrivals
+                            .contains(&arrival_identity(item, &account))
+                })
+                .map(|item| text(item, "id").to_owned())
+                .collect::<HashSet<_>>();
+            Some((entry.feed.items.clone(), urgent_ids))
+        };
+        let Some((items, urgent_ids)) = input() else {
+            return;
+        };
+        let mut queued = HashSet::new();
+        let mut resolved = |items: &[Value]| {
+            for candidate in self.merge_comment_details(&account, generation, items) {
+                queued.insert(arrival_identity(&candidate, &account));
+            }
+            // One prompt group, then one final digest, including ordinary feed
+            // arrivals. Streaming UI updates must not create a banner per body.
+            if !notified && !queued.is_empty() {
+                notified = self.emit_comment_arrivals(&account, generation, &queued);
+                queued.clear();
+            }
+        };
+        let active = || self.comment_details_active(id, generation);
+        let run = || {
+            let regular = CommentDetailPass {
+                urgent_ids,
+                ..Default::default()
+            };
+            let first = self
+                .providers
+                .stream_comment_details(&account, items, &regular, &mut resolved, &active)
+                .ok()?;
+            if !active() {
+                return None;
+            }
+            let (items, urgent_ids) = input()?;
+            if urgent_ids.is_empty() {
+                return None;
+            }
+            let pending = items
+                .iter()
+                .filter(|item| urgent_ids.contains(text(item, "id")))
+                .cloned()
+                .collect::<Vec<_>>();
+            let schedule =
+                self.providers
+                    .comment_schedule(&account, &pending, first.schedule.attempted);
+            if !schedule.eligible_remaining || schedule.next_eligible_at.is_some() {
+                return None;
+            }
+            // One extra pass per successful feed: at most 8 + 8 HTTP requests.
+            // Seven urgent slots leave at least one rotating backlog slot.
+            let followup = CommentDetailPass {
+                urgent_ids,
+                urgent_slots: 7,
+                max_requests: 16_usize.saturating_sub(first.schedule.attempted).min(8),
+            };
+            self.providers
+                .stream_comment_details(&account, items, &followup, &mut resolved, &active)
+                .ok()
+        };
+        let _ = run();
+        self.emit_comment_arrivals(&account, generation, &queued);
+    }
+    fn emit_comment_arrivals(
+        &self,
+        account: &Value,
+        generation: u64,
+        identities: &HashSet<String>,
+    ) -> bool {
+        let id = text(account, "id");
+        if identities.is_empty() || !self.comment_details_active(id, generation) {
+            return false;
+        }
+        let candidates = {
+            let mut state = self.state.lock().unwrap();
+            if !state.online || *state.generations.get(id).unwrap_or(&0) != generation {
+                return false;
+            }
+            let Some(entry) = state.notifications.get_mut(id) else {
+                return false;
+            };
+            let candidates = entry
+                .feed
+                .items
+                .iter()
+                .filter(|item| {
+                    let identity = arrival_identity(item, account);
+                    item["read"] != true
+                        && identities.contains(&identity)
+                        && entry.pending_arrivals.contains(&identity)
+                })
+                .cloned()
+                .collect();
+            entry
+                .pending_arrivals
+                .retain(|identity| !identities.contains(identity));
+            candidates
+        };
+        let settings = self.store_settings();
+        let arrivals = rules::format_items(
+            &visible_activities(candidates, &self.store_accounts(), &settings),
+            &settings["notificationRules"],
+        );
+        if arrivals.is_empty() || !self.comment_details_active(id, generation) {
+            return false;
+        }
+        (self.emit)("new-notifications", json!(arrivals));
+        true
+    }
+    fn merge_comment_details(
+        &self,
+        account: &Value,
+        generation: u64,
+        updates: &[Value],
+    ) -> Vec<Value> {
+        let id = text(account, "id");
+        if !self.comment_details_active(id, generation) {
+            return Vec::new();
+        }
+        let settings = self.store_settings();
+        let mut candidates = Vec::new();
+        let mut changed = false;
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.online || *state.generations.get(id).unwrap_or(&0) != generation {
+                return Vec::new();
+            }
+            let Some(entry) = state.notifications.get_mut(id) else {
+                return Vec::new();
+            };
+            for update in updates
+                .iter()
+                .filter(|item| item["commentText"].is_string())
+            {
+                let reference = crate::notification_model::comment_reference(
+                    update,
+                    text(account, "siteHostname"),
+                );
+                if reference.is_none() {
+                    continue;
+                }
+                let Some(item) = entry.feed.items.iter_mut().find(|item| {
+                    item["id"] == update["id"]
+                        && crate::notification_model::comment_reference(
+                            item,
+                            text(account, "siteHostname"),
+                        ) == reference
+                }) else {
+                    continue;
+                };
+                for field in COMMENT_FIELDS {
+                    if let Some(value) = update.get(field) {
+                        if item.get(field) != Some(value) {
+                            item[field] = value.clone();
+                            changed = true;
+                        }
+                    }
+                }
+                let identity = arrival_identity(item, account);
+                if !comment_body_pending(item, account, comment_rules_enabled(&settings))
+                    && entry.pending_arrivals.contains(&identity)
+                    && item["read"] != true
+                {
+                    candidates.push(item.clone());
+                }
+            }
+        }
+        if changed {
+            self.publish();
+        }
+        candidates
     }
     fn load_older(&self, id: &str) -> Result<Value, String> {
         if id.is_empty() || !self.account_exists(id) {
@@ -709,13 +923,20 @@ impl NativeService {
             .map_err(provider_error)
             .and_then(|account| {
                 self.read_notifications(&account, &previous.feed.continuation, &previous.feed.items)
+                    .map(|feed| (account, feed))
             });
         if self.active(id, generation) {
             let mut state = self.state.lock().unwrap();
             if *state.generations.get(id).unwrap_or(&0) == generation {
                 match result {
-                    Ok(result) => {
+                    Ok((account, mut result)) => {
                         let entry = state.notifications.get_mut(id).unwrap();
+                        merge_older_items(
+                            &account,
+                            &previous.feed.items,
+                            &entry.feed.items,
+                            &mut result.items,
+                        );
                         entry.feed.items = result.items;
                         entry.feed.continuation = result.continuation;
                         entry.feed.truncated = has_value(&entry.feed.continuation);
@@ -916,16 +1137,102 @@ fn timestamp(item: &Value) -> i64 {
         .map(|t| t.timestamp_millis())
         .unwrap_or(0)
 }
-fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -> Vec<Value> {
-    if settings["hideOwnActivity"] == false {
-        return items;
+fn arrival_identity(item: &Value, account: &Value) -> String {
+    json!([
+        item["id"],
+        crate::notification_model::comment_reference(item, text(account, "siteHostname"))
+    ])
+    .to_string()
+}
+fn preserve_comment_bodies(account: &Value, previous: &[Value], items: &mut [Value]) {
+    for item in items
+        .iter_mut()
+        .filter(|item| !item["commentText"].is_string())
+    {
+        let reference =
+            crate::notification_model::comment_reference(item, text(account, "siteHostname"));
+        if reference.is_none() {
+            continue;
+        }
+        if let Some(old) = previous.iter().find(|old| {
+            old["id"] == item["id"]
+                && crate::notification_model::comment_reference(old, text(account, "siteHostname"))
+                    == reference
+        }) {
+            for field in COMMENT_FIELDS {
+                if let Some(value) = old.get(field) {
+                    item[field] = value.clone();
+                }
+            }
+        }
     }
+}
+fn merge_older_items(account: &Value, previous: &[Value], current: &[Value], items: &mut [Value]) {
+    for item in items {
+        let Some(latest) = current.iter().find(|current| current["id"] == item["id"]) else {
+            continue;
+        };
+        item["read"] = latest["read"].clone();
+        let reference =
+            crate::notification_model::comment_reference(item, text(account, "siteHostname"));
+        if reference.is_none()
+            || crate::notification_model::comment_reference(latest, text(account, "siteHostname"))
+                != reference
+        {
+            continue;
+        }
+        let advanced = previous
+            .iter()
+            .find(|old| {
+                old["id"] == item["id"]
+                    && crate::notification_model::comment_reference(
+                        old,
+                        text(account, "siteHostname"),
+                    ) == reference
+            })
+            .is_some_and(|old| {
+                COMMENT_FIELDS
+                    .iter()
+                    .any(|field| old.get(field) != latest.get(field))
+            });
+        if advanced || !item["commentText"].is_string() {
+            for field in COMMENT_FIELDS {
+                if let Some(value) = latest.get(field) {
+                    item[field] = value.clone();
+                }
+            }
+        }
+    }
+}
+fn comment_rules_enabled(settings: &Value) -> bool {
+    settings.get("notificationRules").is_none_or(|rules| {
+        rules
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(|rule| rule["enabled"] != false))
+    })
+}
+fn comment_body_pending(item: &Value, account: &Value, include_comments: bool) -> bool {
+    include_comments
+        && account["provider"] == "atlassian"
+        && !text(account, "siteCloudId").is_empty()
+        && (!item["commentText"].is_string() || item["commentTextUnavailable"] == true)
+        && crate::notification_model::comment_reference(item, text(account, "siteHostname"))
+            .is_some()
+}
+fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -> Vec<Value> {
+    let include_comments = comment_rules_enabled(settings);
     items
         .into_iter()
         .filter(|item| {
             let Some(account) = accounts.iter().find(|a| a["id"] == item["accountId"]) else {
                 return true;
             };
+            if comment_body_pending(item, account, include_comments) {
+                return false;
+            }
+            if settings["hideOwnActivity"] == false {
+                return true;
+            }
             let actor = &item["actorId"];
             let user = &account["userId"];
             !has_value(actor)
@@ -1575,13 +1882,19 @@ mod tests {
     }
     impl Fixture {
         fn new(handler: impl Fn(Value) -> Value + Send + Sync + 'static) -> Self {
+            Self::with_provider(handler, None)
+        }
+        fn with_provider(
+            handler: impl Fn(Value) -> Value + Send + Sync + 'static,
+            custom: Option<Providers>,
+        ) -> Self {
             let server = Server::new(Arc::new(handler));
             let path = std::env::temp_dir()
                 .join(format!("nuuasify-native-service-{}", uuid::Uuid::new_v4()));
             let store = Arc::new(Mutex::new(AccountStore::new(path.clone()).unwrap()));
-            let providers = Arc::new(
-                Providers::with_test_transport(&format!("http://{}", server.address)).unwrap(),
-            );
+            let providers = Arc::new(custom.unwrap_or_else(|| {
+                Providers::with_test_transport(&format!("http://{}", server.address)).unwrap()
+            }));
             let clock = Arc::new(AtomicU64::new(1000));
             let now = clock.clone();
             let events = Arc::new(Mutex::new(Vec::new()));
@@ -1623,6 +1936,96 @@ mod tests {
     }
     fn item(request: &Value, id: &str, read: bool) -> Value {
         json!({"id":id,"accountId":request["account"]["id"],"product":"jira","url":"https://team.atlassian.net/browse/DEMO-1","read":read,"timestamp":"2026-01-01T00:00:00Z"})
+    }
+    fn comment_item(request: &Value, id: &str, comment: u64, read: bool) -> Value {
+        let mut value = item(request, id, read);
+        value["url"] = json!(format!(
+            "https://team.atlassian.net/browse/DEMO-1?focusedCommentId={comment}"
+        ));
+        value["actorName"] = json!("표시 작성자");
+        value["title"] = json!("댓글을 추가했습니다");
+        value
+    }
+    fn arrivals(fixture: &Fixture) -> Vec<Value> {
+        fixture
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == "new-notifications")
+            .flat_map(|(_, value)| array(value))
+            .collect()
+    }
+    #[derive(Default)]
+    struct DetailTrace {
+        nodes: Mutex<Vec<Value>>,
+        older_gate: Mutex<Option<Arc<Gate>>>,
+        feed_calls: AtomicU64,
+        profile_calls: AtomicU64,
+        body_calls: AtomicU64,
+    }
+    impl DetailTrace {
+        fn comments(&self, count: u64) {
+            *self.nodes.lock().unwrap() = (1..=count).map(|id| json!({"headNotification":{
+                "notificationId":id.to_string(),"readState":"UNREAD","timestamp":"2026-01-01T00:00:00Z",
+                "content":{"type":"comment","message":"댓글을 추가했습니다","actor":{"displayName":"표시 작성자"},"entity":{"url":format!("https://nuuainc.atlassian.net/browse/DEMO-1?focusedCommentId={id}")}}
+            }})).collect();
+        }
+    }
+    fn detail_fixture(
+        body: impl Fn(u64) -> Result<Value, ProviderError> + Send + Sync + 'static,
+    ) -> (Fixture, Arc<DetailTrace>, String) {
+        let trace = Arc::new(DetailTrace::default());
+        let captured = trace.clone();
+        let providers = crate::providers::tests::provider(move |_, path, _, input, _, timeout| {
+            if path.ends_with("/graphql") {
+                let input = input.unwrap();
+                let query = text(&input, "query");
+                if query.contains("NuuasifyNotifications") {
+                    captured.feed_calls.fetch_add(1, Ordering::SeqCst);
+                    if input["variables"]["after"] == "older" {
+                        let gate = captured.older_gate.lock().unwrap().clone();
+                        if let Some(gate) = gate {
+                            gate.enter();
+                        }
+                    }
+                    return Ok(
+                        json!({"data":{"notifications":{"notificationFeed":{"nodes":*captured.nodes.lock().unwrap(),"pageInfo":{"hasNextPage":false}}}}}),
+                    );
+                }
+                if query.contains("NuuasifyMe") {
+                    captured.profile_calls.fetch_add(1, Ordering::SeqCst);
+                    return Ok(
+                        json!({"data":{"me":{"user":{"accountId":"self","name":"합성 사용자"}},"tenantContexts":[{"cloudId":"cloud","hostName":"nuuainc.atlassian.net"}]}}),
+                    );
+                }
+                if query.contains("NuuasifyRead") {
+                    for node in captured.nodes.lock().unwrap().iter_mut() {
+                        if array(&input["variables"]["ids"])
+                            .contains(&node["headNotification"]["notificationId"])
+                        {
+                            node["headNotification"]["readState"] = json!("READ");
+                        }
+                    }
+                    return Ok(json!({"data":{}}));
+                }
+                panic!("unexpected synthetic query {query}");
+            }
+            assert_eq!(timeout, 3000);
+            captured.body_calls.fetch_add(1, Ordering::SeqCst);
+            body(path.rsplit('/').next().unwrap().parse().unwrap())
+        });
+        let f = Fixture::with_provider(|request| default_response(&request), Some(providers));
+        let id = f.account("atlassian");
+        f.store
+            .lock()
+            .unwrap()
+            .update_profile(&id, &json!({"siteHostname":"nuuainc.atlassian.net"}))
+            .unwrap();
+        (f, trace, id)
+    }
+    fn plain_comment(id: u64) -> Result<Value, ProviderError> {
+        Ok(json!({"id":id.to_string(),"body":"정상 합성 댓글"}))
     }
     fn default_response(request: &Value) -> Value {
         match text(request, "method") {
@@ -1667,6 +2070,43 @@ mod tests {
             self.state.lock().unwrap().1 = true;
             self.changed.notify_all();
         }
+    }
+
+    #[test]
+    fn stopped_services_reject_every_persisted_mutator_and_cannot_restart() {
+        let fixture = Fixture::new(|request| default_response(&request));
+        fixture.service.stop();
+        let mut replacement = AccountStore::new(fixture.path.clone()).unwrap();
+        replacement
+            .update_settings(&json!({"hideOwnActivity":false}))
+            .unwrap();
+        let before = std::fs::read(fixture.path.join("accounts.json")).unwrap();
+        assert!(fixture
+            .service
+            .store_add(
+                &json!({"provider":"gitlab","token":"synthetic-only","storage":"session"}),
+                &json!({"userId":"fixture"})
+            )
+            .is_err());
+        assert!(fixture
+            .service
+            .store_remove("removed-by-new-runtime")
+            .is_err());
+        assert!(fixture
+            .service
+            .store_update_profile("fixture", &json!({"name":"Late profile"}))
+            .is_err());
+        assert!(fixture
+            .service
+            .store_update_settings(&json!({"hideOwnActivity":true}))
+            .is_err());
+        fixture.service.start();
+        assert!(!fixture.service.running.load(Ordering::SeqCst));
+        assert!(fixture.service.stopped.load(Ordering::SeqCst));
+        assert_eq!(
+            std::fs::read(fixture.path.join("accounts.json")).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -1932,7 +2372,10 @@ mod tests {
         });
         let id = f.account("gitlab");
         f.service.refresh(0);
-        assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["nextRetryAt"],
+            json!(91_000)
+        );
         assert!(f
             .service
             .retry_account(&id)
@@ -2303,6 +2746,580 @@ mod tests {
             .ticket_context(&json!({"key":"DEMO-2"}))
             .unwrap_err()
             .contains("재시도"));
+    }
+
+    #[test]
+    fn bounded_detail_followup_resolves_ninth_arrival_without_refetching_feed_or_flooding_alerts() {
+        let (f, trace, _) = detail_fixture(plain_comment);
+        f.service.refresh(0);
+        trace.comments(20);
+        f.service.refresh(0);
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(trace.profile_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 16);
+        let snapshot = f.service.snapshot();
+        assert_eq!(array(&snapshot["notifications"]).len(), 16);
+        assert!(array(&snapshot["notifications"])
+            .iter()
+            .any(|item| item["id"] == "9"));
+        assert_eq!(arrivals(&f).len(), 16);
+        let events = f.events.lock().unwrap();
+        let groups = events
+            .iter()
+            .filter(|(event, _)| event == "new-notifications")
+            .map(|(_, items)| array(items).len())
+            .collect::<Vec<_>>();
+        assert_eq!(groups, [1, 15]);
+        assert_eq!(
+            f.clock.load(Ordering::SeqCst),
+            1000,
+            "No 30-second tick or retry was needed"
+        );
+    }
+
+    #[test]
+    fn first_comment_publishes_before_next_slow_detail_and_read_does_not_wait_or_roll_back() {
+        let gate = Arc::new(Gate::default());
+        let blocked = gate.clone();
+        let (f, trace, id) = detail_fixture(move |comment| {
+            if comment == 2 {
+                blocked.enter();
+            }
+            plain_comment(comment)
+        });
+        f.service.refresh(0);
+        trace.comments(3);
+        let service = f.service.clone();
+        let task = thread::spawn(move || service.refresh(0));
+        gate.wait(1);
+        let snapshot = f.service.snapshot();
+        assert_eq!(array(&snapshot["notifications"]).len(), 1);
+        assert_eq!(snapshot["notifications"][0]["id"], "1");
+        assert_eq!(snapshot["accounts"][0]["syncing"], false);
+        assert_eq!(arrivals(&f).len(), 1);
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":["2"],"read":true}))
+            .unwrap();
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(
+            arrivals(&f)
+                .iter()
+                .map(|item| text(item, "id"))
+                .collect::<Vec<_>>(),
+            ["1", "3"]
+        );
+        assert_eq!(
+            f.service.state.lock().unwrap().notifications[&id]
+                .feed
+                .items
+                .iter()
+                .find(|item| item["id"] == "2")
+                .unwrap()["read"],
+            true
+        );
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn overlapping_poll_and_older_page_coalesce_comment_http_without_losing_current_bodies_or_alerts(
+    ) {
+        let gate = Arc::new(Gate::default());
+        let blocked = gate.clone();
+        let (f, trace, id) = detail_fixture(move |comment| {
+            if comment == 3 {
+                blocked.enter();
+            }
+            plain_comment(comment)
+        });
+        f.service.refresh(0);
+        trace.comments(4);
+        let service = f.service.clone();
+        let task = thread::spawn(move || service.refresh(0));
+        gate.wait(1);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(arrivals(&f).len(), 1);
+        f.service.refresh(0);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            arrivals(&f)
+                .iter()
+                .map(|item| text(item, "id"))
+                .collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+        f.service
+            .state
+            .lock()
+            .unwrap()
+            .notifications
+            .get_mut(&id)
+            .unwrap()
+            .feed
+            .continuation = json!({"after":"older"});
+        f.service.load_older(&id).unwrap();
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 3);
+        gate.release();
+        task.join().unwrap();
+        let emitted = arrivals(&f);
+        assert_eq!(
+            emitted
+                .iter()
+                .map(|item| text(item, "id"))
+                .collect::<Vec<_>>(),
+            ["1", "2", "3", "4"]
+        );
+        assert_eq!(array(&f.service.snapshot()["notifications"]).len(), 4);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn older_page_commit_preserves_body_resolved_during_its_network_wait() {
+        let second = Arc::new(Gate::default());
+        let third = Arc::new(Gate::default());
+        let (blocked_second, blocked_third) = (second.clone(), third.clone());
+        let (f, trace, id) = detail_fixture(move |comment| {
+            if comment == 2 {
+                blocked_second.enter();
+            }
+            if comment == 3 {
+                blocked_third.enter();
+            }
+            plain_comment(comment)
+        });
+        f.service.refresh(0);
+        trace.comments(4);
+        let service = f.service.clone();
+        let poll = thread::spawn(move || service.refresh(0));
+        second.wait(1);
+        f.service
+            .state
+            .lock()
+            .unwrap()
+            .notifications
+            .get_mut(&id)
+            .unwrap()
+            .feed
+            .continuation = json!({"after":"older"});
+        let older_gate = Arc::new(Gate::default());
+        *trace.older_gate.lock().unwrap() = Some(older_gate.clone());
+        let service = f.service.clone();
+        let account_id = id.clone();
+        let older = thread::spawn(move || service.load_older(&account_id).unwrap());
+        older_gate.wait(1);
+        second.release();
+        third.wait(1);
+        older_gate.release();
+        older.join().unwrap();
+        let snapshot = f.service.snapshot();
+        assert!(array(&snapshot["notifications"])
+            .iter()
+            .any(|item| item["id"] == "2" && item["commentText"] == "정상 합성 댓글"));
+        third.release();
+        poll.join().unwrap();
+        assert_eq!(
+            arrivals(&f).iter().filter(|item| item["id"] == "2").count(),
+            1
+        );
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn active_comment_owner_adopts_new_pending_ids_from_a_coalesced_poll() {
+        let gate = Arc::new(Gate::default());
+        let blocked = gate.clone();
+        let (f, trace, _) = detail_fixture(move |comment| {
+            if comment == 2 {
+                blocked.enter();
+            }
+            plain_comment(comment)
+        });
+        f.service.refresh(0);
+        trace.comments(2);
+        let service = f.service.clone();
+        let poll = thread::spawn(move || service.refresh(0));
+        gate.wait(1);
+        trace.comments(3);
+        f.service.refresh(0);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 2);
+        gate.release();
+        poll.join().unwrap();
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(array(&f.service.snapshot()["notifications"]).len(), 3);
+        assert_eq!(
+            arrivals(&f).iter().filter(|item| item["id"] == "3").count(),
+            1
+        );
+        assert_eq!(f.clock.load(Ordering::SeqCst), 1000);
+    }
+
+    #[test]
+    fn detail_worker_cancels_after_inflight_response_for_stop_offline_rules_and_account_removal() {
+        for cancellation in ["stop", "offline", "rules", "account"] {
+            let gate = Arc::new(Gate::default());
+            let blocked = gate.clone();
+            let (f, trace, id) = detail_fixture(move |comment| {
+                if comment == 2 {
+                    blocked.enter();
+                }
+                plain_comment(comment)
+            });
+            f.service.refresh(0);
+            trace.comments(5);
+            let service = f.service.clone();
+            let task = thread::spawn(move || service.refresh(0));
+            gate.wait(1);
+            match cancellation {
+                "stop" => f.service.stop(),
+                "offline" => f.service.set_online(false, false),
+                "rules" => {
+                    f.service
+                        .dispatch("settings", json!({"notificationRules":[]}))
+                        .unwrap();
+                }
+                "account" => {
+                    f.service.remove_account(&id).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            gate.release();
+            task.join().unwrap();
+            assert_eq!(
+                trace.body_calls.load(Ordering::SeqCst),
+                2,
+                "{cancellation}: no further HTTP after invalidation"
+            );
+            assert_eq!(arrivals(&f).len(), 1, "{cancellation}");
+        }
+    }
+
+    #[test]
+    fn final_comment_digest_rechecks_current_read_rules_and_notification_reference() {
+        for change in ["read", "rules", "reference", "removed"] {
+            let gate = Arc::new(Gate::default());
+            let blocked = gate.clone();
+            let (f, trace, id) = detail_fixture(move |comment| {
+                if comment == 3 {
+                    blocked.enter();
+                }
+                Ok(
+                    json!({"id":comment.to_string(),"body":"차단 주체 mentioned this issue in a commit of Sample / App:\n\nfix(example): 합성 변경"}),
+                )
+            });
+            f.service.refresh(0);
+            trace.comments(3);
+            let service = f.service.clone();
+            let task = thread::spawn(move || service.refresh(0));
+            gate.wait(1);
+            assert_eq!(arrivals(&f).len(), 1);
+            match change {
+                "read" => {
+                    f.service
+                        .mark_read(&json!({"accountId":id,"ids":["2","3"],"read":true}))
+                        .unwrap();
+                }
+                "rules" => {
+                    let mut rules = rules::default_rules();
+                    rules[1]["actorFilter"] = json!({"mode":"blocklist","names":["차단 주체"]});
+                    f.service
+                        .dispatch("settings", json!({"notificationRules":rules}))
+                        .unwrap();
+                }
+                "reference" => {
+                    let mut state = f.service.state.lock().unwrap();
+                    for item in state
+                        .notifications
+                        .get_mut(&id)
+                        .unwrap()
+                        .feed
+                        .items
+                        .iter_mut()
+                        .filter(|item| item["id"] != "1")
+                    {
+                        item["url"] = json!(
+                            "https://nuuainc.atlassian.net/browse/DEMO-1?focusedCommentId=99"
+                        );
+                        item.as_object_mut().unwrap().remove("commentText");
+                    }
+                }
+                "removed" => {
+                    f.service
+                        .state
+                        .lock()
+                        .unwrap()
+                        .notifications
+                        .get_mut(&id)
+                        .unwrap()
+                        .feed
+                        .items
+                        .retain(|item| item["id"] == "1");
+                }
+                _ => unreachable!(),
+            }
+            gate.release();
+            task.join().unwrap();
+            assert_eq!(
+                arrivals(&f).len(),
+                1,
+                "{change}: no stale digest or body result"
+            );
+        }
+    }
+
+    #[test]
+    fn comment_templates_and_actor_filters_resolve_before_inbox_and_desktop_arrivals() {
+        let stage = Arc::new(AtomicU64::new(0));
+        let supplied = stage.clone();
+        let f = Fixture::new(move |request| {
+            let stage = supplied.load(Ordering::SeqCst);
+            match text(&request, "method") {
+                "notifications" => {
+                    let mut items = vec![comment_item(&request, "baseline", 1, false)];
+                    if stage > 0 {
+                        items.extend([
+                            comment_item(&request, "blocked", 2, false),
+                            comment_item(&request, "allowed", 3, false),
+                            item(&request, "ordinary", false),
+                        ]);
+                    }
+                    ok(json!({"items":items}))
+                }
+                "enrichNotificationComments" => {
+                    let mut items = array(&request["items"]);
+                    if stage == 1 {
+                        for item in items.iter_mut().filter(|item| item["id"] == "blocked") {
+                            item["commentText"] = json!("");
+                            item["commentTextUnavailable"] = json!(true);
+                        }
+                    }
+                    if stage >= 2 {
+                        for item in items.iter_mut().filter(|item| item["id"] != "ordinary") {
+                            let actor = if item["id"] == "blocked" {
+                                "차단 주체"
+                            } else {
+                                "허용 주체"
+                            };
+                            item["commentText"] = json!(format!(
+                                "{actor} mentioned this issue in a commit of Sample / App on branch fix/DEMO-1:\n\nfix(example): 합성 변경"
+                            ));
+                            item["commentTextUnavailable"] = json!(false);
+                        }
+                    }
+                    ok(json!(items))
+                }
+                _ => default_response(&request),
+            }
+        });
+        let id = f.account("atlassian");
+        let mut rules = rules::default_rules();
+        rules[1]["actorFilter"] = json!({"mode":"blocklist","names":["차단 주체"]});
+        f.service
+            .dispatch(
+                "settings",
+                json!({"hideOwnActivity":false,"notificationRules":rules}),
+            )
+            .unwrap();
+        f.service.refresh(0);
+        assert_eq!(f.service.snapshot()["notifications"], json!([]));
+        assert!(arrivals(&f).is_empty());
+        assert!(f.service.state.lock().unwrap().notifications[&id]
+            .pending_arrivals
+            .is_empty());
+
+        stage.store(1, Ordering::SeqCst);
+        f.service.refresh(0);
+        assert_eq!(
+            f.service.snapshot()["notifications"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(f.service.snapshot()["notifications"][0]["id"], "ordinary");
+        assert_eq!(
+            arrivals(&f)
+                .iter()
+                .map(|item| text(item, "id"))
+                .collect::<Vec<_>>(),
+            ["ordinary"]
+        );
+        {
+            let state = f.service.state.lock().unwrap();
+            assert_eq!(state.notifications[&id].feed.items.len(), 4);
+            assert_eq!(state.notifications[&id].pending_arrivals.len(), 2);
+        }
+
+        stage.store(2, Ordering::SeqCst);
+        f.service.refresh(0);
+        let snapshot = f.service.snapshot();
+        assert_eq!(snapshot["notifications"].as_array().unwrap().len(), 3);
+        assert!(!array(&snapshot["notifications"])
+            .iter()
+            .any(|item| item["id"] == "blocked"));
+        let emitted = arrivals(&f);
+        assert_eq!(
+            emitted
+                .iter()
+                .map(|item| text(item, "id"))
+                .collect::<Vec<_>>(),
+            ["ordinary", "allowed"]
+        );
+        assert!(text(&emitted[1], "title").contains("허용 주체님이 커밋에서"));
+        assert!(f.service.state.lock().unwrap().notifications[&id]
+            .pending_arrivals
+            .is_empty());
+        f.service.refresh(0);
+        assert_eq!(arrivals(&f), emitted);
+    }
+
+    #[test]
+    fn pending_comment_arrivals_survive_detail_failures_and_release_confirmed_empty_bodies_once() {
+        let stage = Arc::new(AtomicU64::new(0));
+        let supplied = stage.clone();
+        let f = Fixture::new(move |request| {
+            let stage = supplied.load(Ordering::SeqCst);
+            match text(&request, "method") {
+                "notifications" => ok(
+                    json!({"items":if stage == 0 {vec![]} else {vec![comment_item(&request,"one",1,false)]}}),
+                ),
+                "enrichNotificationComments" => {
+                    if stage == 2 {
+                        return error("detail transport failed", Some(503), Some(90_000));
+                    }
+                    let mut items = array(&request["items"]);
+                    if stage == 3 || stage >= 5 {
+                        for item in &mut items {
+                            item["commentText"] = json!("");
+                            item["commentTextUnavailable"] = json!(stage == 3);
+                        }
+                    }
+                    ok(json!(items))
+                }
+                _ => default_response(&request),
+            }
+        });
+        let id = f.account("atlassian");
+        for current in 0..=2 {
+            stage.store(current, Ordering::SeqCst);
+            f.service.refresh(0);
+            assert!(arrivals(&f).is_empty());
+            assert_eq!(f.service.snapshot()["notifications"], json!([]));
+        }
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["nextRetryAt"],
+            Value::Null
+        );
+        assert_eq!(
+            f.service.state.lock().unwrap().notifications[&id]
+                .pending_arrivals
+                .len(),
+            1
+        );
+        f.advance(90_000);
+        // A negative-cache response and a later budget/backoff miss must both
+        // retain the unavailable marker rather than classify it as empty text.
+        for current in [3, 4] {
+            stage.store(current, Ordering::SeqCst);
+            f.service.refresh(0);
+            assert_eq!(f.service.snapshot()["notifications"], json!([]));
+            assert!(arrivals(&f).is_empty());
+            assert_eq!(
+                f.service.state.lock().unwrap().notifications[&id]
+                    .feed
+                    .items[0]["commentTextUnavailable"],
+                true
+            );
+        }
+        stage.store(5, Ordering::SeqCst);
+        f.service.refresh(0);
+        assert_eq!(arrivals(&f).len(), 1);
+        assert_eq!(arrivals(&f)[0]["title"], "댓글을 추가했습니다");
+        assert_eq!(
+            f.service.snapshot()["notifications"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        f.service.refresh(0);
+        assert_eq!(arrivals(&f).len(), 1);
+    }
+
+    #[test]
+    fn deferred_arrivals_do_not_escape_after_read_removal_or_comment_identity_change() {
+        for outcome in ["read", "removed", "different-comment", "disabled-rules"] {
+            let stage = Arc::new(AtomicU64::new(0));
+            let supplied = stage.clone();
+            let f = Fixture::new(move |request| {
+                let stage = supplied.load(Ordering::SeqCst);
+                match text(&request, "method") {
+                    "notifications" => {
+                        let items = if stage == 0 || (stage == 2 && outcome == "removed") {
+                            vec![]
+                        } else {
+                            vec![comment_item(
+                                &request,
+                                "one",
+                                if stage == 2 && outcome == "different-comment" {
+                                    2
+                                } else {
+                                    1
+                                },
+                                stage == 2 && outcome == "read",
+                            )]
+                        };
+                        ok(json!({"items":items}))
+                    }
+                    "enrichNotificationComments" => {
+                        let mut items = array(&request["items"]);
+                        if stage == 2 {
+                            for item in &mut items {
+                                item["commentText"] = json!("일반 댓글");
+                            }
+                        }
+                        ok(json!(items))
+                    }
+                    _ => default_response(&request),
+                }
+            });
+            let id = f.account("atlassian");
+            f.service.refresh(0);
+            stage.store(1, Ordering::SeqCst);
+            f.service.refresh(0);
+            assert_eq!(f.service.snapshot()["notifications"], json!([]));
+            assert!(arrivals(&f).is_empty());
+            if outcome == "disabled-rules" {
+                f.service
+                    .dispatch("settings", json!({"notificationRules":[]}))
+                    .unwrap();
+                assert_eq!(
+                    f.service.snapshot()["notifications"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                // A settings edit exposes raw inbox data without itself sending alerts.
+                assert!(arrivals(&f).is_empty());
+            }
+            stage.store(2, Ordering::SeqCst);
+            f.service.refresh(0);
+            assert_eq!(
+                arrivals(&f).len(),
+                usize::from(outcome == "disabled-rules"),
+                "{outcome}"
+            );
+            assert!(f.service.state.lock().unwrap().notifications[&id]
+                .pending_arrivals
+                .is_empty());
+            f.service.refresh(0);
+            assert_eq!(
+                arrivals(&f).len(),
+                usize::from(outcome == "disabled-rules"),
+                "{outcome}"
+            );
+        }
     }
 
     #[test]
