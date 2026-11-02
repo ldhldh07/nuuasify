@@ -172,6 +172,7 @@ impl Fixture {
             server: Mutex::new(None),
             sequence: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
+            test_bin: Some(directory.join("test-bin")),
         });
         Self {
             runtime,
@@ -308,7 +309,10 @@ fn stopped_runtime_drops_inflight_events_and_releases_pending_native_requests() 
     thread::sleep(Duration::from_millis(50));
     f.runtime.emit("late", Value::Null);
     assert_eq!(f.events.lock().unwrap().len(), before);
-    assert!(tauri::async_runtime::block_on(f.runtime.request("show", json!([]))).is_err());
+    assert!(tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(f.runtime.request("show", json!([])))
+        .is_err());
 
     let f = Fixture::new(false, false);
     for url in [
@@ -381,12 +385,14 @@ fn context_fixture(document: Value, source_error: bool) -> Fixture {
     fixture
 }
 fn activity(fixture: &Fixture) -> Value {
-    tauri::async_runtime::block_on(
-        fixture
-            .runtime
-            .request("ticket-context", json!([{"key":"DEMO-1"}])),
-    )
-    .unwrap()
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(
+            fixture
+                .runtime
+                .request("ticket-context", json!([{"key":"DEMO-1"}])),
+        )
+        .unwrap()
 }
 fn keys_are(value: &Value, keys: &[&str]) {
     let actual: std::collections::BTreeSet<_> = value
@@ -402,7 +408,10 @@ fn keys_are(value: &Value, keys: &[&str]) {
 fn full_context_filters_sites_projects_and_products_and_whitelists_external_content() {
     let f = context_fixture(context_document(), false);
     f.runtime.service.refresh(0);
-    let full = f.runtime.full_context(&json!({"key":"demo-1"})).unwrap();
+    let full = f
+        .runtime
+        .request_blocking("full-context", json!([{"key":"demo-1"}]))
+        .unwrap();
     keys_are(
         &full,
         &[
@@ -576,12 +585,34 @@ fn source_failure_is_partial_without_staleness_and_missing_issue_errors_are_shar
         .runtime
         .full_context(&json!({"key":"DEMO-1"}))
         .unwrap_err();
-    let ui_error = tauri::async_runtime::block_on(
-        missing
-            .runtime
-            .request("ticket-context", json!([{"key":"DEMO-1"}])),
-    )
-    .unwrap_err();
+    let ui_error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(
+            missing
+                .runtime
+                .request("ticket-context", json!([{"key":"DEMO-1"}])),
+        )
+        .unwrap_err();
     assert_eq!(cli_error, "상세 티켓을 구성하지 못했어요.");
     assert_eq!(ui_error, cli_error);
+}
+
+#[test]
+fn native_replies_bypass_saturated_ordinary_request_slots() {
+    let fixture = Fixture::new(false, false);
+    let runtime = fixture.runtime.clone();
+    let operation = thread::spawn(move || runtime.open_external("https://example.invalid/fixture"));
+    until(|| fixture.runtime.has_native_request(1));
+    fixture.runtime.active_requests.store(64, Ordering::Release);
+    assert!(fixture
+        .runtime
+        .request_blocking("state", json!([]))
+        .is_err());
+    assert!(fixture
+        .runtime
+        .request_blocking("native-result", json!([{"id":1,"ok":true,"value":null}]))
+        .is_ok());
+    assert_eq!(fixture.runtime.active_requests.load(Ordering::Acquire), 64);
+    fixture.runtime.active_requests.store(0, Ordering::Release);
+    assert!(operation.join().unwrap().is_ok());
 }

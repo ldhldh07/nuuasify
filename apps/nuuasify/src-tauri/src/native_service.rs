@@ -133,6 +133,7 @@ pub struct NativeService {
     now: Clock,
     state: Mutex<State>,
     publication: Mutex<()>,
+    persistence: Mutex<()>,
     running: AtomicBool,
     stopped: AtomicBool,
     poll_generation: AtomicU64,
@@ -170,6 +171,7 @@ impl NativeService {
             now,
             state: Mutex::new(State::default()),
             publication: Mutex::new(()),
+            persistence: Mutex::new(()),
             running: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             poll_generation: AtomicU64::new(0),
@@ -183,19 +185,29 @@ impl NativeService {
         crate::account_store::credentials(&self.store, id)
     }
     fn store_add(&self, input: &Value, profile: &Value) -> Result<String, String> {
-        crate::account_store::add(&self.store, input, profile)
+        self.with_store_write(|| crate::account_store::add(&self.store, input, profile))
     }
     fn store_remove(&self, id: &str) -> Result<(), String> {
-        self.store.lock().unwrap().remove(id)
+        self.with_store_write(|| self.store.lock().unwrap().remove(id))
     }
     fn store_update_profile(&self, id: &str, profile: &Value) -> Result<(), String> {
-        self.store.lock().unwrap().update_profile(id, profile)
+        self.with_store_write(|| self.store.lock().unwrap().update_profile(id, profile))
     }
     fn store_settings(&self) -> Value {
         self.store.lock().unwrap().settings()
     }
     fn store_update_settings(&self, patch: &Value) -> Result<Value, String> {
-        self.store.lock().unwrap().update_settings(patch)
+        self.with_store_write(|| self.store.lock().unwrap().update_settings(patch))
+    }
+    fn with_store_write<T>(&self, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        // A service worker can outlive its Runtime/CLI lease. Serialize the
+        // persisted mutation with stop so that worker can never commit an old
+        // AccountStore snapshot after another runtime opens this profile.
+        let _guard = self.persistence.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err("앱이 종료 중이에요.".into());
+        }
+        write()
     }
     fn account_exists(&self, id: &str) -> bool {
         self.store_accounts().iter().any(|a| a["id"] == id)
@@ -305,10 +317,10 @@ impl NativeService {
         }
     }
     pub fn start(self: &Arc<Self>) {
-        if self.running.swap(true, Ordering::SeqCst) {
+        let _guard = self.persistence.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) || self.running.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.stopped.store(false, Ordering::SeqCst);
         let generation = self.poll_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || loop {
@@ -380,6 +392,7 @@ impl NativeService {
         }
     }
     pub fn stop(&self) {
+        let _write_guard = self.persistence.lock().unwrap();
         let _guard = self.wake.0.lock().unwrap();
         self.running.store(false, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
@@ -1667,6 +1680,43 @@ mod tests {
             self.state.lock().unwrap().1 = true;
             self.changed.notify_all();
         }
+    }
+
+    #[test]
+    fn stopped_services_reject_every_persisted_mutator_and_cannot_restart() {
+        let fixture = Fixture::new(|request| default_response(&request));
+        fixture.service.stop();
+        let mut replacement = AccountStore::new(fixture.path.clone()).unwrap();
+        replacement
+            .update_settings(&json!({"hideOwnActivity":false}))
+            .unwrap();
+        let before = std::fs::read(fixture.path.join("accounts.json")).unwrap();
+        assert!(fixture
+            .service
+            .store_add(
+                &json!({"provider":"gitlab","token":"synthetic-only","storage":"session"}),
+                &json!({"userId":"fixture"})
+            )
+            .is_err());
+        assert!(fixture
+            .service
+            .store_remove("removed-by-new-runtime")
+            .is_err());
+        assert!(fixture
+            .service
+            .store_update_profile("fixture", &json!({"name":"Late profile"}))
+            .is_err());
+        assert!(fixture
+            .service
+            .store_update_settings(&json!({"hideOwnActivity":true}))
+            .is_err());
+        fixture.service.start();
+        assert!(!fixture.service.running.load(Ordering::SeqCst));
+        assert!(fixture.service.stopped.load(Ordering::SeqCst));
+        assert_eq!(
+            std::fs::read(fixture.path.join("accounts.json")).unwrap(),
+            before
+        );
     }
 
     #[test]

@@ -37,6 +37,9 @@ pub fn resolve_directory() -> Result<PathBuf, String> {
     if let Ok(directory) = crate::test_directory() {
         return Ok(directory);
     }
+    resolve_production_directory()
+}
+pub fn resolve_production_directory() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("사용자 폴더를 찾지 못했어요.")?;
     let app_data = PathBuf::from(home).join("Library/Application Support");
     let directory = app_data.join("nuuasify");

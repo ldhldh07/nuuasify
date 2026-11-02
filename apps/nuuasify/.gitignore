@@ -27,6 +27,7 @@ credentials.json
 
 # Locally compiled universal Node-API module
 native/*.node
+native/build/
 
 # Tauri build inputs, downloaded tools and Rust output
 .tauri-ui/

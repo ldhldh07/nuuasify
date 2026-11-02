@@ -4,10 +4,11 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        io::AsRawFd,
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
@@ -287,6 +288,9 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
 }
 
 pub struct Server {
+    // This persistent file must never be unlinked: all process generations must
+    // contend on the same inode, including concurrent stale-socket recovery.
+    _lease: fs::File,
     stopped: Arc<AtomicBool>,
     socket: PathBuf,
     inode: u64,
@@ -303,6 +307,32 @@ impl Server {
         let m = fs::symlink_metadata(parent).map_err(|_| "CLI 소켓 폴더를 확인하지 못했어요.")?;
         if !m.is_dir() || m.uid() != unsafe { libc::getuid() } || m.mode() & 0o077 != 0 {
             return Err("CLI 소켓 폴더는 현재 사용자만 접근할 수 있어야 해요.".into());
+        }
+        let lease_path = socket.with_extension("lock");
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&lease_path)
+            .map_err(|_| "CLI 실행 잠금 파일을 확인하지 못했어요.")?;
+        let metadata = lease
+            .metadata()
+            .map_err(|_| "CLI 실행 잠금을 확인하지 못했어요.")?;
+        if !metadata.is_file()
+            || metadata.uid() != unsafe { libc::getuid() }
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+            || !fs::symlink_metadata(&lease_path).is_ok_and(|path| {
+                path.is_file() && path.ino() == metadata.ino() && path.dev() == metadata.dev()
+            })
+        {
+            return Err("CLI 실행 잠금은 현재 사용자 전용 파일이어야 해요.".into());
+        }
+        if unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err("CLI 서버가 이미 실행 중이거나 실행 잠금을 얻지 못했어요.".into());
         }
         if let Ok(m) = fs::symlink_metadata(&socket) {
             if !m.file_type().is_socket() || m.uid() != unsafe { libc::getuid() } {
@@ -369,6 +399,7 @@ impl Server {
             }
         });
         Ok(Self {
+            _lease: lease,
             stopped,
             socket,
             inode,
