@@ -1,0 +1,437 @@
+{
+  "date": "2026-11-02",
+  "machine": {
+    "model": "Mac14,7",
+    "soc": "Apple M2",
+    "physicalMemoryBytes": 17179869184,
+    "osVersion": "26.7.2",
+    "architecture": "arm64"
+  },
+  "metric": "macOS footprint multi-process total footprint, bytes",
+  "order": [
+    "Electron",
+    "Tauri",
+    "Tauri",
+    "Electron"
+  ],
+  "conditions": {
+    "accounts": 2,
+    "providers": [
+      "atlassian",
+      "gitlab"
+    ],
+    "warmupSeconds": 40,
+    "settleSecondsPerPhase": 5,
+    "samplesPerPhasePerLaunch": 10,
+    "delayAfterEachSampleSeconds": 1,
+    "sampleToolAndScanTimeAdditional": true,
+    "profiles": "identical baseline copied locally on the company Mac; notifications disabled in copies; no fixture; copies removed after full process shutdown",
+    "network": "live company APIs; normal 30-second poll; no manual refresh during measurements",
+    "attribution": "nonzero resource and jetsam coalition IDs match anchor app; exact bundle or verified Apple WebKit/Metal/AudioToolbox helper paths; launcher coalition excluded; same membership before and after each sample"
+  },
+  "versions": {
+    "Electron": {
+      "binarySha256": "a4da84fd0f8049f3d6df86de8088523863cb264c8b8f8a22d13b0e0ec6cd1f86",
+      "version": "0.12.24",
+      "sourceCommit": "d5f5835117a24ec93d8953a488b61945f20af9cc"
+    },
+    "Tauri": {
+      "binarySha256": "37cffea79162c95cb6437a5ee5d49a866e794e0ac7bc926aa2276056f22c4d97",
+      "version": "0.12.24",
+      "sourceCommit": "c5f6380bdc15613e086466348859826854c6df42"
+    }
+  },
+  "runs": [
+    {
+      "runtime": "Electron",
+      "trial": 1,
+      "phases": [
+        {
+          "state": "hidden",
+          "notifications": 551,
+          "unread": 42,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "MTLCompilerService",
+            "nuuasify",
+            "nuuasify Helper",
+            "nuuasify Helper (Renderer)"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            158848496,
+            158848496,
+            158815728,
+            158815728,
+            158815728,
+            158815728,
+            158832112,
+            158832112,
+            158832112,
+            158832112
+          ],
+          "secondsSinceLaunch": [
+            45.685,
+            46.941,
+            48.23,
+            49.493,
+            50.759,
+            52.037,
+            53.337,
+            54.588,
+            56.083,
+            57.325
+          ]
+        },
+        {
+          "state": "visible",
+          "notifications": 544,
+          "unread": 35,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "MTLCompilerService",
+            "nuuasify",
+            "nuuasify Helper",
+            "nuuasify Helper (Renderer)"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            167941616,
+            164419056,
+            193877488,
+            180344304,
+            168433136,
+            168236528,
+            168220144,
+            167089648,
+            167859696,
+            168449520
+          ],
+          "secondsSinceLaunch": [
+            63.915,
+            65.289,
+            66.55,
+            67.825,
+            69.083,
+            70.34,
+            71.606,
+            72.999,
+            74.695,
+            76.054
+          ]
+        }
+      ]
+    },
+    {
+      "runtime": "Tauri",
+      "trial": 2,
+      "phases": [
+        {
+          "state": "hidden",
+          "notifications": 551,
+          "unread": 42,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "com.apple.WebKit.GPU",
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.audio.SandboxHelper",
+            "nuuasify"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            98192912,
+            97521168,
+            92868112,
+            92999184,
+            92982800,
+            92966416,
+            92966416,
+            92851728,
+            92851728,
+            92851728
+          ],
+          "secondsSinceLaunch": [
+            45.425,
+            46.712,
+            47.996,
+            49.378,
+            50.75,
+            52.058,
+            53.344,
+            54.596,
+            55.881,
+            57.109
+          ]
+        },
+        {
+          "state": "visible",
+          "notifications": 544,
+          "unread": 35,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "com.apple.WebKit.GPU",
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.audio.SandboxHelper",
+            "nuuasify"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            139152936,
+            126717480,
+            126996008,
+            149294632,
+            138104360,
+            134843944,
+            131452456,
+            134008360,
+            133877288,
+            133123624
+          ],
+          "secondsSinceLaunch": [
+            63.416,
+            64.629,
+            65.917,
+            67.12,
+            68.336,
+            69.561,
+            70.827,
+            72.077,
+            73.397,
+            74.667
+          ]
+        }
+      ]
+    },
+    {
+      "runtime": "Tauri",
+      "trial": 3,
+      "phases": [
+        {
+          "state": "hidden",
+          "notifications": 552,
+          "unread": 43,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "com.apple.WebKit.GPU",
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.audio.SandboxHelper",
+            "nuuasify"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            105942544,
+            105942544,
+            105942544,
+            105942544,
+            106237456,
+            106253840,
+            106253840,
+            106253840,
+            106270224,
+            106270224
+          ],
+          "secondsSinceLaunch": [
+            45.439,
+            46.696,
+            47.95,
+            49.156,
+            50.352,
+            51.59,
+            52.895,
+            54.091,
+            55.36,
+            56.595
+          ]
+        },
+        {
+          "state": "visible",
+          "notifications": 545,
+          "unread": 36,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "com.apple.WebKit.GPU",
+            "com.apple.WebKit.Networking",
+            "com.apple.WebKit.WebContent",
+            "com.apple.audio.SandboxHelper",
+            "nuuasify"
+          ],
+          "processCounts": [
+            5
+          ],
+          "footprintBytes": [
+            136138280,
+            160353832,
+            147148328,
+            129764904,
+            125947432,
+            123637288,
+            119623208,
+            119574056,
+            119901736,
+            120278568
+          ],
+          "secondsSinceLaunch": [
+            62.946,
+            64.32,
+            65.767,
+            67.208,
+            68.468,
+            70.019,
+            71.226,
+            72.639,
+            73.934,
+            75.191
+          ]
+        }
+      ]
+    },
+    {
+      "runtime": "Electron",
+      "trial": 4,
+      "phases": [
+        {
+          "state": "hidden",
+          "notifications": 554,
+          "unread": 45,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "nuuasify",
+            "nuuasify Helper",
+            "nuuasify Helper (Renderer)"
+          ],
+          "processCounts": [
+            4
+          ],
+          "footprintBytes": [
+            147280912,
+            147264528,
+            147280912,
+            147280912,
+            147182608,
+            147182608,
+            147182608,
+            147231760,
+            147231760,
+            147231760
+          ],
+          "secondsSinceLaunch": [
+            45.553,
+            46.952,
+            48.219,
+            49.468,
+            50.738,
+            51.972,
+            53.239,
+            54.513,
+            55.779,
+            57.055
+          ]
+        },
+        {
+          "state": "visible",
+          "notifications": 547,
+          "unread": 38,
+          "accountsHealthy": true,
+          "serverWait": false,
+          "processNames": [
+            "nuuasify",
+            "nuuasify Helper",
+            "nuuasify Helper (Renderer)"
+          ],
+          "processCounts": [
+            4
+          ],
+          "footprintBytes": [
+            178656272,
+            155423760,
+            182801448,
+            170169384,
+            156652584,
+            159863848,
+            159552552,
+            157684776,
+            158045224,
+            158569512
+          ],
+          "secondsSinceLaunch": [
+            63.686,
+            64.932,
+            66.196,
+            67.455,
+            68.708,
+            69.974,
+            71.233,
+            72.471,
+            73.738,
+            75.004
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "hidden": {
+      "Electron": {
+        "samples": 20,
+        "medianBytes": 153048320.0,
+        "minBytes": 147182608,
+        "maxBytes": 158848496
+      },
+      "Tauri": {
+        "samples": 20,
+        "medianBytes": 102067728.0,
+        "minBytes": 92851728,
+        "maxBytes": 106270224
+      },
+      "reductionPercent": 33.3101284613905
+    },
+    "visible": {
+      "Electron": {
+        "samples": 20,
+        "medianBytes": 167900656.0,
+        "minBytes": 155423760,
+        "maxBytes": 193877488
+      },
+      "Tauri": {
+        "samples": 20,
+        "medianBytes": 132288040.0,
+        "minBytes": 119574056,
+        "maxBytes": 160353832
+      },
+      "reductionPercent": 21.210528206631906
+    }
+  },
+  "restoration": {
+    "originalJsonUnchangedBeforeRestore": true,
+    "normalAppRestored": true,
+    "settingsPreserved": true,
+    "encryptedTokensPreserved": true
+  },
+  "limits": [
+    "Two launches per runtime, not twenty independent trials; ongoing user/system activity and OS caches were not isolated.",
+    "Live feeds changed from 544 to 554 visible notifications and 35 to 45 unread during the sequence.",
+    "Cold service caches; this does not measure long-running memory, CPU, startup latency or all framework workloads.",
+    "RSS sums are not used for the result; process membership is a validated diagnostic cohort, not a stable public API contract.",
+    "An initial failed attempt was excluded before any complete trial; a temporary Electron log directory was removed before full shutdown, causing a main-process error dialog. The exact temporary process was terminated, shutdown verification and cleanup ordering were corrected, and all four published trials completed successfully."
+  ]
+}
