@@ -90,6 +90,20 @@ class NotificationService extends EventEmitter {
     return { continuation, includeCommentDetails: rules === undefined || rules.some(rule => rule.enabled !== false) };
   }
 
+  async readNotifications(account, continuation = null, previousItems = []) {
+    const options = this.notificationOptions(continuation);
+    const enrichComments = account.provider === "atlassian" && options.includeCommentDetails
+      && typeof this.providers.enrichNotificationComments === "function";
+    const result = await this.providers.notifications(account, {
+      ...options, includeCommentDetails: options.includeCommentDetails && !enrichComments,
+    });
+    // Fresh comments get the bounded read budget first. Older duplicates keep local read state.
+    const merged = new Map(result.items.map(item => [item.id, item]));
+    for (const item of previousItems) if (continuation || !merged.has(item.id)) merged.set(item.id, item);
+    const items = [...merged.values()];
+    return { ...result, items: enrichComments ? await this.providers.enrichNotificationComments(account, items) : items };
+  }
+
   requestStatus(id) {
     if (!this.requestState.has(id))
       this.requestState.set(id, {
@@ -150,7 +164,7 @@ class NotificationService extends EventEmitter {
         const previous = this.cache.get(id);
         const profileDue =
           !previous?.profileAt || this.now() - previous.profileAt >= 3600000;
-        const result = await this.providers.notifications(account, this.notificationOptions());
+        const result = await this.readNotifications(account, null, previous?.historyLoaded ? previous.items : []);
         const profile = profileDue
           ? await this.providers.profile(account)
           : null;
@@ -160,7 +174,6 @@ class NotificationService extends EventEmitter {
         this.cache.set(id, {
           ...result,
           ...(previous?.historyLoaded ? {
-            items: [...new Map([...previous.items, ...result.items].map(item => [item.id, item])).values()],
             historyLoaded: true, continuation: previous.continuation, truncated: Boolean(previous.continuation),
             olderError: previous.olderError || null,
           } : {}),
@@ -210,10 +223,9 @@ class NotificationService extends EventEmitter {
     previous.olderError = null;
     const task = Promise.resolve().then(async () => {
       try {
-        const result = await this.providers.notifications(account, this.notificationOptions(previous.continuation));
+        const result = await this.readNotifications(account, previous.continuation, previous.items);
         if (this.cache.get(id) !== previous) return;
-        // Existing entries win: duplicate older pages must not undo a local read mutation.
-        this.cache.set(id, { ...previous, items: [...new Map([...result.items, ...previous.items].map(item => [item.id, item])).values()],
+        this.cache.set(id, { ...previous, items: result.items,
           continuation: result.continuation, truncated: Boolean(result.continuation), historyLoaded: true, loadingOlder: false, olderError: null });
         const status = this.requestStatus(id);
         status.failures = 0; status.nextRetryAt = 0; status.rateLimited = false;

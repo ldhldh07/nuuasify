@@ -1,6 +1,7 @@
 "use strict";
 const { createWorkProvider } = require("./work-providers.cjs");
 const { createNotificationFeed } = require("./notification-feed.cjs");
+const { createJiraCommentDetails } = require("./jira-comment-details.cjs");
 
 const COMPANY_HOSTNAME = "nuuainc.atlassian.net";
 const ME_QUERY = `query NuuasifyMe { me { user { accountId name picture } }
@@ -117,7 +118,8 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
   }
 
   const fetchWork = createWorkProvider(request);
-  const fetchNotifications = createNotificationFeed({ request, graphql, routingAri });
+  const enrichNotificationComments = createJiraCommentDetails(request);
+  const fetchNotifications = createNotificationFeed({ request, graphql, routingAri, enrichJiraComments: enrichNotificationComments });
   return {
     async work(account, issueKeys = [], context = {}) {
       if (account.provider === "atlassian" && !account.siteCloudId) {
@@ -148,6 +150,7 @@ function createProviders(fetcher = globalThis.fetch, { onDiagnostic } = {}) {
     },
 
     notifications: fetchNotifications,
+    enrichNotificationComments,
 
     async markRead(account, ids, read) {
       if (account.provider === "atlassian") {

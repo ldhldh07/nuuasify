@@ -432,6 +432,123 @@ test("captured-actor filtering covers snapshots and arrivals without deleting ca
   assert.deepEqual(service.snapshot().notifications.map(item => item.id), ["hidden", "other"]);
 });
 
+test("polls prioritize new comments and finish retained older pages within one shared request budget", async () => {
+  const { createProviders } = require("../providers.cjs");
+  const { defaultNotificationRules } = require("../notification-rules.cjs");
+  const { store, providers } = fixture();
+  const account = { id: "a", provider: "atlassian", baseUrl: "https://home.atlassian.com",
+    siteCloudId: "cloud", siteHostname: "team.atlassian.net" };
+  store.accounts = () => [account];
+  store.credentials = () => account;
+  const node = id => ({ headNotification: { notificationId: id, readState: "UNREAD",
+    timestamp: "2026-01-01T00:00:00Z", content: { type: "jira-issue-comment",
+      message: "Integration user commented", actor: { displayName: "Integration user" },
+      entity: { title: "Ticket", url: `https://team.atlassian.net/browse/DEMO-1?focusedCommentId=${id}` } } } });
+  let reads = 0, newComment = false;
+  const requestedComments = [];
+  const remote = createProviders(async (url, options) => {
+    if (String(url).includes("/comment/")) {
+      reads++;
+      const id = String(url).match(/\d+$/)[0];
+      requestedComments.push(id);
+      return new Response(JSON.stringify({ id,
+        body: `${id === "21" ? "New writer" : "Writer"} mentioned this issue in a commit of Team / App:\n\nfeat(app): Example` }));
+    }
+    const after = Number(JSON.parse(options.body).variables.after || 0);
+    return new Response(JSON.stringify({ data: { notifications: { notificationFeed: {
+      pageInfo: { hasNextPage: after < 10, endCursor: String(after + 1) },
+      nodes: after < 10 ? [...(newComment ? [node("21")] : []),
+        { headNotification: { notificationId: "recent", readState: "READ",
+          content: { message: "Recent", entity: { url: "https://team.atlassian.net/browse/DEMO-2" } } } }]
+        : Array.from({ length: 20 }, (_, i) => node(String(i + 1))),
+    } } } }));
+  });
+  Object.assign(providers, { notifications: remote.notifications,
+    enrichNotificationComments: remote.enrichNotificationComments });
+  const service = new NotificationService(store, providers);
+  const arrivals = [];
+  service.on("new-notifications", items => arrivals.push(...items));
+  await service.refresh();
+  await service.loadOlder("a");
+  assert.equal(reads, 8);
+  assert.equal(service.snapshot().notifications.filter(item => item.commentRuleId).length, 8);
+  const original = service.cache.get("a").items.find(item => item.id === "12");
+  await service.markRead("a", ["12"]);
+  const rules = defaultNotificationRules();
+  rules[1].actorFilter = { mode: "blocklist", names: ["New writer"] };
+  service.updateSettings({ notificationRules: rules });
+  newComment = true;
+  await service.refresh();
+  assert.equal(reads, 16);
+  assert.equal(requestedComments[8], "21");
+  assert.equal(service.snapshot().notifications.some(item => item.id === "21"), false);
+  assert.deepEqual(arrivals, []);
+  await service.refresh();
+  assert.equal(reads, 21);
+  assert.equal(service.snapshot().notifications.filter(item => item.commentRuleId).length, 20);
+  const formatted = service.snapshot().notifications.find(item => item.id === "12");
+  assert.equal(formatted.title, "Writer님이 커밋에서 이 티켓을 언급했습니다");
+  assert.equal(formatted.actorName, "Integration user");
+  assert.equal(formatted.url, original.url);
+  assert.equal(formatted.read, true);
+  assert.equal(original.read, false);
+  assert.deepEqual(arrivals, []);
+  rules[1].actorFilter = { mode: "blocklist", names: ["Writer", "New writer"] };
+  service.updateSettings({ notificationRules: rules });
+  assert.deepEqual(service.snapshot().notifications.map(item => item.id), ["recent"]);
+  assert.equal(service.cache.get("a").items.length, 22);
+});
+
+test("enabling comment rules resumes retained older comments without fetching when rules are disabled", async () => {
+  const { createJiraCommentDetails } = require("../jira-comment-details.cjs");
+  const { defaultNotificationRules } = require("../notification-rules.cjs");
+  const { store, providers } = fixture();
+  store.accounts = () => [{ id: "a", provider: "atlassian" }];
+  store.credentials = () => ({ id: "a", provider: "atlassian", siteCloudId: "cloud", siteHostname: "team.atlassian.net" });
+  let reads = 0;
+  providers.enrichNotificationComments = createJiraCommentDetails(async () => {
+    reads++;
+    return { id: "10", body: "Writer mentioned this issue in a commit of Team / App:\nfeat(app): Example" };
+  });
+  providers.notifications = async (_account, options) => {
+    assert.equal(options.includeCommentDetails, false);
+    return { items: [], continuation: null };
+  };
+  const service = new NotificationService(store, providers);
+  const original = { id: "old", accountId: "a", product: "jira", read: true, title: "Integration user commented",
+    url: "https://team.atlassian.net/browse/DEMO-1?focusedCommentId=10" };
+  service.cache.set("a", { items: [original], historyLoaded: true });
+  service.updateSettings({ notificationRules: [] });
+  await service.refresh();
+  assert.equal(reads, 0);
+  assert.equal(service.snapshot().notifications[0].title, original.title);
+  service.updateSettings({ notificationRules: defaultNotificationRules() });
+  await service.refresh();
+  assert.equal(reads, 1);
+  assert.match(service.snapshot().notifications[0].title, /^Writer님이 커밋/);
+  assert.equal(service.snapshot().notifications[0].read, true);
+});
+
+test("removing an account while retained comment details load cannot restore its cache", async () => {
+  for (const older of [false, true]) {
+    const { store, providers } = fixture();
+    const credentials = store.credentials;
+    store.credentials = id => ({ ...credentials(id), provider: "atlassian" });
+    const service = new NotificationService(store, providers);
+    let finish;
+    providers.enrichNotificationComments = (_account, items) => new Promise(resolve => { finish = () => resolve(items); });
+    service.cache.set("a", { items: [], continuation: { after: "older" }, historyLoaded: true });
+    const pending = older ? service.loadOlder("a") : service.refresh();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof finish, "function");
+    service.removeAccount("a");
+    finish();
+    await pending;
+    assert.deepEqual(service.snapshot().notifications, []);
+    assert.equal(service.cache.has("a"), false);
+  }
+});
+
 test("account retry bypasses ordinary backoff only for its target and coalesces requests", async () => {
   const { store, providers } = fixture();
   const originalAccounts = store.accounts;
