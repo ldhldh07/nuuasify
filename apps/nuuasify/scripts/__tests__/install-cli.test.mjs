@@ -55,18 +55,9 @@ test("installer replaces its Electron launcher while preserving unrelated symlin
   await assert.rejects(installCli(options), /기존/);
   assert.equal(await fs.readlink(destination), "/unrelated/nuuasify");
 });
-test("bundled shell installer finds a moved app and uses its Node without a system Node on PATH", async t => {
+test("bundled shell installer calls the native app installer without Node", async t => {
   const options = await fixture(t);
-  const scripts = path.join(options.appPath, "Contents/Resources/service/scripts");
-  await fs.mkdir(scripts, { recursive: true });
-  for (const filename of ["install-cli.sh", "install-cli.mjs"])
-    await fs.copyFile(fileURLToPath(new URL(`../${filename}`, import.meta.url)), path.join(scripts, filename));
-  const node = path.join(options.appPath, "Contents/MacOS/nuuasify-node");
-  await fs.writeFile(node, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
-  const { stdout } = await execute("/bin/sh", [path.join(scripts, "install-cli.sh"), "--bin-dir", options.binDirectory, "--no-path"], { env: { PATH: "/usr/bin:/bin", NODE_OPTIONS: "invalid", ELECTRON_RUN_AS_NODE: "1" } });
-  const result = JSON.parse(stdout);
-  assert.equal(result.ok, true);
-  assert.equal(result.result.appPath, options.appPath);
-  const invoked = await execute(result.result.path, ["doctor"], { env: { PATH: "/usr/bin:/bin" } });
-  assert.deepEqual(invoked.stdout.trim().split("\n"), ["--cli", "doctor"]);
+  const script = fileURLToPath(new URL("../install-cli.sh", import.meta.url));
+  const { stdout } = await execute("/bin/sh", [script, "--app", options.appPath], { env: { PATH: "/usr/bin:/bin" } });
+  assert.deepEqual(stdout.trim().split("\n"), ["--install-cli"]);
 });

@@ -1,0 +1,2416 @@
+//! Stateful application services. Network work never runs while a state/store lock is held.
+use crate::account_store::AccountStore;
+use crate::providers::{ProviderError, Providers};
+use crate::rules;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const POLL_MS: u64 = 30_000;
+const WORK_MS: u64 = 120_000;
+type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+#[derive(Default, Clone)]
+struct RequestState {
+    last_attempt_at: Option<u64>,
+    failures: u32,
+    next_retry_at: u64,
+    rate_limited: bool,
+    retry_after_until: u64,
+}
+impl RequestState {
+    fn fail(&mut self, now: u64, cause: &ProviderError, notification: bool) {
+        self.failures = self.failures.saturating_add(1);
+        let backoff = if notification {
+            (POLL_MS * 2_u64.pow(self.failures.min(4))).min(300_000)
+        } else {
+            (60_000 * 2_u64.pow(self.failures.saturating_sub(1).min(3))).min(300_000)
+        };
+        let server = cause.retry_after_ms.unwrap_or(0);
+        self.next_retry_at = now.saturating_add(backoff.max(server));
+        self.rate_limited = cause.status == Some(429);
+        self.retry_after_until = now.saturating_add(server);
+    }
+    fn reset(&mut self) {
+        self.failures = 0;
+        self.next_retry_at = 0;
+        self.rate_limited = false;
+        self.retry_after_until = 0;
+    }
+}
+
+#[derive(Default)]
+struct Flight {
+    result: Mutex<Option<Result<Value, String>>>,
+    completed: Condvar,
+}
+impl Flight {
+    fn wait(&self) -> Result<Value, String> {
+        let mut result = self.result.lock().unwrap();
+        while result.is_none() {
+            result = self.completed.wait(result).unwrap();
+        }
+        result.clone().unwrap()
+    }
+    fn finish(&self, result: Result<Value, String>) {
+        *self.result.lock().unwrap() = Some(result);
+        self.completed.notify_all();
+    }
+}
+
+#[derive(Clone, Default)]
+struct NotificationEntry {
+    value: Value,
+    last_sync_at: Option<u64>,
+    profile_at: Option<u64>,
+    history_loaded: bool,
+    loading_older: bool,
+    older_error: Option<String>,
+    error: Option<String>,
+}
+#[derive(Clone, Default)]
+struct ContextEntry {
+    account_id: String,
+    value: Option<Value>,
+    at: Option<u64>,
+    retry: RequestState,
+    error: Option<String>,
+    touched: u64,
+}
+
+struct State {
+    online: bool,
+    notifications: HashMap<String, NotificationEntry>,
+    notification_requests: HashMap<String, RequestState>,
+    notification_flights: HashMap<String, Arc<Flight>>,
+    mutations: HashSet<String>,
+    refresh_after_mutation: HashSet<String>,
+    generations: HashMap<String, u64>,
+    work: HashMap<String, Value>,
+    work_requests: HashMap<String, RequestState>,
+    work_flights: HashMap<String, Arc<Flight>>,
+    work_refresh: Option<Arc<Flight>>,
+    work_started: bool,
+    work_polled_at: u64,
+    scheduled_notifications: HashSet<String>,
+    scheduled_work: bool,
+    contexts: HashMap<String, ContextEntry>,
+    context_flights: HashMap<String, Arc<Flight>>,
+    context_sequence: u64,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            online: true,
+            notifications: HashMap::new(),
+            notification_requests: HashMap::new(),
+            notification_flights: HashMap::new(),
+            mutations: HashSet::new(),
+            refresh_after_mutation: HashSet::new(),
+            generations: HashMap::new(),
+            work: HashMap::new(),
+            work_requests: HashMap::new(),
+            work_flights: HashMap::new(),
+            work_refresh: None,
+            work_started: false,
+            work_polled_at: 0,
+            scheduled_notifications: HashSet::new(),
+            scheduled_work: false,
+            contexts: HashMap::new(),
+            context_flights: HashMap::new(),
+            context_sequence: 0,
+        }
+    }
+}
+
+pub struct NativeService {
+    store: Arc<Mutex<AccountStore>>,
+    providers: Arc<Providers>,
+    emit: Emit,
+    now: Clock,
+    state: Mutex<State>,
+    publication: Mutex<()>,
+    running: AtomicBool,
+    stopped: AtomicBool,
+    poll_generation: AtomicU64,
+    wake: (Mutex<()>, Condvar),
+}
+
+impl NativeService {
+    pub fn new(
+        store: Arc<Mutex<AccountStore>>,
+        providers: Arc<Providers>,
+        emit: Emit,
+    ) -> Arc<Self> {
+        Self::with_backends(
+            store,
+            providers,
+            emit,
+            Arc::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64
+            }),
+        )
+    }
+    fn with_backends(
+        store: Arc<Mutex<AccountStore>>,
+        providers: Arc<Providers>,
+        emit: Emit,
+        now: Clock,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            providers,
+            emit,
+            now,
+            state: Mutex::new(State::default()),
+            publication: Mutex::new(()),
+            running: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            poll_generation: AtomicU64::new(0),
+            wake: (Mutex::new(()), Condvar::new()),
+        })
+    }
+    fn store_accounts(&self) -> Vec<Value> {
+        self.store.lock().unwrap().accounts()
+    }
+    fn store_credentials(&self, id: &str) -> Result<Value, String> {
+        crate::account_store::credentials(&self.store, id)
+    }
+    fn store_add(&self, input: &Value, profile: &Value) -> Result<String, String> {
+        crate::account_store::add(&self.store, input, profile)
+    }
+    fn store_remove(&self, id: &str) -> Result<(), String> {
+        self.store.lock().unwrap().remove(id)
+    }
+    fn store_update_profile(&self, id: &str, profile: &Value) -> Result<(), String> {
+        self.store.lock().unwrap().update_profile(id, profile)
+    }
+    fn store_settings(&self) -> Value {
+        self.store.lock().unwrap().settings()
+    }
+    fn store_update_settings(&self, patch: &Value) -> Result<Value, String> {
+        self.store.lock().unwrap().update_settings(patch)
+    }
+    fn account_exists(&self, id: &str) -> bool {
+        self.store_accounts().iter().any(|a| a["id"] == id)
+    }
+    fn generation(&self, id: &str) -> u64 {
+        *self.state.lock().unwrap().generations.get(id).unwrap_or(&0)
+    }
+    fn active(&self, id: &str, generation: u64) -> bool {
+        self.account_exists(id) && self.generation(id) == generation
+    }
+    pub fn online(&self) -> bool {
+        self.state.lock().unwrap().online
+    }
+    pub fn snapshot(&self) -> Value {
+        let accounts = self.store_accounts();
+        let settings = self.store_settings();
+        let state = self.state.lock().unwrap();
+        let mut public_accounts = Vec::new();
+        let mut items = Vec::new();
+        for account in &accounts {
+            let id = text(account, "id");
+            let cached = state.notifications.get(id);
+            let mut value = account.clone();
+            value["syncing"] = json!(state.notification_flights.contains_key(id));
+            value["lastSyncAt"] = json!(cached.and_then(|e| e.last_sync_at));
+            value["error"] = json!(cached.and_then(|e| e.error.as_ref()));
+            value["truncated"] = cached
+                .map(|e| e.value["truncated"].clone())
+                .filter(|v| !v.is_null())
+                .unwrap_or(json!(false));
+            value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.value["continuation"])));
+            value["loadingOlder"] = json!(cached.is_some_and(|e| e.loading_older));
+            value["olderError"] = json!(cached.and_then(|e| e.older_error.as_ref()));
+            value["nextRetryAt"] = optional_time(
+                state
+                    .notification_requests
+                    .get(id)
+                    .map_or(0, |s| s.next_retry_at),
+            );
+            public_accounts.push(value);
+            if let Some(cached) = cached {
+                items.extend(array(&cached.value["items"]));
+            }
+        }
+        let online = state.online;
+        drop(state);
+        let items = visible_activities(items, &accounts, &settings);
+        let mut notifications = rules::format_items(&items, &settings["notificationRules"]);
+        notifications.sort_by_key(|item| std::cmp::Reverse(timestamp(item)));
+        json!({"accounts":public_accounts,"notifications":notifications,"settings":settings,"online":online})
+    }
+    fn publish(&self) {
+        let _publication = self.publication.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        (self.emit)("changed", self.snapshot());
+        (self.emit)("work-changed", self.work_snapshot());
+    }
+    fn publish_work(&self) {
+        let _publication = self.publication.lock().unwrap();
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        (self.emit)("work-changed", self.work_snapshot());
+    }
+    pub fn dispatch(&self, method: &str, input: Value) -> Result<Value, String> {
+        match method {
+            "state" => Ok(self.snapshot()),
+            "account-add" => self.add_account(&input),
+            "account-remove" => self.remove_account(input.as_str().unwrap_or("")),
+            "account-retry" => self.retry_account(input.as_str().unwrap_or("")),
+            "refresh" => {
+                self.refresh(0);
+                Ok(self.snapshot())
+            }
+            "refresh-on-open" => {
+                self.refresh(10_000);
+                self.start_work();
+                self.refresh_work(0)
+            }
+            "older-notifications" => self.load_older(input.as_str().unwrap_or("")),
+            "work" => {
+                self.start_work();
+                self.refresh(10_000);
+                self.refresh_work(if input == true { 10_000 } else { WORK_MS })
+            }
+            "ticket-context" | "full-context" => self.ticket_context(&input),
+            "settings" => {
+                let patch = if input.is_null() { json!({}) } else { input };
+                self.store_update_settings(&patch)?;
+                self.publish();
+                Ok(self.snapshot())
+            }
+            "read" => self.mark_read(&input),
+            "online" => {
+                self.set_online(input == true, true);
+                Ok(Value::Null)
+            }
+            _ => Err("지원하지 않는 서비스 요청이에요.".into()),
+        }
+    }
+    pub fn set_online(&self, online: bool, refresh: bool) {
+        self.state.lock().unwrap().online = online;
+        self.publish();
+        if online && refresh {
+            self.refresh(0);
+        }
+    }
+    pub fn start(self: &Arc<Self>) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stopped.store(false, Ordering::SeqCst);
+        let generation = self.poll_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let weak = Arc::downgrade(self);
+        std::thread::spawn(move || loop {
+            let Some(service) = weak.upgrade() else { break };
+            if !service.running.load(Ordering::SeqCst)
+                || service.poll_generation.load(Ordering::SeqCst) != generation
+            {
+                break;
+            }
+            service.schedule_poll();
+            let guard = service.wake.0.lock().unwrap();
+            if !service.running.load(Ordering::SeqCst)
+                || service.poll_generation.load(Ordering::SeqCst) != generation
+            {
+                break;
+            }
+            let _ = service
+                .wake
+                .1
+                .wait_timeout(guard, Duration::from_millis(POLL_MS))
+                .unwrap();
+        });
+    }
+    fn schedule_poll(self: &Arc<Self>) {
+        let accounts = self.store_accounts();
+        let (notifications, work) = {
+            let mut state = self.state.lock().unwrap();
+            let mut notifications = Vec::new();
+            for account in accounts {
+                let id = text(&account, "id").to_owned();
+                if state.scheduled_notifications.insert(id.clone()) {
+                    notifications.push(id);
+                }
+            }
+            let now = (self.now)();
+            let work = state.work_started
+                && !state.scheduled_work
+                && now.saturating_sub(state.work_polled_at) >= WORK_MS;
+            if work {
+                state.scheduled_work = true;
+                state.work_polled_at = now;
+            }
+            (notifications, work)
+        };
+        // Each account and work refresh has one owned worker. Slow IO cannot delay
+        // another account's next fixed tick or accumulate waiting poll workers.
+        for id in notifications {
+            let service = self.clone();
+            std::thread::spawn(move || {
+                if service.running.load(Ordering::SeqCst) {
+                    service.sync_account(&id, 0);
+                }
+                service
+                    .state
+                    .lock()
+                    .unwrap()
+                    .scheduled_notifications
+                    .remove(&id);
+            });
+        }
+        if work {
+            let service = self.clone();
+            std::thread::spawn(move || {
+                if service.running.load(Ordering::SeqCst) {
+                    let _ = service.refresh_work(WORK_MS);
+                }
+                service.state.lock().unwrap().scheduled_work = false;
+            });
+        }
+    }
+    pub fn stop(&self) {
+        let _guard = self.wake.0.lock().unwrap();
+        self.running.store(false, Ordering::SeqCst);
+        self.stopped.store(true, Ordering::SeqCst);
+        self.poll_generation.fetch_add(1, Ordering::SeqCst);
+        self.wake.1.notify_all();
+    }
+    fn add_account(&self, input: &Value) -> Result<Value, String> {
+        let input = validate_account(input)?;
+        let profile = self.providers.profile(&input).map_err(|e| e.message)?;
+        let id = self.store_add(&input, &profile)?;
+        {
+            let mut state = self.state.lock().unwrap();
+            *state.generations.entry(id.clone()).or_default() += 1;
+        }
+        self.publish();
+        self.sync_account(&id, 0);
+        Ok(self.snapshot())
+    }
+    fn remove_account(&self, id: &str) -> Result<Value, String> {
+        self.store_remove(id)?;
+        let mut state = self.state.lock().unwrap();
+        *state.generations.entry(id.to_owned()).or_default() += 1;
+        state.notifications.remove(id);
+        state.notification_requests.remove(id);
+        state.refresh_after_mutation.remove(id);
+        state.work.remove(id);
+        state.work_requests.remove(id);
+        state.contexts.retain(|_, e| e.account_id != id);
+        drop(state);
+        self.publish();
+        Ok(self.snapshot())
+    }
+    fn retry_account(&self, id: &str) -> Result<Value, String> {
+        if id.is_empty() || !self.account_exists(id) {
+            return Err("연결된 계정을 확인해 주세요.".into());
+        }
+        let mut state = self.state.lock().unwrap();
+        if !state.online {
+            return Err("오프라인이에요. 연결 후 다시 시도해 주세요.".into());
+        }
+        let status = state.notification_requests.entry(id.into()).or_default();
+        let now = (self.now)();
+        if (status.rate_limited && now < status.next_retry_at) || now < status.retry_after_until {
+            return Err("서버에서 재시도 대기를 요청했어요. 잠시 후 다시 시도해 주세요.".into());
+        }
+        status.next_retry_at = 0;
+        drop(state);
+        self.sync_account(id, 0);
+        Ok(self.snapshot())
+    }
+    pub fn refresh(&self, min_age_ms: u64) {
+        let accounts = self.store_accounts();
+        std::thread::scope(|scope| {
+            for account in &accounts {
+                scope.spawn(move || self.sync_account(text(account, "id"), min_age_ms));
+            }
+        });
+    }
+    fn read_notifications(
+        &self,
+        account: &Value,
+        continuation: &Value,
+        previous: &[Value],
+    ) -> Result<Value, ProviderError> {
+        let settings = self.store_settings();
+        let include_comments = settings.get("notificationRules").is_none_or(|rules| {
+            rules
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|r| r["enabled"] != false))
+        });
+        let enrich = account["provider"] == "atlassian" && include_comments;
+        let mut result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
+        let mut items = array(&result["items"]);
+        // A continuation preserves local reads for duplicates; new poll items get budget first.
+        for item in previous {
+            if let Some(index) = items
+                .iter()
+                .position(|existing| existing["id"] == item["id"])
+            {
+                if has_value(continuation) {
+                    items[index] = item.clone();
+                }
+            } else {
+                items.push(item.clone());
+            }
+        }
+        if enrich {
+            items = self
+                .providers
+                .enrich_notification_comments(account, items)?;
+        }
+        result["items"] = json!(items);
+        Ok(result)
+    }
+    fn sync_account(&self, id: &str, min_age_ms: u64) {
+        let (flight, previous, generation) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(flight) = state.notification_flights.get(id).cloned() {
+                drop(state);
+                let _ = flight.wait();
+                return;
+            }
+            if !state.online {
+                return;
+            }
+            let now = (self.now)();
+            let status = state.notification_requests.entry(id.into()).or_default();
+            if now < status.next_retry_at
+                || status
+                    .last_attempt_at
+                    .is_some_and(|at| now.saturating_sub(at) < min_age_ms)
+            {
+                return;
+            }
+            if state.mutations.contains(id) {
+                state.refresh_after_mutation.insert(id.into());
+                return;
+            }
+            state
+                .notification_requests
+                .entry(id.into())
+                .or_default()
+                .last_attempt_at = Some(now);
+            let flight = Arc::new(Flight::default());
+            state.notification_flights.insert(id.into(), flight.clone());
+            (
+                flight,
+                state.notifications.get(id).cloned(),
+                *state.generations.get(id).unwrap_or(&0),
+            )
+        };
+        self.publish();
+        let result = (|| {
+            let account = self.store_credentials(id).map_err(provider_error)?;
+            let profile_due = previous
+                .as_ref()
+                .and_then(|p| p.profile_at)
+                .is_none_or(|at| (self.now)().saturating_sub(at) >= 3_600_000);
+            let retained = previous
+                .as_ref()
+                .filter(|p| p.history_loaded)
+                .map(|p| array(&p.value["items"]))
+                .unwrap_or_default();
+            let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
+            let profile = if profile_due {
+                Some(self.providers.profile(&account)?)
+            } else {
+                None
+            };
+            if !self.active(id, generation) {
+                return Ok(None);
+            }
+            if let Some(profile) = profile {
+                self.store_update_profile(id, &profile)
+                    .map_err(provider_error)?;
+            }
+            let now = (self.now)();
+            let seen: HashSet<ValueKey> = previous
+                .as_ref()
+                .map(|p| {
+                    array(&p.value["items"])
+                        .iter()
+                        .map(|i| ValueKey(i["id"].to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fresh = array(&result["items"])
+                .into_iter()
+                .filter(|i| i["read"] != true && !seen.contains(&ValueKey(i["id"].to_string())))
+                .collect::<Vec<_>>();
+            if let Some(previous) = previous.as_ref().filter(|p| p.history_loaded) {
+                result["continuation"] = previous.value["continuation"].clone();
+                result["truncated"] = json!(has_value(&result["continuation"]));
+            }
+            let entry = NotificationEntry {
+                value: result,
+                last_sync_at: Some(now),
+                profile_at: if profile_due {
+                    Some(now)
+                } else {
+                    previous.as_ref().and_then(|p| p.profile_at)
+                },
+                history_loaded: previous.as_ref().is_some_and(|p| p.history_loaded),
+                older_error: previous.as_ref().and_then(|p| p.older_error.clone()),
+                ..Default::default()
+            };
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(id).unwrap_or(&0) != generation {
+                return Ok(None);
+            }
+            state.notifications.insert(id.into(), entry);
+            state
+                .notification_requests
+                .entry(id.into())
+                .or_default()
+                .reset();
+            Ok(Some(fresh))
+        })();
+        let mut arrivals = Vec::new();
+        match result {
+            Ok(Some(fresh)) if previous.as_ref().is_some_and(|p| p.last_sync_at.is_some()) => {
+                let settings = self.store_settings();
+                arrivals = rules::format_items(
+                    &visible_activities(fresh, &self.store_accounts(), &settings),
+                    &settings["notificationRules"],
+                );
+            }
+            Err(cause) if self.active(id, generation) => {
+                let mut state = self.state.lock().unwrap();
+                if *state.generations.get(id).unwrap_or(&0) == generation {
+                    state
+                        .notification_requests
+                        .entry(id.into())
+                        .or_default()
+                        .fail((self.now)(), &cause, true);
+                    state.notifications.entry(id.into()).or_default().error = Some(cause.message);
+                }
+            }
+            _ => {}
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(id).unwrap_or(&0) == generation {
+                state
+                    .notification_requests
+                    .entry(id.into())
+                    .or_default()
+                    .last_attempt_at = Some((self.now)());
+            }
+            state.notification_flights.remove(id);
+        }
+        flight.finish(Ok(Value::Null));
+        if !arrivals.is_empty()
+            && self.active(id, generation)
+            && !self.stopped.load(Ordering::SeqCst)
+        {
+            (self.emit)("new-notifications", json!(arrivals));
+        }
+        self.publish();
+    }
+    fn load_older(&self, id: &str) -> Result<Value, String> {
+        if id.is_empty() || !self.account_exists(id) {
+            return Err("연결된 계정을 확인해 주세요.".into());
+        }
+        let (flight, previous, generation) = loop {
+            let mut state = self.state.lock().unwrap();
+            if let Some(flight) = state.notification_flights.get(id).cloned() {
+                let loading_older = state.notifications.get(id).is_some_and(|e| e.loading_older);
+                drop(state);
+                let _ = flight.wait();
+                if loading_older {
+                    return Ok(self.snapshot());
+                }
+                continue;
+            }
+            let Some(previous) = state
+                .notifications
+                .get(id)
+                .cloned()
+                .filter(|p| has_value(&p.value["continuation"]))
+            else {
+                return Ok(self.snapshot_unlocked(state));
+            };
+            if !state.online {
+                return Err("오프라인이에요. 연결 후 다시 시도해 주세요.".into());
+            }
+            if state.mutations.contains(id) {
+                return Err("읽음 처리가 끝난 뒤 다시 시도해 주세요.".into());
+            }
+            if (self.now)()
+                < state
+                    .notification_requests
+                    .entry(id.into())
+                    .or_default()
+                    .next_retry_at
+            {
+                return Err("서버 재시도를 기다리는 중이에요. 잠시 후 다시 시도해 주세요.".into());
+            }
+            let flight = Arc::new(Flight::default());
+            state.notification_flights.insert(id.into(), flight.clone());
+            let entry = state.notifications.get_mut(id).unwrap();
+            entry.loading_older = true;
+            entry.older_error = None;
+            break (flight, previous, *state.generations.get(id).unwrap_or(&0));
+        };
+        self.publish();
+        let result = self
+            .store_credentials(id)
+            .map_err(provider_error)
+            .and_then(|account| {
+                self.read_notifications(
+                    &account,
+                    &previous.value["continuation"],
+                    &array(&previous.value["items"]),
+                )
+            });
+        if self.active(id, generation) {
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(id).unwrap_or(&0) == generation {
+                match result {
+                    Ok(result) => {
+                        let entry = state.notifications.get_mut(id).unwrap();
+                        entry.value["items"] = result["items"].clone();
+                        entry.value["continuation"] = result["continuation"].clone();
+                        entry.value["truncated"] = json!(has_value(&result["continuation"]));
+                        entry.history_loaded = true;
+                        entry.older_error = None;
+                        state
+                            .notification_requests
+                            .entry(id.into())
+                            .or_default()
+                            .reset();
+                    }
+                    Err(cause) => {
+                        state.notifications.get_mut(id).unwrap().older_error =
+                            Some(cause.message.clone());
+                        state
+                            .notification_requests
+                            .entry(id.into())
+                            .or_default()
+                            .fail((self.now)(), &cause, true);
+                    }
+                }
+                if let Some(entry) = state.notifications.get_mut(id) {
+                    entry.loading_older = false;
+                }
+            }
+        }
+        self.state.lock().unwrap().notification_flights.remove(id);
+        flight.finish(Ok(Value::Null));
+        self.publish();
+        Ok(self.snapshot())
+    }
+    fn snapshot_unlocked(&self, guard: std::sync::MutexGuard<'_, State>) -> Value {
+        drop(guard);
+        self.snapshot()
+    }
+    fn mark_read(&self, input: &Value) -> Result<Value, String> {
+        if !input.is_object() {
+            return Err("읽음 요청을 확인해 주세요.".into());
+        }
+        let ids = input["ids"]
+            .as_array()
+            .filter(|ids| !ids.is_empty() && ids.len() <= 1000)
+            .ok_or("올바르지 않은 읽음 요청이에요.")?;
+        let read = match input.get("read") {
+            None => true,
+            Some(value) => value.as_bool().ok_or("올바르지 않은 읽음 요청이에요.")?,
+        };
+        let id = text(input, "accountId");
+        let account = self.store_credentials(id)?;
+        let selection: HashSet<ValueKey> = ids.iter().map(|v| ValueKey(v.to_string())).collect();
+        let (before, generation) = loop {
+            let mut state = self.state.lock().unwrap();
+            if let Some(flight) = state.notification_flights.get(id).cloned() {
+                drop(state);
+                let _ = flight.wait();
+                continue;
+            }
+            if state
+                .notification_requests
+                .get(id)
+                .is_some_and(|s| s.rate_limited && (self.now)() < s.next_retry_at)
+            {
+                return Err(
+                    "서버 요청 제한으로 기다리는 중이에요. 잠시 후 다시 시도해 주세요.".into(),
+                );
+            }
+            if state.mutations.contains(id) {
+                return Err("이전 읽음 처리가 끝난 뒤 다시 시도해 주세요.".into());
+            }
+            let before = state
+                .notifications
+                .get(id)
+                .map(|e| array(&e.value["items"]))
+                .unwrap_or_default();
+            if before
+                .iter()
+                .filter(|i| selection.contains(&ValueKey(i["id"].to_string())))
+                .count()
+                != selection.len()
+            {
+                return Err("현재 목록에서 알림을 찾을 수 없어요. 새로고침해 주세요.".into());
+            }
+            let mut changed = before.clone();
+            for item in &mut changed {
+                if selection.contains(&ValueKey(item["id"].to_string())) {
+                    item["read"] = json!(read);
+                }
+            }
+            state.notifications.get_mut(id).unwrap().value["items"] = json!(changed);
+            state.mutations.insert(id.into());
+            break (before, *state.generations.get(id).unwrap_or(&0));
+        };
+        self.publish();
+        let unique: Vec<Value> = ids
+            .iter()
+            .filter(|id| selection.contains(&ValueKey(id.to_string())))
+            .cloned()
+            .collect::<HashSetValue>()
+            .0;
+        let result = self.providers.mark_read(&account, &unique, read);
+        let active = self.active(id, generation);
+        let refresh = {
+            let mut state = self.state.lock().unwrap();
+            if active && *state.generations.get(id).unwrap_or(&0) == generation {
+                if let Err(cause) = &result {
+                    if let Some(entry) = state.notifications.get_mut(id) {
+                        entry.value["items"] = json!(before);
+                        if cause.status == Some(429) {
+                            entry.error = Some(cause.message.clone());
+                        }
+                    }
+                    if cause.status == Some(429) {
+                        state
+                            .notification_requests
+                            .entry(id.into())
+                            .or_default()
+                            .fail((self.now)(), cause, true);
+                    }
+                } else if account["provider"] == "gitlab" {
+                    if let Some(entry) = state.notifications.get_mut(id) {
+                        if has_value(&entry.value["continuation"]) {
+                            entry.value["continuation"] = json!({"pending":1,"done":1});
+                        }
+                    }
+                }
+            }
+            state.mutations.remove(id);
+            state.refresh_after_mutation.remove(id)
+        };
+        self.publish();
+        if let Err(cause) = result {
+            if cause.status == Some(429) {
+                return Err(cause.message);
+            }
+            self.sync_account(id, 0);
+            let state = self.state.lock().unwrap();
+            let pending = state
+                .notifications
+                .get(id)
+                .map(|e| {
+                    array(&e.value["items"]).into_iter().any(|i| {
+                        selection.contains(&ValueKey(i["id"].to_string())) && i["read"] != read
+                    })
+                })
+                .unwrap_or(false);
+            if pending {
+                return Err(cause.message);
+            }
+        } else if refresh {
+            self.sync_account(id, 0);
+        }
+        Ok(self.snapshot())
+    }
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct ValueKey(String);
+struct HashSetValue(Vec<Value>);
+impl FromIterator<Value> for HashSetValue {
+    fn from_iter<T: IntoIterator<Item = Value>>(iter: T) -> Self {
+        let mut values = Vec::new();
+        for value in iter {
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+        Self(values)
+    }
+}
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+fn array(value: &Value) -> Vec<Value> {
+    value.as_array().cloned().unwrap_or_default()
+}
+fn optional_time(at: u64) -> Value {
+    if at == 0 {
+        Value::Null
+    } else {
+        json!(at)
+    }
+}
+fn has_value(value: &Value) -> bool {
+    !value.is_null() && value != &json!(false)
+}
+fn provider_error(message: String) -> ProviderError {
+    ProviderError {
+        message,
+        status: None,
+        retry_after_ms: None,
+    }
+}
+fn timestamp(item: &Value) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(text(item, "timestamp"))
+        .map(|t| t.timestamp_millis())
+        .unwrap_or(0)
+}
+fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -> Vec<Value> {
+    if settings["hideOwnActivity"] == false {
+        return items;
+    }
+    items
+        .into_iter()
+        .filter(|item| {
+            let Some(account) = accounts.iter().find(|a| a["id"] == item["accountId"]) else {
+                return true;
+            };
+            let actor = &item["actorId"];
+            let user = &account["userId"];
+            !has_value(actor)
+                || actor == ""
+                || !has_value(user)
+                || user == ""
+                || actor.as_str()
+                    != Some(
+                        user.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| user.to_string())
+                            .as_str(),
+                    )
+        })
+        .collect()
+}
+
+pub fn validate_account(input: &Value) -> Result<Value, String> {
+    if !matches!(text(input, "provider"), "atlassian" | "gitlab") {
+        return Err("지원하지 않는 서비스예요.".into());
+    }
+    let token = input["token"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.encode_utf16().count() <= 16384)
+        .ok_or("API 토큰을 입력해 주세요.")?;
+    let provider = text(input, "provider");
+    let username = input["username"].as_str().unwrap_or("");
+    if provider == "atlassian" && !username.contains('@') {
+        return Err("Atlassian 계정 이메일을 입력해 주세요.".into());
+    }
+    let base = if provider == "atlassian" {
+        "https://home.atlassian.com"
+    } else {
+        text(input, "baseUrl")
+    };
+    let url = url::Url::parse(base).map_err(|_| "올바른 서버 주소를 입력해 주세요.")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+        || url.host_str().is_none()
+    {
+        return Err("https://로 시작하는 서버 기본 주소를 입력해 주세요.".into());
+    }
+    let storage = input
+        .get("storage")
+        .filter(|v| !v.is_null())
+        .and_then(Value::as_str)
+        .unwrap_or("keychain");
+    if !matches!(storage, "keychain" | "session")
+        || input
+            .get("storage")
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+    {
+        return Err("토큰 저장 방식을 선택해 주세요.".into());
+    }
+    Ok(
+        json!({"storage":storage,"provider":provider,"username":username.trim(),"baseUrl":url.origin().ascii_serialization(),"token":token.trim()}),
+    )
+}
+
+impl NativeService {
+    fn start_work(&self) {
+        let mut state = self.state.lock().unwrap();
+        if !state.work_started {
+            state.work_started = true;
+            state.work_polled_at = (self.now)();
+        }
+    }
+    pub fn work_snapshot(&self) -> Value {
+        let accounts = self.store_accounts();
+        let state = self.state.lock().unwrap();
+        let accounts:Vec<Value>=accounts.into_iter().map(|account| {
+            let id=text(&account,"id");
+            let mut result=json!({"accountId":id,"provider":account["provider"],"name":account["name"],"issues":[],"mergeRequests":[],"lastSyncAt":null,"error":null});
+            if let Some(cached)=state.work.get(id) {merge(&mut result,cached);}
+            result["loading"]=json!(state.work_flights.contains_key(id));
+            result["nextRetryAt"]=optional_time(state.work_requests.get(id).map_or(0,|s|s.next_retry_at));
+            result
+        }).collect();
+        json!({"loaded":true,"online":state.online,"accounts":accounts})
+    }
+    fn work_keys(&self) -> Vec<String> {
+        let accounts = self.store_accounts();
+        let mut keys = Vec::new();
+        {
+            let state = self.state.lock().unwrap();
+            for account in &accounts {
+                if let Some(entry) = state.work.get(text(account, "id")) {
+                    for issue in array(&entry["issues"]) {
+                        push_unique(&mut keys, text(&issue, "key").to_owned());
+                    }
+                }
+            }
+        }
+        for item in array(&self.snapshot()["notifications"]) {
+            if item["product"] != "jira" {
+                continue;
+            }
+            if let Ok(url) = url::Url::parse(text(&item, "url")) {
+                if let Some(key) = url.path().strip_prefix("/browse/") {
+                    let key = key.trim_end_matches('/').to_uppercase();
+                    if valid_ticket_key(&key) {
+                        push_unique(&mut keys, key);
+                    }
+                }
+            }
+        }
+        keys
+    }
+    fn link_context(&self) -> Value {
+        let accounts = self.store_accounts();
+        let origins: Vec<String> = accounts
+            .iter()
+            .filter(|a| a["provider"] == "gitlab")
+            .filter_map(|a| url::Url::parse(text(a, "baseUrl")).ok())
+            .filter(|u| u.scheme() == "https")
+            .map(|u| u.origin().ascii_serialization())
+            .collect();
+        let mut references = Vec::new();
+        let state = self.state.lock().unwrap();
+        for account in &accounts {
+            if let Some(entry) = state.work.get(text(account, "id")) {
+                for issue in array(&entry["issues"]) {
+                    for mut link in array(&issue["mergeRequestLinks"]) {
+                        link["issueUrl"] = issue["url"].clone();
+                        link["key"] = issue["key"].clone();
+                        references.push(link);
+                    }
+                }
+            }
+        }
+        json!({"gitlabOrigins":origins,"references":references})
+    }
+    fn work_retry_at(&self, id: &str) -> u64 {
+        self.state
+            .lock()
+            .unwrap()
+            .work_requests
+            .get(id)
+            .map_or(0, |s| s.next_retry_at)
+    }
+    fn defer_work(&self, id: &str, cause: &ProviderError) {
+        self.state
+            .lock()
+            .unwrap()
+            .work_requests
+            .entry(id.into())
+            .or_default()
+            .fail((self.now)(), cause, false);
+    }
+    pub fn refresh_work(&self, min_age_ms: u64) -> Result<Value, String> {
+        let flight = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(flight) = state.work_refresh.clone() {
+                drop(state);
+                return flight.wait();
+            }
+            let flight = Arc::new(Flight::default());
+            state.work_refresh = Some(flight.clone());
+            flight
+        };
+        let accounts = self.store_accounts();
+        let ids: HashSet<String> = accounts.iter().map(|a| text(a, "id").to_owned()).collect();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.work.retain(|id, _| ids.contains(id));
+            state.work_requests.retain(|id, _| ids.contains(id));
+        }
+        // Jira must complete first: its assigned issue keys/references feed GitLab discovery.
+        for provider in ["atlassian", "gitlab"] {
+            let accounts = self.store_accounts();
+            std::thread::scope(|scope| {
+                for account in accounts.iter().filter(|a| a["provider"] == provider) {
+                    scope.spawn(move || self.sync_work_account(account, min_age_ms));
+                }
+            });
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            state.work_refresh = None;
+        }
+        let result = self.work_snapshot();
+        flight.finish(Ok(result.clone()));
+        Ok(result)
+    }
+    fn sync_work_account(&self, account: &Value, min_age_ms: u64) {
+        let id = text(account, "id");
+        let (flight, generation, failures_at_start) = {
+            let mut state = self.state.lock().unwrap();
+            if !state.online {
+                return;
+            }
+            if let Some(flight) = state.work_flights.get(id).cloned() {
+                drop(state);
+                let _ = flight.wait();
+                return;
+            }
+            let now = (self.now)();
+            let status = state.work_requests.entry(id.into()).or_default();
+            if now < status.next_retry_at
+                || status
+                    .last_attempt_at
+                    .is_some_and(|at| now.saturating_sub(at) < min_age_ms)
+            {
+                return;
+            }
+            let failures = status.failures;
+            let flight = Arc::new(Flight::default());
+            state.work_flights.insert(id.into(), flight.clone());
+            (flight, *state.generations.get(id).unwrap_or(&0), failures)
+        };
+        self.publish_work();
+        let result = self
+            .store_credentials(id)
+            .map_err(provider_error)
+            .and_then(|credentials| {
+                self.providers
+                    .work(&credentials, &self.work_keys(), &self.link_context())
+            });
+        if self.active(id, generation) {
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(id).unwrap_or(&0) == generation {
+                match result {
+                    Ok(mut result) => {
+                        result["lastSyncAt"] = json!((self.now)());
+                        result["error"] = Value::Null;
+                        state.work.insert(id.into(), result);
+                        // A context request can install a newer shared server deadline during IO.
+                        let status = state.work_requests.entry(id.into()).or_default();
+                        if status.failures == failures_at_start {
+                            status.reset();
+                        }
+                    }
+                    Err(cause) => {
+                        state.work_requests.entry(id.into()).or_default().fail(
+                            (self.now)(),
+                            &cause,
+                            false,
+                        );
+                        state.work.entry(id.into()).or_insert_with(|| json!({}))["error"] =
+                            json!(cause.message);
+                    }
+                }
+                state
+                    .work_requests
+                    .entry(id.into())
+                    .or_default()
+                    .last_attempt_at = Some((self.now)());
+            }
+        }
+        self.state.lock().unwrap().work_flights.remove(id);
+        flight.finish(Ok(Value::Null));
+        self.publish_work();
+    }
+    fn context_account(&self, input: &Value) -> Result<Value, String> {
+        let site = text(input, "site");
+        let account_id = text(input, "accountId");
+        let matches: Vec<Value> = self
+            .store_accounts()
+            .into_iter()
+            .filter(|a| {
+                a["provider"] == "atlassian"
+                    && (site.is_empty() || text(a, "siteHostname").to_lowercase() == site)
+                    && (account_id.is_empty() || a["id"] == account_id)
+            })
+            .collect();
+        match matches.len() {
+            0=>Err("조건에 맞는 연결된 Jira 계정이 없어요. 계정 연결과 --site/--account를 확인해 주세요.".into()),
+            1=>Ok(matches[0].clone()),
+            _=>Err("Jira 계정을 하나로 선택해 주세요. --site HOST 또는 --account ID를 사용하세요.".into()),
+        }
+    }
+    fn cached_context(&self, entry: &ContextEntry, error: Option<&str>, retry_at: u64) -> Value {
+        let mut value = entry.value.clone().unwrap_or(Value::Null);
+        let accounts = self.store_accounts();
+        value["work"]["accounts"] = json!(array(&value["work"]["accounts"])
+            .into_iter()
+            .filter(|a| accounts.iter().any(|active| active["id"] == a["accountId"]))
+            .collect::<Vec<_>>());
+        let online = self.online();
+        value["work"]["online"] = json!(online);
+        value["online"] = json!(online);
+        value["stale"] = json!(error.is_some());
+        value["error"] = json!(error);
+        value["nextRetryAt"] = optional_time(retry_at);
+        value
+    }
+    pub fn ticket_context(&self, input: &Value) -> Result<Value, String> {
+        if !input.is_object() {
+            return Err("잘못된 티켓 요청이에요.".into());
+        }
+        let key = text(input, "key").to_uppercase();
+        if !valid_ticket_key(&key) {
+            return Err("올바른 티켓 키를 지정해 주세요.".into());
+        }
+        if input.get("site").is_some_and(|v| {
+            !v.is_null()
+                && (v.as_str().is_none_or(|s| {
+                    s.is_empty()
+                        || s.len() > 253
+                        || !s
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
+                }))
+        }) {
+            return Err("site에는 Jira 호스트 이름을 지정해 주세요.".into());
+        }
+        if input.get("accountId").is_some_and(|v| {
+            !v.is_null() && v.as_str().is_none_or(|s| s.is_empty() || s.len() > 200)
+        }) {
+            return Err("account는 context --full에서 지정해 주세요.".into());
+        }
+        if input
+            .get("refresh")
+            .is_some_and(|v| !v.is_null() && !v.is_boolean())
+        {
+            return Err("refresh는 boolean이어야 해요.".into());
+        }
+        let mut options = input.clone();
+        if options["site"].is_string() {
+            options["site"] = json!(text(&options, "site").to_lowercase());
+        }
+        let account = self.context_account(&options)?;
+        let account_id = text(&account, "id");
+        let cache_id = format!("{account_id}:{key}");
+        let active_ids: HashSet<String> = self
+            .store_accounts()
+            .iter()
+            .map(|a| text(a, "id").to_owned())
+            .collect();
+        let (flight, mut entry, generation) = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(flight) = state.context_flights.get(&cache_id).cloned() {
+                drop(state);
+                return flight.wait();
+            }
+            state
+                .contexts
+                .retain(|_, entry| active_ids.contains(&entry.account_id));
+            let mut entry =
+                state
+                    .contexts
+                    .get(&cache_id)
+                    .cloned()
+                    .unwrap_or_else(|| ContextEntry {
+                        account_id: account_id.into(),
+                        ..Default::default()
+                    });
+            let now = (self.now)();
+            let retry_at = entry.retry.next_retry_at.max(
+                state
+                    .work_requests
+                    .get(account_id)
+                    .map_or(0, |s| s.next_retry_at),
+            );
+            if !state.online || now < retry_at {
+                let message = if !state.online {
+                    "오프라인이에요. 연결 후 다시 조회해 주세요."
+                } else {
+                    "서버 재시도 대기 중이에요. 잠시 후 다시 확인해 주세요."
+                };
+                drop(state);
+                return if entry.value.is_some() {
+                    Ok(self.cached_context(&entry, Some(message), retry_at))
+                } else {
+                    Err(message.into())
+                };
+            }
+            let min_age = if input["refresh"] == true {
+                10_000
+            } else {
+                WORK_MS
+            };
+            if entry.at.is_some_and(|at| now.saturating_sub(at) < min_age) {
+                drop(state);
+                return if entry.value.is_some() {
+                    Ok(self.cached_context(
+                        &entry,
+                        entry.error.as_deref(),
+                        entry.retry.next_retry_at,
+                    ))
+                } else {
+                    Err(entry
+                        .error
+                        .unwrap_or("최근 요청이 진행 중이에요. 잠시 후 다시 확인해 주세요.".into()))
+                };
+            }
+            if state.context_flights.len() >= 4 {
+                return Err(
+                    "상세 조회가 많아요. 진행 중인 조회가 끝나면 다시 요청해 주세요.".into(),
+                );
+            }
+            state.context_sequence += 1;
+            entry.touched = state.context_sequence;
+            state.contexts.insert(cache_id.clone(), entry.clone());
+            while state.contexts.len() > 25 {
+                let oldest = state
+                    .contexts
+                    .iter()
+                    .filter(|(id, _)| **id != cache_id && !state.context_flights.contains_key(*id))
+                    .min_by_key(|(_, entry)| entry.touched)
+                    .map(|(id, _)| id.clone());
+                if let Some(id) = oldest {
+                    state.contexts.remove(&id);
+                } else {
+                    break;
+                }
+            }
+            let flight = Arc::new(Flight::default());
+            state
+                .context_flights
+                .insert(cache_id.clone(), flight.clone());
+            (
+                flight,
+                entry,
+                *state.generations.get(account_id).unwrap_or(&0),
+            )
+        };
+        let result = (|| {
+            let origins = self.link_context()["gitlabOrigins"].clone();
+            let credentials = self.store_credentials(account_id).map_err(provider_error)?;
+            let full =
+                self.providers
+                    .context(&credentials, &key, &json!({"gitlabOrigins":origins}))?;
+            let issue = &full["issue"];
+            let mut accounts = vec![
+                json!({"accountId":account_id,"provider":"atlassian","name":account["name"],"lastSyncAt":(self.now)(),"issues":[issue],"mergeRequests":[],"error":null}),
+            ];
+            let references: Vec<Value> = array(&issue["mergeRequestLinks"])
+                .into_iter()
+                .map(|mut link| {
+                    link["issueUrl"] = issue["url"].clone();
+                    link["key"] = issue["key"].clone();
+                    link
+                })
+                .collect();
+            for gitlab in self
+                .store_accounts()
+                .iter()
+                .filter(|a| a["provider"] == "gitlab")
+            {
+                let id = text(gitlab, "id");
+                let gitlab_generation = self.generation(id);
+                let previous = entry
+                    .value
+                    .as_ref()
+                    .and_then(|v| v["work"]["accounts"].as_array())
+                    .and_then(|a| a.iter().find(|a| a["accountId"] == id))
+                    .cloned();
+                let work = if (self.now)() < self.work_retry_at(id) {
+                    Err(provider_error("GitLab 서버 재시도 대기 중이에요.".into()))
+                } else {
+                    self.store_credentials(id).map_err(provider_error).and_then(|credentials|self.providers.work(&credentials,std::slice::from_ref(&key),&json!({"gitlabOrigins":origins,"references":references,"onlyLinked":true})))
+                };
+                if !self.active(id, gitlab_generation) {
+                    continue;
+                }
+                let mut value = match work {
+                    Ok(mut value) => {
+                        value["lastSyncAt"] = json!((self.now)());
+                        value["error"] = Value::Null;
+                        value
+                    }
+                    Err(cause) => {
+                        if cause.status.is_some_and(|s| s == 429 || s >= 500) {
+                            self.defer_work(id, &cause);
+                        }
+                        let mut value = previous.unwrap_or_else(|| json!({}));
+                        value["issues"] = json!([]);
+                        if !value["mergeRequests"].is_array() {
+                            value["mergeRequests"] = json!([]);
+                        }
+                        value["error"] = json!(cause.message);
+                        value["nextRetryAt"] = optional_time(self.work_retry_at(id));
+                        value
+                    }
+                };
+                value["accountId"] = json!(id);
+                value["provider"] = json!("gitlab");
+                value["name"] = gitlab["name"].clone();
+                accounts.push(value);
+            }
+            if !self.active(account_id, generation) {
+                return Err(provider_error("조회 중 계정이 제거됐어요.".into()));
+            }
+            let value = json!({"work":{"loaded":true,"online":true,"accounts":accounts},"description":full["description"],"comments":full["comments"],"changes":full["changes"],"fetchedAt":(self.now)(),"accountId":account_id});
+            let retry_after = full["changes"]["retryAfterMs"].as_u64().unwrap_or(0);
+            if retry_after > 0 {
+                self.defer_work(
+                    account_id,
+                    &ProviderError {
+                        message: String::new(),
+                        status: None,
+                        retry_after_ms: Some(retry_after),
+                    },
+                );
+            }
+            Ok((value, retry_after))
+        })();
+        let output = if !self.active(account_id, generation) {
+            self.state.lock().unwrap().contexts.remove(&cache_id);
+            Err("조회 중 계정이 제거됐어요.".into())
+        } else {
+            match result {
+                Ok((value, retry_after)) => {
+                    entry.value = Some(value);
+                    entry.error = None;
+                    entry.retry.reset();
+                    if retry_after > 0 {
+                        entry.retry.next_retry_at = (self.now)().saturating_add(retry_after);
+                    }
+                    Ok(self.cached_context(&entry, None, entry.retry.next_retry_at))
+                }
+                Err(cause) => {
+                    entry.retry.fail((self.now)(), &cause, false);
+                    entry.error = Some(cause.message.clone());
+                    if cause.status.is_some_and(|s| s == 429 || s >= 500) {
+                        self.defer_work(account_id, &cause);
+                    }
+                    if entry.value.is_some() {
+                        Ok(self.cached_context(
+                            &entry,
+                            Some(&cause.message),
+                            entry.retry.next_retry_at,
+                        ))
+                    } else {
+                        Err(cause.message)
+                    }
+                }
+            }
+        };
+        entry.at = Some((self.now)());
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state.generations.get(account_id).unwrap_or(&0) == generation
+                && active_ids.contains(account_id)
+                && state.contexts.contains_key(&cache_id)
+            {
+                state.contexts.insert(cache_id.clone(), entry);
+            }
+            state.context_flights.remove(&cache_id);
+        }
+        flight.finish(output.clone());
+        output
+    }
+}
+fn merge(target: &mut Value, source: &Value) {
+    if let Some(map) = source.as_object() {
+        for (key, value) in map {
+            target[key] = value.clone();
+        }
+    }
+}
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !value.is_empty() && !values.contains(&value) {
+        values.push(value);
+    }
+}
+fn valid_ticket_key(key: &str) -> bool {
+    let Some((project, number)) = key.rsplit_once('-') else {
+        return false;
+    };
+    !project.is_empty()
+        && project.len() <= 50
+        && project.as_bytes()[0].is_ascii_uppercase()
+        && project
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        && !number.is_empty()
+        && number.len() <= 15
+        && number.bytes().all(|c| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::thread::{self, JoinHandle};
+
+    struct Server {
+        address: String,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+    impl Server {
+        fn new(handler: Arc<dyn Fn(Value) -> Value + Send + Sync>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let thread = thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stopped.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let mut stream = stream.unwrap();
+                    let handler = handler.clone();
+                    thread::spawn(move || {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(3)))
+                            .unwrap();
+                        let mut bytes = Vec::new();
+                        let mut chunk = [0; 4096];
+                        let (header_end, length) = loop {
+                            let read = stream.read(&mut chunk).unwrap();
+                            if read == 0 {
+                                return;
+                            }
+                            bytes.extend_from_slice(&chunk[..read]);
+                            if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let header = String::from_utf8_lossy(&bytes[..at]);
+                                let length = header
+                                    .lines()
+                                    .find_map(|line| {
+                                        line.split_once(':')
+                                            .filter(|(k, _)| {
+                                                k.eq_ignore_ascii_case("content-length")
+                                            })
+                                            .map(|(_, v)| v.trim().parse::<usize>().unwrap())
+                                    })
+                                    .unwrap_or(0);
+                                break (at + 4, length);
+                            }
+                        };
+                        while bytes.len() < header_end + length {
+                            let read = stream.read(&mut chunk).unwrap();
+                            if read == 0 {
+                                return;
+                            }
+                            bytes.extend_from_slice(&chunk[..read]);
+                        }
+                        let request: Value =
+                            serde_json::from_slice(&bytes[header_end..header_end + length])
+                                .unwrap();
+                        let body = handler(request).to_string();
+                        let response=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+                        let _ = stream.write_all(response.as_bytes());
+                    });
+                }
+            });
+            Self {
+                address,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(&self.address);
+            if let Some(thread) = self.thread.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
+    struct Fixture {
+        service: Arc<NativeService>,
+        store: Arc<Mutex<AccountStore>>,
+        clock: Arc<AtomicU64>,
+        events: Arc<Mutex<Vec<(String, Value)>>>,
+        path: PathBuf,
+        _server: Server,
+    }
+    impl Fixture {
+        fn new(handler: impl Fn(Value) -> Value + Send + Sync + 'static) -> Self {
+            let server = Server::new(Arc::new(handler));
+            let path = std::env::temp_dir()
+                .join(format!("nuuasify-native-service-{}", uuid::Uuid::new_v4()));
+            let store = Arc::new(Mutex::new(AccountStore::new(path.clone()).unwrap()));
+            let providers = Arc::new(
+                Providers::with_test_transport(&format!("http://{}", server.address)).unwrap(),
+            );
+            let clock = Arc::new(AtomicU64::new(1000));
+            let now = clock.clone();
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let emitted = events.clone();
+            let service = NativeService::with_backends(
+                store.clone(),
+                providers,
+                Arc::new(move |event, value| emitted.lock().unwrap().push((event.into(), value))),
+                Arc::new(move || now.load(Ordering::SeqCst)),
+            );
+            Self {
+                service,
+                store,
+                clock,
+                events,
+                path,
+                _server: server,
+            }
+        }
+        fn account(&self, provider: &str) -> String {
+            let profile = json!({"name":"합성 사용자","userId":"self","siteHostname":"team.atlassian.net","siteCloudId":"cloud"});
+            self.store.lock().unwrap().add(&json!({"storage":"session","provider":provider,"baseUrl":if provider=="gitlab" {"https://git.example.com"} else {"https://home.atlassian.com"},"username":"sample@example.com","token":"synthetic-private-token"}),&profile).unwrap()
+        }
+        fn advance(&self, ms: u64) {
+            self.clock.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.service.stop();
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+    fn ok(value: Value) -> Value {
+        json!({"ok":true,"value":value})
+    }
+    fn error(message: &str, status: Option<u16>, retry: Option<u64>) -> Value {
+        json!({"ok":false,"error":{"message":message,"status":status,"retryAfterMs":retry}})
+    }
+    fn item(request: &Value, id: &str, read: bool) -> Value {
+        json!({"id":id,"accountId":request["account"]["id"],"product":"jira","url":"https://team.atlassian.net/browse/DEMO-1","read":read,"timestamp":"2026-01-01T00:00:00Z"})
+    }
+    fn default_response(request: &Value) -> Value {
+        match text(request, "method") {
+            "profile" => ok(json!({"name":"합성 사용자","userId":"self"})),
+            "notifications" => ok(json!({"items":[item(request,"one",false)]})),
+            "enrichNotificationComments" => ok(request["items"].clone()),
+            "markRead" => ok(Value::Null),
+            "work" => ok(json!({"issues":[],"mergeRequests":[]})),
+            "context" => ok(
+                json!({"issue":{"key":request["key"],"url":format!("https://team.atlassian.net/browse/{}",text(request,"key")),"mergeRequestLinks":[]},"description":{"text":"합성 설명","truncated":false},"comments":{"items":[],"total":0,"truncated":false,"unavailable":false},"changes":{"items":[],"unavailable":false,"truncated":false}}),
+            ),
+            method => panic!("Unexpected synthetic request {method}"),
+        }
+    }
+    #[derive(Default)]
+    struct Gate {
+        state: Mutex<(usize, bool)>,
+        changed: Condvar,
+    }
+    impl Gate {
+        fn enter(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.0 += 1;
+            self.changed.notify_all();
+            while !state.1 {
+                state = self.changed.wait(state).unwrap();
+            }
+        }
+        fn wait(&self, count: usize) {
+            let state = self.state.lock().unwrap();
+            let (state, timeout) = self
+                .changed
+                .wait_timeout_while(state, Duration::from_secs(5), |s| s.0 < count)
+                .unwrap();
+            assert!(
+                !timeout.timed_out(),
+                "Expected {count} requests, saw {}",
+                state.0
+            );
+        }
+        fn release(&self) {
+            self.state.lock().unwrap().1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    #[test]
+    fn account_validation_preserves_origin_and_session_contract() {
+        let result=validate_account(&json!({"provider":"gitlab","baseUrl":"https://GIT.example.com:443/","token":" token ","storage":"session"})).unwrap();
+        assert_eq!(result["baseUrl"], "https://git.example.com");
+        assert_eq!(result["token"], "token");
+        assert_eq!(result["storage"], "session");
+        for url in [
+            "http://git.example.com",
+            "https://u:p@git.example.com",
+            "https://git.example.com/a",
+            "https://git.example.com/?token=x",
+            "https://git.example.com/#x",
+        ] {
+            assert!(
+                validate_account(&json!({"provider":"gitlab","baseUrl":url,"token":"token"}))
+                    .is_err()
+            );
+        }
+        assert!(validate_account(
+            &json!({"provider":"atlassian","token":"token","username":"sample"})
+        )
+        .is_err());
+        assert_eq!(validate_account(&json!({"provider":"atlassian","baseUrl":"https://ignored.invalid/path","token":"token","username":" sample@example.com "})).unwrap()["baseUrl"],"https://home.atlassian.com");
+    }
+    #[test]
+    fn refresh_coalesces_without_blocking_state_or_resurrecting_removed_accounts() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let count = Arc::new(AtomicU64::new(0));
+        let calls = count.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                calls.fetch_add(1, Ordering::SeqCst);
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        let first = f.service.clone();
+        let a = thread::spawn(move || first.refresh(0));
+        gate.wait(1);
+        let second = f.service.clone();
+        let b = thread::spawn(move || second.refresh(0));
+        let service = f.service.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(service.snapshot()).unwrap());
+        let state = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("state must remain responsive during network IO");
+        assert_eq!(state["accounts"][0]["syncing"], true);
+        assert!(!state.to_string().contains("synthetic-private-token"));
+        f.service.remove_account(&id).unwrap();
+        gate.release();
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(f.service.snapshot()["notifications"], json!([]));
+        assert_eq!(f.service.snapshot()["accounts"], json!([]));
+    }
+    #[test]
+    fn notification_backoff_retry_after_and_offline_are_account_scoped() {
+        let limited = Arc::new(AtomicBool::new(true));
+        let failing = limited.clone();
+        let calls = Arc::new(AtomicU64::new(0));
+        let requested = calls.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                requested.fetch_add(1, Ordering::SeqCst);
+                if failing.load(Ordering::SeqCst) {
+                    return error("limited", Some(429), Some(90_000));
+                }
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        f.service.refresh(0);
+        assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
+        assert!(f
+            .service
+            .retry_account(&id)
+            .unwrap_err()
+            .contains("재시도 대기"));
+        f.service.refresh(0);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        f.advance(90_000);
+        limited.store(false, Ordering::SeqCst);
+        f.service.retry_account(&id).unwrap();
+        assert!(f.service.snapshot()["accounts"][0]["nextRetryAt"].is_null());
+        f.service.dispatch("online", json!(false)).unwrap();
+        assert!(f
+            .service
+            .retry_account(&id)
+            .unwrap_err()
+            .contains("오프라인"));
+        f.service.refresh(0);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn retry_button_bypasses_only_ordinary_backoff() {
+        let failing = Arc::new(AtomicBool::new(true));
+        let mode = failing.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" && mode.load(Ordering::SeqCst) {
+                return error("temporarily offline", Some(403), None);
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        f.service.refresh(0);
+        assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 61_000);
+        failing.store(false, Ordering::SeqCst);
+        f.service.retry_account(&id).unwrap();
+        assert_eq!(f.service.snapshot()["accounts"][0]["error"], Value::Null);
+    }
+    #[test]
+    fn failed_reads_roll_back_and_reconcile_server_state_but_429_never_refetches() {
+        for (status, server_read, success) in
+            [(403, false, false), (403, true, true), (429, false, false)]
+        {
+            let writes = Arc::new(AtomicU64::new(0));
+            let attempts = writes.clone();
+            let requests = Arc::new(AtomicU64::new(0));
+            let reads = requests.clone();
+            let f = Fixture::new(move |request| match text(&request, "method") {
+                "markRead" => {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    error("write denied", Some(status), Some(120_000))
+                }
+                "notifications" => {
+                    let n = reads.fetch_add(1, Ordering::SeqCst);
+                    ok(json!({"items":[item(&request,"one",n>0 && server_read)]}))
+                }
+                _ => default_response(&request),
+            });
+            let id = f.account("gitlab");
+            f.service.refresh(0);
+            let result = f
+                .service
+                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}));
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                f.service.snapshot()["notifications"][0]["read"],
+                server_read
+            );
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                if status == 429 { 1 } else { 2 }
+            );
+            if status == 429 {
+                assert!(f
+                    .service
+                    .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+                    .unwrap_err()
+                    .contains("서버 요청 제한"));
+                assert_eq!(writes.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+    #[test]
+    fn older_pages_preserve_local_reads_and_survive_fresh_polls() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let pages = Arc::new(AtomicU64::new(0));
+        let count = pages.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                if request["options"]["continuation"].is_object() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    incoming.enter();
+                    return ok(
+                        json!({"items":[item(&request,"one",false),item(&request,"old",false)],"continuation":null}),
+                    );
+                }
+                return ok(
+                    json!({"items":[item(&request,"one",true)],"continuation":{"pending":6},"truncated":true}),
+                );
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        f.service.refresh(0);
+        let service = f.service.clone();
+        let first_id = id.clone();
+        let a = thread::spawn(move || service.load_older(&first_id).unwrap());
+        gate.wait(1);
+        let service = f.service.clone();
+        let second_id = id.clone();
+        let b = thread::spawn(move || service.load_older(&second_id).unwrap());
+        gate.release();
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(pages.load(Ordering::SeqCst), 1);
+        f.service.refresh(0);
+        let snapshot = f.service.snapshot();
+        assert_eq!(snapshot["notifications"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snapshot["notifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == "one")
+                .unwrap()["read"],
+            true
+        );
+        assert_eq!(snapshot["accounts"][0]["hasOlder"], false);
+        assert!(!f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(event, _)| event == "new-notifications"));
+    }
+    #[test]
+    fn refresh_during_a_read_is_deferred_until_the_mutation_finishes() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let requests = Arc::new(AtomicU64::new(0));
+        let count = requests.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "markRead" {
+                incoming.enter();
+            }
+            if request["method"] == "notifications" {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        f.service.refresh(0);
+        let service = f.service.clone();
+        let task = thread::spawn(move || {
+            service
+                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+                .unwrap()
+        });
+        gate.wait(1);
+        f.service.refresh(0);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn own_activity_and_captured_actor_filters_leave_raw_cache_recoverable() {
+        let f = Fixture::new(|request| {
+            if request["method"] == "notifications" {
+                let mut own = item(&request, "own", false);
+                own["actorId"] = json!("self");
+                let mut other = item(&request, "other", false);
+                other["actorId"] = json!("integration");
+                other["title"] = json!("원문 제목");
+                other["commentText"] = json!(
+                    "예시 작성자 mentioned this issue in a commit of Sample / App:\nfeat: 예시"
+                );
+                return ok(json!({"items":[own,other]}));
+            }
+            default_response(&request)
+        });
+        f.account("gitlab");
+        f.service.refresh(0);
+        assert_eq!(
+            f.service.snapshot()["notifications"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(text(&f.service.snapshot()["notifications"][0], "title")
+            .contains("예시 작성자님이 커밋에서"));
+        let mut rules = rules::default_rules();
+        rules[1]["actorFilter"] = json!({"mode":"blocklist","names":["예시 작성자"]});
+        f.service
+            .dispatch("settings", json!({"notificationRules":rules}))
+            .unwrap();
+        assert_eq!(f.service.snapshot()["notifications"], json!([]));
+        f.service
+            .dispatch(
+                "settings",
+                json!({"hideOwnActivity":false,"notificationRules":[]}),
+            )
+            .unwrap();
+        assert_eq!(
+            f.service.snapshot()["notifications"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            f.service.snapshot()["notifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == "other")
+                .unwrap()["title"],
+            "원문 제목"
+        );
+    }
+    #[test]
+    fn work_loads_jira_first_and_retains_a_newer_shared_retry_deadline() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let captured = calls.clone();
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "work" {
+                captured.lock().unwrap().push(request.clone());
+                if request["account"]["provider"] == "atlassian" {
+                    incoming.enter();
+                    return ok(
+                        json!({"issues":[{"key":"DEMO-1","url":"https://team.atlassian.net/browse/DEMO-1","mergeRequestLinks":[{"url":"https://git.example.com/a/b/-/merge_requests/7"}]}],"mergeRequests":[]}),
+                    );
+                }
+            }
+            default_response(&request)
+        });
+        let jira = f.account("atlassian");
+        f.account("gitlab");
+        let service = f.service.clone();
+        let task = thread::spawn(move || service.refresh_work(0).unwrap());
+        gate.wait(1);
+        f.service.defer_work(
+            &jira,
+            &ProviderError {
+                message: "shared".into(),
+                status: Some(429),
+                retry_after_ms: Some(400_000),
+            },
+        );
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(f.service.work_retry_at(&jira), 401_000);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["account"]["provider"], "atlassian");
+        assert_eq!(calls[1]["keys"], json!(["DEMO-1"]));
+        assert_eq!(
+            calls[1]["context"]["references"][0]["issueUrl"],
+            "https://team.atlassian.net/browse/DEMO-1"
+        );
+        assert!(!calls
+            .iter()
+            .any(|call| call.to_string().contains("synthetic-private-token")));
+    }
+    #[test]
+    fn full_context_coalesces_enforces_cooldown_and_serves_stale_data_offline() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let count = Arc::new(AtomicU64::new(0));
+        let calls = count.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "context" {
+                calls.fetch_add(1, Ordering::SeqCst);
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        f.account("atlassian");
+        let input = json!({"key":"DEMO-1"});
+        let service = f.service.clone();
+        let a = thread::spawn(move || service.ticket_context(&json!({"key":"DEMO-1"})).unwrap());
+        gate.wait(1);
+        let service = f.service.clone();
+        let b = thread::spawn(move || service.ticket_context(&json!({"key":"DEMO-1"})).unwrap());
+        gate.release();
+        assert_eq!(a.join().unwrap(), b.join().unwrap());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        f.service
+            .ticket_context(&json!({"key":"DEMO-1","refresh":true}))
+            .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        f.advance(10_000);
+        f.service
+            .ticket_context(&json!({"key":"DEMO-1","refresh":true}))
+            .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        f.service.dispatch("online", json!(false)).unwrap();
+        let stale = f.service.ticket_context(&input).unwrap();
+        assert_eq!(stale["online"], false);
+        assert_eq!(stale["stale"], true);
+        assert_eq!(stale["description"]["text"], "합성 설명");
+        assert!(f
+            .service
+            .ticket_context(&json!({"key":"DEMO-2"}))
+            .unwrap_err()
+            .contains("오프라인"));
+    }
+    #[test]
+    fn context_budget_account_removal_and_lru_bounds_are_enforced() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "context" {
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        let id = f.account("atlassian");
+        let mut tasks = Vec::new();
+        for i in 1..=4 {
+            let service = f.service.clone();
+            tasks.push(thread::spawn(move || {
+                service.ticket_context(&json!({"key":format!("DEMO-{i}")}))
+            }));
+        }
+        gate.wait(4);
+        assert!(f
+            .service
+            .ticket_context(&json!({"key":"DEMO-5"}))
+            .unwrap_err()
+            .contains("조회가 많"));
+        f.service.remove_account(&id).unwrap();
+        gate.release();
+        for task in tasks {
+            assert!(task.join().unwrap().unwrap_err().contains("제거"));
+        }
+        assert!(f.service.state.lock().unwrap().contexts.is_empty());
+        f.account("atlassian");
+        for i in 1..=30 {
+            f.service
+                .ticket_context(&json!({"key":format!("DEMO-{i}")}))
+                .unwrap();
+        }
+        assert_eq!(f.service.state.lock().unwrap().contexts.len(), 25);
+    }
+    #[test]
+    fn context_optional_history_retry_after_blocks_other_tickets_without_hiding_details() {
+        let f = Fixture::new(|request| {
+            let mut result = default_response(&request);
+            if request["method"] == "context" {
+                result["value"]["changes"] =
+                    json!({"items":[],"unavailable":true,"retryAfterMs":90_000});
+            }
+            result
+        });
+        let id = f.account("atlassian");
+        let full = f.service.ticket_context(&json!({"key":"DEMO-1"})).unwrap();
+        assert_eq!(full["changes"]["unavailable"], true);
+        assert_eq!(full["comments"]["unavailable"], false);
+        assert_eq!(full["nextRetryAt"], 91_000);
+        assert_eq!(f.service.work_retry_at(&id), 91_000);
+        assert!(f
+            .service
+            .ticket_context(&json!({"key":"DEMO-2"}))
+            .unwrap_err()
+            .contains("재시도"));
+    }
+
+    #[test]
+    fn retained_comment_backlog_is_enriched_once_with_fresh_comments_first() {
+        let batches = Arc::new(Mutex::new(Vec::<Vec<Value>>::new()));
+        let captured = batches.clone();
+        let fresh = Arc::new(AtomicBool::new(false));
+        let added = fresh.clone();
+        let f = Fixture::new(move |request| match text(&request, "method") {
+            "notifications" => {
+                assert_eq!(request["options"]["includeCommentDetails"], false);
+                if request["options"]["continuation"].is_object() {
+                    return ok(
+                        json!({"items":[item(&request,"recent",false),item(&request,"old",false)],"continuation":null}),
+                    );
+                }
+                let mut items = vec![item(&request, "recent", true)];
+                if added.load(Ordering::SeqCst) {
+                    items.insert(0, item(&request, "new", false));
+                }
+                ok(json!({"items":items,"continuation":{"after":"older"}}))
+            }
+            "enrichNotificationComments" => {
+                captured.lock().unwrap().push(array(&request["items"]));
+                ok(request["items"].clone())
+            }
+            _ => default_response(&request),
+        });
+        let id = f.account("atlassian");
+        f.service.refresh(0);
+        f.service.load_older(&id).unwrap();
+        // Missing read retains the existing markRead default of true.
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":["old"]}))
+            .unwrap();
+        fresh.store(true, Ordering::SeqCst);
+        f.service.refresh(0);
+        let batch_guard = batches.lock().unwrap();
+        assert_eq!(batch_guard.len(), 3);
+        assert_eq!(
+            batch_guard[2]
+                .iter()
+                .map(|i| text(i, "id"))
+                .collect::<Vec<_>>(),
+            vec!["new", "recent", "old"]
+        );
+        assert_eq!(batch_guard[2][2]["read"], true);
+        drop(batch_guard);
+        f.service
+            .dispatch("settings", json!({"notificationRules":[]}))
+            .unwrap();
+        f.service.refresh(0);
+        assert_eq!(batches.lock().unwrap().len(), 3);
+        f.service
+            .dispatch(
+                "settings",
+                json!({"notificationRules":rules::default_rules()}),
+            )
+            .unwrap();
+        f.service.refresh(0);
+        assert_eq!(batches.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn read_and_older_requests_reacquire_after_a_new_poll_wins_the_wait_boundary() {
+        for older in [false, true] {
+            let pages = Arc::new(AtomicU64::new(0));
+            let page_calls = pages.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "notifications" {
+                    if request["options"]["continuation"].is_object() {
+                        page_calls.fetch_add(1, Ordering::SeqCst);
+                        return ok(
+                            json!({"items":[item(&request,"old",false)],"continuation":null}),
+                        );
+                    }
+                    return ok(
+                        json!({"items":[item(&request,"one",false)],"continuation":{"pending":2}}),
+                    );
+                }
+                default_response(&request)
+            });
+            let id = f.account("gitlab");
+            f.service.refresh(0);
+            let first = Arc::new(Flight::default());
+            f.service
+                .state
+                .lock()
+                .unwrap()
+                .notification_flights
+                .insert(id.clone(), first.clone());
+            let service = f.service.clone();
+            let operation_id = id.clone();
+            let operation = thread::spawn(move || {
+                if older {
+                    service.load_older(&operation_id)
+                } else {
+                    service.mark_read(&json!({"accountId":operation_id,"ids":["one"],"read":true}))
+                }
+            });
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&first) < 3 && std::time::Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert!(
+                Arc::strong_count(&first) >= 3,
+                "Operation must be waiting on the first poll"
+            );
+            // Reserve another regular poll before waking the first poll's waiter.
+            // The waiter must recheck that flight and still execute its own operation.
+            let second = Arc::new(Flight::default());
+            f.service
+                .state
+                .lock()
+                .unwrap()
+                .notification_flights
+                .insert(id.clone(), second.clone());
+            first.finish(Ok(Value::Null));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&second) < 3 && std::time::Instant::now() < deadline {
+                thread::yield_now();
+            }
+            let waited_for_second = Arc::strong_count(&second) >= 3;
+            f.service
+                .state
+                .lock()
+                .unwrap()
+                .notification_flights
+                .remove(&id);
+            second.finish(Ok(Value::Null));
+            let result = operation.join().unwrap().unwrap();
+            assert!(
+                waited_for_second,
+                "A read cannot reserve a mutation over a newer poll"
+            );
+            if older {
+                assert_eq!(
+                    pages.load(Ordering::SeqCst),
+                    1,
+                    "Waiting on a regular poll must not consume the older-page action"
+                );
+            } else {
+                assert_eq!(result["notifications"][0]["read"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_changes_publish_snapshots_in_capture_order() {
+        let f = Fixture::new(|request| default_response(&request));
+        let gate = Arc::new(Gate::default());
+        let first = gate.clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let captured = events.clone();
+        let calls = Arc::new(AtomicU64::new(0));
+        let service = NativeService::with_backends(
+            f.store.clone(),
+            f.service.providers.clone(),
+            Arc::new(move |event, value| {
+                if event == "changed" {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        first.enter();
+                    }
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push(value["settings"]["unreadOnly"].clone());
+                }
+            }),
+            f.service.now.clone(),
+        );
+        let first_service = service.clone();
+        let a = thread::spawn(move || {
+            first_service
+                .dispatch("settings", json!({"unreadOnly":true}))
+                .unwrap()
+        });
+        gate.wait(1);
+        let second_service = service.clone();
+        let b = thread::spawn(move || {
+            second_service
+                .dispatch("settings", json!({"unreadOnly":false}))
+                .unwrap()
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while f.store.lock().unwrap().settings()["unreadOnly"] != false {
+            assert!(std::time::Instant::now() < until);
+            thread::yield_now();
+        }
+        gate.release();
+        a.join().unwrap();
+        b.join().unwrap();
+        assert_eq!(*events.lock().unwrap(), vec![json!(true), json!(false)]);
+    }
+
+    #[test]
+    fn slow_work_and_one_slow_account_do_not_delay_another_accounts_poll_tick() {
+        let notification_gate = Arc::new(Gate::default());
+        let work_gate = Arc::new(Gate::default());
+        let slow_notifications = notification_gate.clone();
+        let slow_work = work_gate.clone();
+        let (sent, received) = mpsc::channel();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                if request["account"]["provider"] == "atlassian" {
+                    slow_notifications.enter();
+                } else {
+                    sent.send(()).unwrap();
+                }
+            }
+            if request["method"] == "work" && request["account"]["provider"] == "atlassian" {
+                slow_work.enter();
+            }
+            default_response(&request)
+        });
+        let slow = f.account("atlassian");
+        let fast = f.account("gitlab");
+        f.service.start_work();
+        f.advance(WORK_MS);
+        // Drive the production scheduler's clock rather than waiting two real minutes.
+        f.service.running.store(true, Ordering::SeqCst);
+        f.service.schedule_poll();
+        notification_gate.wait(1);
+        work_gate.wait(1);
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while f
+            .service
+            .state
+            .lock()
+            .unwrap()
+            .scheduled_notifications
+            .contains(&fast)
+        {
+            assert!(std::time::Instant::now() < until);
+            thread::yield_now();
+        }
+        f.advance(POLL_MS);
+        f.service.schedule_poll();
+        let second = received.recv_timeout(Duration::from_secs(5));
+        let slow_count = notification_gate.state.lock().unwrap().0;
+        let work_count = work_gate.state.lock().unwrap().0;
+        let flights: Vec<_> = f
+            .service
+            .state
+            .lock()
+            .unwrap()
+            .notification_flights
+            .values()
+            .cloned()
+            .collect();
+        let work = f.service.state.lock().unwrap().work_refresh.clone();
+        notification_gate.release();
+        work_gate.release();
+        for flight in flights {
+            flight.wait().unwrap();
+        }
+        if let Some(work) = work {
+            work.wait().unwrap();
+        }
+        second.unwrap();
+        assert_eq!(
+            slow_count, 1,
+            "Slow account must have only one scheduled worker"
+        );
+        assert_eq!(
+            work_count, 1,
+            "Slow work must have only one scheduled worker"
+        );
+        assert!(f.service.snapshot()["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == slow));
+    }
+
+    #[test]
+    fn start_is_idempotent_and_stop_suppresses_late_poll_events() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let count = Arc::new(AtomicU64::new(0));
+        let requests = count.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                requests.fetch_add(1, Ordering::SeqCst);
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        f.account("gitlab");
+        f.service.start();
+        f.service.start();
+        gate.wait(1);
+        f.service.stop();
+        f.events.lock().unwrap().clear();
+        // Waiting on the owned flight joins the request without a timing-based sleep.
+        let flight = f
+            .service
+            .state
+            .lock()
+            .unwrap()
+            .notification_flights
+            .values()
+            .next()
+            .cloned()
+            .unwrap();
+        gate.release();
+        flight.wait().unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(f.events.lock().unwrap().is_empty());
+    }
+}

@@ -1,4 +1,4 @@
-use crate::{sidecar, test_directory};
+use crate::{runtime, test_directory};
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -51,7 +51,7 @@ impl WindowState {
 }
 
 pub(crate) struct Desktop {
-    service: Arc<sidecar::Sidecar>,
+    service: Arc<runtime::Runtime>,
     session: Mutex<Option<crate::session::SessionObserver>>,
     window: Mutex<WindowState>,
     keep_menu: CheckMenuItem<tauri::Wry>,
@@ -60,7 +60,7 @@ pub(crate) struct Desktop {
 
 impl Desktop {
     pub(crate) fn new(
-        service: Arc<sidecar::Sidecar>,
+        service: Arc<runtime::Runtime>,
         keep_menu: CheckMenuItem<tauri::Wry>,
         login_menu: CheckMenuItem<tauri::Wry>,
         requested: bool,
@@ -384,9 +384,9 @@ pub(crate) async fn desktop_request(
             }
             Err("캡처를 저장하지 못했어요.".into())
         }
-        "get-runtime" => {
-            Ok(json!({"appVersion":app.package_info().version.to_string(),"runtime":"tauri"}))
-        }
+        "get-runtime" => Ok(
+            json!({"appVersion":app.package_info().version.to_string(),"runtime":"tauri","serviceRuntime":"rust"}),
+        ),
         "state" => {
             let mut state = desktop.service.request("state", json!(args)).await?;
             state["openAtLogin"] = json!(login_state(&app));

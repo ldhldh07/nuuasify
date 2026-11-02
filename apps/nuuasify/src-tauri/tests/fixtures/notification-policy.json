@@ -1,0 +1,1265 @@
+{
+  "defaultRules": [
+    {
+      "id": "gitlab-merge-request",
+      "name": "GitLab MR 티켓 언급",
+      "enabled": true,
+      "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+      "flags": "s",
+      "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+      "descriptionTemplate": "${title} / ${project}\n${branch}"
+    },
+    {
+      "id": "gitlab-commit",
+      "name": "GitLab 커밋 티켓 언급",
+      "enabled": true,
+      "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+      "flags": "s",
+      "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+      "descriptionTemplate": "${title} / ${project}\n${branch}"
+    }
+  ],
+  "upgradeCases": [
+    {
+      "input": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?) on branch (?<branch>[^\\r\\n]+):\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor} 님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project} / ${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "expected": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ]
+    }
+  ],
+  "validateCases": [
+    {
+      "input": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "expected": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ]
+    },
+    {
+      "input": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}",
+          "actorFilter": {
+            "mode": "blocklist",
+            "names": [
+              " 가 ",
+              "가",
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}",
+          "actorFilter": {
+            "mode": "blocklist",
+            "names": [
+              "가",
+              "Writer"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "input": [
+        {
+          "pattern": "^(?<actor>Writer)?x$",
+          "titleTemplate": "${actor}",
+          "actorFilter": {
+            "mode": "allowlist",
+            "names": [
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "id": "rule-1",
+          "name": "규칙 1",
+          "enabled": true,
+          "pattern": "^(?<actor>Writer)?x$",
+          "flags": "",
+          "titleTemplate": "${actor}",
+          "descriptionTemplate": "",
+          "actorFilter": {
+            "mode": "allowlist",
+            "names": [
+              "Writer"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "previewCases": [
+    {
+      "rules": [
+        {
+          "pattern": "^\\d+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "١",
+      "expected": null
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^\\w+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "가",
+      "expected": null
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^\\s+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": " ",
+      "expected": null
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^\\Q(a)\\E$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "(a)",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[\\d]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "١",
+      "expected": null
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[^\\d]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "١",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[a-z&&[^a]]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "a]",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[a&&b]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "&",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[a~~b]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "~",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[[]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "[",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[]a]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "]",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[[:digit:]a]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "1",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^\\123+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "SS",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^[--a]+$",
+          "titleTemplate": "match"
+        }
+      ],
+      "text": "S",
+      "expected": {
+        "title": "match",
+        "description": "",
+        "commentRuleId": "rule-1"
+      }
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "text": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+      "expected": {
+        "title": "Writer님이 커밋에서 이 티켓을 언급했습니다",
+        "description": "feature(sample): 합성 변경 / Team / App",
+        "commentRuleId": "gitlab-commit"
+      }
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "text": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+      "expected": {
+        "title": "Writer님이 MR에서 이 티켓을 언급했습니다",
+        "description": "Draft: 합성 제목 / Team / App\nfix/sample",
+        "commentRuleId": "gitlab-merge-request"
+      }
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "text": "ordinary comment",
+      "expected": null
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "text": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+      "expected": {
+        "title": "가님이 커밋에서 이 티켓을 언급했습니다",
+        "description": "fix: sample / Team / App",
+        "commentRuleId": "gitlab-commit"
+      }
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}",
+          "actorFilter": {
+            "mode": "blocklist",
+            "names": [
+              " 가 ",
+              "가",
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "text": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+      "expected": {
+        "title": "Writer님이 커밋에서 이 티켓을 언급했습니다",
+        "description": "feature(sample): 합성 변경 / Team / App",
+        "commentRuleId": "gitlab-commit",
+        "hidden": true,
+        "matchedActor": "Writer",
+        "hiddenReason": "blocklist"
+      }
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}",
+          "actorFilter": {
+            "mode": "blocklist",
+            "names": [
+              " 가 ",
+              "가",
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "text": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+      "expected": {
+        "title": "가님이 커밋에서 이 티켓을 언급했습니다",
+        "description": "fix: sample / Team / App",
+        "commentRuleId": "gitlab-commit",
+        "hidden": true,
+        "matchedActor": "가",
+        "hiddenReason": "blocklist"
+      }
+    },
+    {
+      "rules": [
+        {
+          "pattern": "^(?<actor>Writer)?x$",
+          "titleTemplate": "${actor}",
+          "actorFilter": {
+            "mode": "allowlist",
+            "names": [
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "text": "x",
+      "expected": {
+        "title": "",
+        "description": "",
+        "commentRuleId": "rule-1",
+        "hidden": true,
+        "matchedActor": "",
+        "hiddenReason": "allowlist"
+      }
+    }
+  ],
+  "formatCases": [
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        }
+      ],
+      "items": [
+        {
+          "id": "0",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": false,
+          "commentText": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "3",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+          "url": "https://team.example/browse/DEMO-1"
+        }
+      ],
+      "expected": [
+        {
+          "id": "0",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": false,
+          "commentText": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+          "url": "https://team.example/browse/DEMO-1",
+          "title": "Writer님이 커밋에서 이 티켓을 언급했습니다",
+          "description": "feature(sample): 합성 변경 / Team / App",
+          "commentRuleId": "gitlab-commit"
+        },
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1",
+          "title": "Writer님이 MR에서 이 티켓을 언급했습니다",
+          "description": "Draft: 합성 제목 / Team / App\nfix/sample",
+          "commentRuleId": "gitlab-merge-request"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "3",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+          "url": "https://team.example/browse/DEMO-1",
+          "title": "가님이 커밋에서 이 티켓을 언급했습니다",
+          "description": "fix: sample / Team / App",
+          "commentRuleId": "gitlab-commit"
+        }
+      ]
+    },
+    {
+      "rules": [
+        {
+          "id": "gitlab-merge-request",
+          "name": "GitLab MR 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a merge request of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 MR에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}"
+        },
+        {
+          "id": "gitlab-commit",
+          "name": "GitLab 커밋 티켓 언급",
+          "enabled": true,
+          "pattern": "^(?<actor>.+?) mentioned this issue in a commit of (?<project>.+?)(?: on branch (?<branch>[^\\r\\n]+))?:\\s*\\n(?<title>[\\s\\S]+)$",
+          "flags": "s",
+          "titleTemplate": "${actor}님이 커밋에서 이 티켓을 언급했습니다",
+          "descriptionTemplate": "${title} / ${project}\n${branch}",
+          "actorFilter": {
+            "mode": "blocklist",
+            "names": [
+              " 가 ",
+              "가",
+              "Writer"
+            ]
+          }
+        }
+      ],
+      "items": [
+        {
+          "id": "0",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": false,
+          "commentText": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "3",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+          "url": "https://team.example/browse/DEMO-1"
+        }
+      ],
+      "expected": [
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1",
+          "title": "Writer님이 MR에서 이 티켓을 언급했습니다",
+          "description": "Draft: 합성 제목 / Team / App\nfix/sample",
+          "commentRuleId": "gitlab-merge-request"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        }
+      ]
+    },
+    {
+      "rules": [],
+      "items": [
+        {
+          "id": "0",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": false,
+          "commentText": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "3",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+          "url": "https://team.example/browse/DEMO-1"
+        }
+      ],
+      "expected": [
+        {
+          "id": "0",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": false,
+          "commentText": "Writer mentioned this issue in a commit of Team / App:\n\nfeature(sample): 합성 변경",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "1",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "Writer (https://gitlab.example/user) mentioned this issue in a merge request (https://gitlab.example/mr/1) of Team / App (https://gitlab.example/app) on branch fix/sample (https://gitlab.example/branch):\r\nDraft: 합성 제목",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "2",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "ordinary comment",
+          "url": "https://team.example/browse/DEMO-1"
+        },
+        {
+          "id": "3",
+          "accountId": "fixture",
+          "product": "jira",
+          "actorName": "Integration User",
+          "subjectTitle": "Ticket",
+          "read": true,
+          "commentText": "가 mentioned this issue in a commit of Team / App:\nfix: sample",
+          "url": "https://team.example/browse/DEMO-1"
+        }
+      ]
+    }
+  ],
+  "atlassian": [
+    {
+      "input": {
+        "notificationId": "a",
+        "timestamp": "2026-10-30T00:00:00Z",
+        "readState": "READ",
+        "category": "watching",
+        "content": {
+          "type": "jira-issue-comment",
+          "actor": {
+            "displayName": "Writer",
+            "ari": "ari:cloud:identity::user/user-1"
+          },
+          "message": "<b>Writer</b>  님이 댓글을 추가했습니다",
+          "entity": {
+            "title": "Writer 님의 &amp; Ticket",
+            "url": "https://team.example/browse/DEMO-1"
+          },
+          "path": {
+            "title": "Project"
+          }
+        }
+      },
+      "expected": {
+        "id": "a",
+        "accountId": "fixture",
+        "product": "jira",
+        "actorName": "Writer",
+        "actorId": "user-1",
+        "eventType": "jira-issue-comment",
+        "category": "watching",
+        "subjectTitle": "Writer 님의 & Ticket",
+        "title": "Writer님이 댓글을 추가했습니다",
+        "description": "Writer, Project, Writer 님의 & Ticket",
+        "url": "https://team.example/browse/DEMO-1",
+        "timestamp": "2026-10-30T00:00:00Z",
+        "read": true
+      }
+    },
+    {
+      "input": {
+        "notificationId": "b",
+        "content": {
+          "url": "https://team.example/wiki/page"
+        }
+      },
+      "expected": {
+        "id": "b",
+        "accountId": "fixture",
+        "product": "confluence",
+        "actorName": "",
+        "actorId": "",
+        "eventType": "",
+        "category": "",
+        "subjectTitle": "",
+        "title": "새 알림",
+        "description": "",
+        "url": "https://team.example/wiki/page",
+        "read": false
+      }
+    },
+    {
+      "input": {},
+      "expected": null
+    },
+    {
+      "input": null,
+      "expected": null
+    }
+  ],
+  "gitlab": [
+    {
+      "input": {
+        "id": 42,
+        "action_name": "mentioned",
+        "author": {
+          "id": 7,
+          "name": "Writer"
+        },
+        "target": {
+          "title": "<b>Review</b>"
+        },
+        "project": {
+          "name_with_namespace": "Team / App"
+        },
+        "target_url": "https://gitlab.example/app/-/merge_requests/1",
+        "created_at": "2026-10-30T00:00:00Z",
+        "state": "done"
+      },
+      "expected": {
+        "id": "42",
+        "accountId": "fixture",
+        "product": "gitlab",
+        "eventType": "mentioned",
+        "actorName": "Writer",
+        "actorId": "7",
+        "title": "Review",
+        "description": "Team / App, Writer",
+        "url": "https://gitlab.example/app/-/merge_requests/1",
+        "timestamp": "2026-10-30T00:00:00Z",
+        "read": true
+      }
+    },
+    {
+      "input": {
+        "id": 0,
+        "body": "Body",
+        "state": "pending"
+      },
+      "expected": {
+        "id": "0",
+        "accountId": "fixture",
+        "product": "gitlab",
+        "eventType": "",
+        "actorName": "",
+        "actorId": "",
+        "title": "Body",
+        "description": "",
+        "url": "",
+        "read": false
+      }
+    }
+  ],
+  "documents": [
+    {
+      "body": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "text": "Hello "
+              },
+              {
+                "type": "mention",
+                "attrs": {
+                  "text": "@Writer"
+                }
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "text": "<script>literal</script>",
+                "marks": [
+                  {
+                    "type": "link",
+                    "attrs": {
+                      "href": "https://example.test"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "maximum": 20000,
+      "expected": {
+        "text": "Hello @Writer\n<script>literal</script> (https://example.test)",
+        "truncated": false
+      }
+    },
+    {
+      "body": {
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "maximum": 10,
+      "expected": {
+        "text": "xxxxxxxxxx",
+        "truncated": true
+      }
+    },
+    {
+      "body": null,
+      "maximum": 20000,
+      "expected": {
+        "text": "",
+        "truncated": false
+      }
+    }
+  ],
+  "histories": [
+    {
+      "input": [
+        {
+          "created": "2026-10-30T00:00:00Z",
+          "author": {
+            "displayName": "Writer"
+          },
+          "items": [
+            {
+              "field": "status",
+              "fieldId": "status",
+              "fromString": "Open",
+              "toString": "Done"
+            },
+            {
+              "field": "description",
+              "fromString": "private-before",
+              "toString": "private-after"
+            },
+            {
+              "field": "attachment",
+              "toString": "sample.png"
+            },
+            {
+              "field": "priority",
+              "fromString": "Low",
+              "toString": "High"
+            }
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "created": "2026-10-30T00:00:00Z",
+          "author": {
+            "displayName": "Writer"
+          },
+          "items": [
+            {
+              "field": "status",
+              "fieldId": "status",
+              "fromString": "Open",
+              "toString": "Done"
+            },
+            {
+              "field": "description"
+            },
+            {
+              "field": "attachment",
+              "fromString": "",
+              "toString": "sample.png"
+            },
+            {
+              "field": "priority",
+              "fromString": "Low",
+              "toString": "High"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "updates": [
+    {
+      "item": {
+        "product": "jira",
+        "actorName": "Writer",
+        "title": "Writer updated a bug",
+        "subjectTitle": "Ticket",
+        "timestamp": "2026-10-30T00:00:01Z",
+        "url": "https://team.example/browse/DEMO-1"
+      },
+      "histories": [
+        {
+          "created": "2026-10-30T00:00:00Z",
+          "author": {
+            "displayName": "Writer"
+          },
+          "items": [
+            {
+              "field": "status",
+              "fieldId": "status",
+              "fromString": "Open",
+              "toString": "Done"
+            },
+            {
+              "field": "description",
+              "fromString": "private-before",
+              "toString": "private-after"
+            },
+            {
+              "field": "attachment",
+              "toString": "sample.png"
+            },
+            {
+              "field": "priority",
+              "fromString": "Low",
+              "toString": "High"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "product": "jira",
+        "actorName": "Writer",
+        "title": "Writer님이 상태, 설명, 첨부파일 외 1개 항목을 변경했습니다",
+        "subjectTitle": "Ticket",
+        "timestamp": "2026-10-30T00:00:01Z",
+        "url": "https://team.example/browse/DEMO-1",
+        "description": "상태: Open → Done / 설명 수정 / 첨부파일: 없음 → sample.png 외 1개 / Ticket"
+      }
+    },
+    {
+      "item": {
+        "product": "jira",
+        "actorName": "Writer",
+        "title": "Writer updated a bug",
+        "subjectTitle": "Ticket",
+        "timestamp": "2026-10-30T00:00:01Z",
+        "url": "https://team.example/browse/DEMO-1"
+      },
+      "histories": [
+        {
+          "created": "2026-10-30T00:00:00Z",
+          "author": {
+            "displayName": "Writer"
+          },
+          "items": [
+            {
+              "field": "status",
+              "fieldId": "status",
+              "fromString": "Open",
+              "toString": "Done"
+            },
+            {
+              "field": "description",
+              "fromString": "private-before",
+              "toString": "private-after"
+            },
+            {
+              "field": "attachment",
+              "toString": "sample.png"
+            },
+            {
+              "field": "priority",
+              "fromString": "Low",
+              "toString": "High"
+            }
+          ]
+        },
+        {
+          "created": "2026-10-30T00:00:00Z",
+          "author": {
+            "displayName": "Writer"
+          },
+          "items": [
+            {
+              "field": "status",
+              "fieldId": "status",
+              "fromString": "Open",
+              "toString": "Done"
+            },
+            {
+              "field": "description",
+              "fromString": "private-before",
+              "toString": "private-after"
+            },
+            {
+              "field": "attachment",
+              "toString": "sample.png"
+            },
+            {
+              "field": "priority",
+              "fromString": "Low",
+              "toString": "High"
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "product": "jira",
+        "actorName": "Writer",
+        "title": "Writer updated a bug",
+        "subjectTitle": "Ticket",
+        "timestamp": "2026-10-30T00:00:01Z",
+        "url": "https://team.example/browse/DEMO-1"
+      }
+    }
+  ]
+}

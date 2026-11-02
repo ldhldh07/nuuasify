@@ -212,6 +212,42 @@ fn keychain_password(_: bool) -> Result<Zeroizing<Vec<u8>>, String> {
     Err("이 저장소는 macOS 키체인에서만 사용할 수 있어요.".into())
 }
 
+/// The account store owns this key cache. Startup and public account listings do
+/// not touch Keychain; decryption must never create a missing legacy key.
+pub struct Cipher {
+    key: Option<Zeroizing<[u8; 16]>>,
+}
+impl Cipher {
+    pub fn new() -> Self {
+        Self { key: None }
+    }
+    pub fn with_key(value: &str) -> Result<Self, String> {
+        let key = request_key(
+            Some(Zeroizing::new(value.to_owned())),
+            false,
+            keychain_password,
+        )?;
+        Ok(Self { key: Some(key) })
+    }
+    fn key(&mut self, create: bool) -> Result<&[u8; 16], String> {
+        if self.key.is_none() {
+            self.key = Some(derive_key(&keychain_password(create)?));
+        }
+        Ok(self.key.as_deref().expect("key initialized"))
+    }
+    pub fn encrypt(&mut self, value: &str) -> Result<String, String> {
+        Ok(STANDARD.encode(encrypt_with_key(value.as_bytes(), self.key(true)?)))
+    }
+    pub fn decrypt(&mut self, value: &str) -> Result<String, String> {
+        let bytes = STANDARD
+            .decode(value)
+            .map_err(|_| "저장된 토큰 형식이 올바르지 않아요.")?;
+        validate_ciphertext(&bytes)?;
+        let text = Zeroizing::new(decrypt_with_key(&bytes, self.key(false)?)?);
+        String::from_utf8(text.to_vec()).map_err(|_| "저장된 토큰을 복호화할 수 없어요.".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -57,7 +57,7 @@ jobs:
       - run: npm ci
       - name: Install Rust with formatting and lint tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - name: Prepare bundled UI and service
+      - name: Prepare bundled UI
         run: node scripts/prepare-tauri.mjs
       - name: Rust format, tests and lint
         run: |
@@ -72,4 +72,4 @@ jobs:
       - name: Verify app signature
         run: |
           codesign --verify --deep --strict src-tauri/target/release/bundle/macos/nuuasify.app
-          test ! -d 'src-tauri/target/release/bundle/macos/nuuasify.app/Contents/Frameworks/Electron Framework.framework'
+          node --input-type=module -e "import {checkBundledRuntime} from './scripts/release-check.mjs'; await checkBundledRuntime('src-tauri/target/release/bundle/macos/nuuasify.app');"

@@ -26,8 +26,7 @@
   "bundle": {
     "active": true, "targets": ["app"], "category": "Productivity",
     "icon": ["../assets/nuuasify.icns", "../assets/nuuasify.png"],
-    "externalBin": ["binaries/nuuasify-node"],
-    "resources": { "../.tauri-resources/service/": "service/" },
+    "resources": { "../.tauri-resources/": "./" },
     "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-", "hardenedRuntime": true, "infoPlist": "Info.plist", "entitlements": "Entitlements.plist" }
   }
 }

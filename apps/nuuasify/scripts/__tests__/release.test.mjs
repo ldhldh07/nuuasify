@@ -26,7 +26,7 @@ async function fixture(t, { accepted = true } = {}) {
     if (command === process.execPath) {
       const target = args[args.indexOf("--target") + 1];
       const app = path.join(root, "src-tauri/target", target, "release/bundle/macos/nuuasify.app");
-      for (const filename of ["Contents/MacOS/nuuasify", "Contents/MacOS/nuuasify-node", "Contents/Resources/service/cli/nuuasify.mjs", "Contents/Resources/service/scripts/install-cli.mjs", "Contents/Resources/service/scripts/install-cli.sh", "Contents/Resources/service/runtime/service.cjs"]) {
+      for (const filename of ["Contents/MacOS/nuuasify", "Contents/Resources/install-cli.sh"]) {
         await fs.mkdir(path.dirname(path.join(app, filename)), { recursive: true });
         await fs.writeFile(path.join(app, filename), "synthetic release", { mode: 0o755 });
       }
@@ -81,13 +81,13 @@ test("rejected notarization leaves previous release artifacts intact and no new 
   assert.equal(await fs.readFile(path.join(dist, "nuuasify-0.12.24-SHA256SUMS"), "utf8"), "previous validated release");
 });
 
-test("release credential gate precedes build and bundled-runtime checks reject missing Node or Electron frameworks", async t => {
+test("release credential gate precedes build and bundled-runtime checks reject missing native executable or legacy runtime content", async t => {
   const options = await fixture(t);
   await assert.rejects(buildRelease({ ...options, env: {} }), /Developer ID/);
   assert.equal(options.calls.some(call => call.command === process.execPath), false);
   const app = path.join(options.root, "fixture.app");
   await assert.rejects(checkBundledRuntime(app), { code: "ENOENT" });
-  const appFiles = ["Contents/Resources/service/cli/nuuasify.mjs", "Contents/Resources/service/scripts/install-cli.mjs", "Contents/Resources/service/scripts/install-cli.sh", "Contents/Resources/service/runtime/service.cjs", "Contents/MacOS/nuuasify", "Contents/MacOS/nuuasify-node"];
+  const appFiles = ["Contents/MacOS/nuuasify", "Contents/Resources/install-cli.sh"];
   for (const filename of appFiles) {
     await fs.mkdir(path.dirname(path.join(app, filename)), { recursive: true });
     await fs.writeFile(path.join(app, filename), "fixture", { mode: 0o755 });

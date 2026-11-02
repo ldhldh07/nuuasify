@@ -4,47 +4,29 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { pbkdf2Sync } from "node:crypto";
-import { createRequire } from "node:module";
+import { createServer } from "node:http";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
-const require = createRequire(import.meta.url);
 
-async function checkNativeCipher(executable, profile, serviceRoot) {
+async function checkNativeCipher(executable) {
   const fixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
-  const { createNativeEncryption } = require(path.join(serviceRoot, "runtime/encryption.cjs"));
-  const { AccountStore } = require(path.join(serviceRoot, "electron/storage/account-store.cjs"));
-  const derivedKey = pbkdf2Sync(fixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
-  let lookups = 0;
-  const encryption = createNativeEncryption(executable, (file, args, options) => {
-    if (["key-existing", "key-create"].includes(args[1])) {
-      lookups++;
-      return JSON.stringify({ value: derivedKey });
-    }
-    // Only the Keychain lookup is substituted. The signed app's native crypto
-    // and the production Node adapter communicate through their real pipes.
-    return execFileSync(file, args, options);
-  });
+  const key = pbkdf2Sync(fixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
+  const call = (operation, value) => JSON.parse(execFileSync(executable, ["--storage", operation], { input: JSON.stringify({ key, value }), encoding: "utf8" })).value;
   for (const item of fixture.fixtures) {
-    assert.equal(encryption.encryptString(item.plaintext).toString("base64"), item.ciphertext);
-    assert.equal(encryption.decryptString(Buffer.from(item.ciphertext, "base64")), item.plaintext);
+    assert.equal(call("encrypt", item.plaintext), item.ciphertext);
+    assert.equal(call("decrypt", item.ciphertext), item.plaintext);
   }
-  const store = new AccountStore(path.join(profile, "cipher-proof"), encryption);
-  const token = fixture.fixtures[0].plaintext;
-  const id = store.add({ provider:"gitlab",baseUrl:"https://git.example.test",token }, {userId:"synthetic",name:"합성 계정"});
-  assert.equal(new AccountStore(store.directory, encryption).credentials(id).token, token);
-  assert.equal(lookups, 1, "Derived key lookup must be cached across operations");
-  assert.equal(JSON.stringify(store.accounts()).includes(token), false);
-  return { electronVersion:fixture.electron, fixtures:fixture.fixtures.length, persistedRoundTrip:true, derivedKeyLookups:lookups, realKeychainAccessed:false };
+  return { electronVersion:fixture.electron, fixtures:fixture.fixtures.length, actualNativeBinary:true, persistedAccountsInSmoke:true, realKeychainAccessed:false };
 }
 
 function parseOptions(args) {
   const options = {
     app: path.join(root, "src-tauri/target/release/bundle/macos/nuuasify.app"),
-    output: path.resolve(root, "../../.workflow/tauri-migration/smoke"),
+    output: path.resolve(root, "../../.workflow/rust-migration/smoke"),
   };
   for (let index = 0; index < args.length; index += 2) {
     if (!["--app", "--output"].includes(args[index]) || !args[index + 1]) throw new Error("Usage: smoke-tauri.mjs [--app APP_PATH] [--output DIRECTORY]");
@@ -64,7 +46,7 @@ async function waitFor(check, label, timeout = 20000) {
 }
 
 // Executed inside the packaged WKWebView. All actions use the real renderer,
-// Tauri command bridge and service process, with an isolated synthetic provider.
+// Tauri command bridge and Rust service, with an isolated loopback synthetic provider.
 async function rendererChecks() {
   if (window.__nuuasifySmokeStarted) return;
   window.__nuuasifySmokeStarted = true;
@@ -109,7 +91,7 @@ async function rendererChecks() {
     await wait(() => window.nuuasify && $("#content"), "desktop bridge");
     const api = window.nuuasify;
     const runtime = await api.getRuntime();
-    check(runtime.runtime === "tauri", "Expected native Tauri runtime");
+    check(runtime.runtime === "tauri" && runtime.serviceRuntime === "rust", "Expected native Tauri host and Rust services");
     check(!window.require && !window.process, "Node objects must not enter WKWebView");
     checks.nativeBridge = true;
     await wait(async () => {
@@ -228,50 +210,52 @@ async function rendererChecks() {
     check(errors.length === 0, `Renderer errors: ${errors.join("; ")}`);
     const selectedNavigation = $('.nav-button[aria-current="page"]');
     const renderedUi = { visibility: document.visibilityState, nativeWindowsVisible: nativeWindows.every(Boolean), selectedView: selectedNavigation?.dataset.view, selectedBackground: getComputedStyle(selectedNavigation).backgroundColor, selectedColor: getComputedStyle(selectedNavigation).color };
-    await native("test-report", { passed: true, synthetic: true, actualPackagedTauri: true, actualWKWebView: true, actualBridgeAndSidecar: true, runtime, checks, screenshots, renderedUi, rendererErrors: errors, liveCompanyAccountVerified: false });
+    await native("test-report", { passed: true, synthetic: true, actualPackagedTauri: true, actualWKWebView: true, actualNativeService: true, runtime, checks, screenshots, renderedUi, rendererErrors: errors, liveCompanyAccountVerified: false });
   } catch (cause) {
     try { await capture("tauri-failure.png"); } catch {}
     await native("test-report", { passed: false, stage, error: String(cause?.message || cause), checks, screenshots, rendererErrors: errors });
   }
 }
 
-function fixtureSource(serviceRoot) {
-  return `"use strict";
-const fs = require("node:fs"), path = require("node:path");
-const { AccountStore } = require(${JSON.stringify(path.join(serviceRoot, "electron/storage/account-store.cjs"))});
-module.exports = async ({ directory }) => {
-  const encryption = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from("synthetic:" + value), decryptString: value => value.toString().slice(10) };
-  const store = new AccountStore(directory, encryption);
-  store.data.accounts = [
-    { id: "sample-atlassian", provider: "atlassian", baseUrl: "https://home.atlassian.com", siteHostname: "team.atlassian.net", siteCloudId: "sample-cloud", username: "sample@example.test", userId: "self", name: "합성 Jira 계정", encryptedToken: Buffer.from("synthetic:synthetic-only-token").toString("base64") },
-    { id: "sample-gitlab", provider: "gitlab", baseUrl: "https://git.example.test", userId: "self", name: "합성 GitLab 계정", encryptedToken: Buffer.from("synthetic:synthetic-only-token").toString("base64") }
-  ];
-  store.updateSettings({ keepWindowOnBlur: true, unreadOnly: false, hideOwnActivity: false, desktopNotifications: false });
-  const metrics = { gitlabAttempts: 0, atlassianReads: 0, readMutations: [], contextReads: 0, unexpectedNetwork: 0 };
-  const saveMetrics = () => fs.writeFileSync(path.join(directory, "metrics.json"), JSON.stringify(metrics));
-  const issue = { key: "DEMO-1", title: "합성 Tauri 마이그레이션 검증", url: "https://team.atlassian.net/browse/DEMO-1", status: "진행 중", statusCategory: "indeterminate", assignedToMe: true, assignee: "예시 담당자", referenceKnown: true, mergeRequestLinks: [], links: [] };
-  let read = false;
-  const providers = {
-    profile: async account => ({ userId: account.userId, name: account.name, ...(account.siteHostname ? { siteHostname: account.siteHostname, siteCloudId: account.siteCloudId } : {}) }),
-    notifications: async account => {
-      if (account.provider === "gitlab") {
-        metrics.gitlabAttempts++; saveMetrics();
-        await new Promise(resolve => setTimeout(resolve, 500));
-        if (metrics.gitlabAttempts <= 2) throw new Error("합성 GitLab 연결 실패 " + metrics.gitlabAttempts);
-        return { items: [{ id: "sample-todo", accountId: account.id, product: "gitlab", title: "합성 검증 MR 리뷰 요청", description: "Sample / App", url: "https://git.example.test/sample/app/-/merge_requests/7", timestamp: "2026-11-02T01:00:00Z", read: false }], continuation: null };
+async function startFixture(profile, executable) {
+  const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
+  const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
+  const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {input:JSON.stringify({key:derivedKey,value:"synthetic-only-token"}),encoding:"utf8"})).value;
+  await fs.writeFile(path.join(profile,"accounts.json"),JSON.stringify({accounts:[
+    {id:"sample-atlassian",provider:"atlassian",baseUrl:"https://home.atlassian.com",siteHostname:"team.atlassian.net",siteCloudId:"sample-cloud",username:"sample@example.test",userId:"self",name:"합성 Jira 계정",encryptedToken},
+    {id:"sample-gitlab",provider:"gitlab",baseUrl:"https://git.example.test",userId:"self",name:"합성 GitLab 계정",encryptedToken}
+  ],settings:{keepWindowOnBlur:true,unreadOnly:false,hideOwnActivity:false,desktopNotifications:false}}),{mode:0o600});
+  const metrics={gitlabAttempts:0,atlassianReads:0,readMutations:[],contextReads:0,unexpectedNetwork:0};
+  const save=()=>fs.writeFile(path.join(profile,"metrics.json"),JSON.stringify(metrics));
+  const issue={key:"DEMO-1",title:"합성 Tauri 마이그레이션 검증",url:"https://team.atlassian.net/browse/DEMO-1",status:"진행 중",statusCategory:"indeterminate",assignedToMe:true,assignee:"예시 담당자",referenceKnown:true,mergeRequestLinks:[],links:[]};
+  let read=false;
+  const server=createServer(async(req,res)=>{
+    try {
+      let data="";for await(const part of req)data+=part;
+      assert.ok(data.length<128*1024);const input=JSON.parse(data),account=input.account;
+      assert.equal(account.token,undefined);assert.equal(account.encryptedToken,undefined);
+      let value;
+      switch(input.method){
+        case "profile":value={userId:account.userId,name:account.name,...(account.siteHostname?{siteHostname:account.siteHostname,siteCloudId:account.siteCloudId}:{})};break;
+        case "notifications":
+          if(account.provider==="gitlab"){
+            metrics.gitlabAttempts++;await save();await delay(500);
+            if(metrics.gitlabAttempts<=2){res.end(JSON.stringify({ok:false,error:{message:"합성 GitLab 연결 실패 "+metrics.gitlabAttempts}}));return;}
+            value={items:[{id:"sample-todo",accountId:account.id,product:"gitlab",title:"합성 검증 MR 리뷰 요청",description:"Sample / App",url:"https://git.example.test/sample/app/-/merge_requests/7",timestamp:"2026-11-02T01:00:00Z",read:false}],continuation:null};
+          }else{
+            metrics.atlassianReads++;value={items:[{id:"sample-comment",accountId:account.id,product:"jira",title:"연동 사용자님이 업무 항목에 댓글을 추가했습니다",subjectTitle:issue.title,description:issue.title,actorName:"연동 사용자",actorId:"integration",eventType:"jira-issue-comment",commentText:"예시 작성자 mentioned this issue in a commit of Sample / App:\n\nfeat(app): 합성 커밋을 확인한다",url:issue.url+"?focusedCommentId=1",timestamp:"2026-11-02T00:55:00Z",read}],continuation:null};
+          }break;
+        case "enrichNotificationComments":value=input.items;break;
+        case "markRead":metrics.readMutations.push({ids:input.ids,read:input.read});read=input.read;value=null;break;
+        case "work":value={issues:account.provider==="atlassian"?[issue]:[],mergeRequests:[]};break;
+        case "context":metrics.contextReads++;value={issue,description:{text:"실제 업무가 아닌 합성 검증 데이터입니다.",truncated:false},comments:{total:0,items:[],truncated:false,unavailable:false},changes:{items:[],truncated:false,unavailable:false}};break;
+        default:metrics.unexpectedNetwork++;throw new Error("Unknown fixture method");
       }
-      metrics.atlassianReads++; saveMetrics();
-      return { items: [{ id: "sample-comment", accountId: account.id, product: "jira", title: "연동 사용자님이 업무 항목에 댓글을 추가했습니다", subjectTitle: issue.title, description: issue.title, actorName: "연동 사용자", actorId: "integration", eventType: "jira-issue-comment", commentText: "예시 작성자 mentioned this issue in a commit of Sample / App:\\n\\nfeat(app): 합성 커밋을 확인한다", url: issue.url + "?focusedCommentId=1", timestamp: "2026-11-02T00:55:00Z", read }], continuation: null };
-    },
-    markRead: async (_account, ids, value) => { metrics.readMutations.push({ ids, read: value }); read = value; saveMetrics(); },
-    work: async account => ({ issues: account.provider === "atlassian" ? [issue] : [], mergeRequests: [] }),
-    context: async () => { metrics.contextReads++; saveMetrics(); return { issue, description: { text: "실제 업무가 아닌 합성 검증 데이터입니다.", truncated: false }, comments: { total: 0, items: [], truncated: false, unavailable: false }, changes: { items: [], truncated: false, unavailable: false } }; }
-  };
-  globalThis.fetch = async () => { metrics.unexpectedNetwork++; saveMetrics(); throw new Error("Smoke fixture forbids network"); };
-  saveMetrics();
-  return { store, encryption, providers };
-};
-`;
+      await save();res.setHeader("Content-Type","application/json");res.end(JSON.stringify({ok:true,value}));
+    }catch{metrics.unexpectedNetwork++;await save();res.statusCode=500;res.end("fixture failure");}
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));await save();
+  return {configuration:{derivedKey,endpoint:`http://127.0.0.1:${server.address().port}/provider`},close:()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();})};
 }
 
 function alive(pid) {
@@ -285,15 +269,16 @@ async function main() {
   await fs.access(executable, fs.constants.X_OK);
   await fs.mkdir(output, { recursive: true });
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "nuuasify-tauri-smoke-"));
-  const fixture = path.join(profile, "fixture.cjs"), script = path.join(profile, "renderer.js");
+  const fixture = path.join(profile, "fixture.json"), script = path.join(profile, "renderer.js");
   const socket = path.join(profile, "agent/control.sock");
-  await fs.writeFile(fixture, fixtureSource(path.join(app, "Contents/Resources/service")), { mode: 0o600 });
-  await fs.writeFile(script, `void (${rendererChecks.toString()})();`, { mode: 0o600 });
+  const fixtureServer = await startFixture(profile, executable);
   const environment = { ...process.env, NUUASIFY_TEST_USER_DATA: profile, NUUASIFY_TEST_FIXTURE: fixture, NUUASIFY_TEST_SCRIPT: script };
   for (const key of ["NODE_OPTIONS", "NODE_PATH", "NODE_REPL_EXTERNAL_MODULE", "ELECTRON_RUN_AS_NODE"]) delete environment[key];
   let child, runtimeLog = "", sidecarPids = [], result;
   const cleanup = { appExited: false, sidecarExited: false, socketRemoved: false, profileRemoved: false };
   try {
+  await fs.writeFile(fixture, JSON.stringify(fixtureServer.configuration), { mode: 0o600 });
+  await fs.writeFile(script, `void (${rendererChecks.toString()})();`, { mode: 0o600 });
     child = spawn(executable, [], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", data => { runtimeLog += data; });
     child.stderr.on("data", data => { runtimeLog += data; });
@@ -317,7 +302,9 @@ async function main() {
     }
     await fs.writeFile(path.join(output, "renderer-result.json"), JSON.stringify(result, null, 2));
     assert.equal(result.passed, true, `${result.stage}: ${result.error}`);
-    assert.ok(sidecarPids.length === 1, "Expected exactly one owned Node sidecar");
+    assert.equal(sidecarPids.length, 0, "Native Rust service must not launch Node");
+    await assert.rejects(fs.access(path.join(app, "Contents/MacOS/nuuasify-node")), {code:"ENOENT"});
+    await assert.rejects(fs.access(path.join(app, "Contents/Resources/service")), {code:"ENOENT"});
     const cliEnv = { ...environment, PATH: "/usr/bin:/bin", NUUASIFY_SOCKET_PATH: socket };
     const runCli = async (file, args) => {
       const { stdout } = await execute(file, args, { env: cliEnv, timeout: 15000 });
@@ -341,11 +328,12 @@ async function main() {
     assert.deepEqual(metrics.readMutations, [{ ids: ["sample-comment"], read: true }]);
     assert.ok(metrics.contextReads >= 1);
     assert.equal(metrics.unexpectedNetwork, 0);
-    const nativeCipherCompatibility = await checkNativeCipher(executable, profile, path.join(app, "Contents/Resources/service"));
+    const nativeCipherCompatibility = await checkNativeCipher(executable);
     result = { ...result, packagedCli: { minimalPath: cliEnv.PATH, doctor, installedLauncher: true, work: true }, nativeCipherCompatibility, metrics, liveCompanyAccountVerified: false };
     await fs.writeFile(path.join(output, "result.json"), JSON.stringify(result, null, 2));
     console.log("Packaged Tauri smoke passed: WKWebView UI, retry, rules, read, work/context and standalone CLI.");
   } finally {
+    await fixtureServer.close();
     if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     if (child?.pid) {
       try { await waitFor(() => !alive(child.pid), "owned Tauri exits", 10000); cleanup.appExited = true; }

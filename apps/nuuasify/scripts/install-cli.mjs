@@ -14,7 +14,6 @@ export async function installCli({ appPath = "/Applications/nuuasify.app", binDi
   const executable = path.join(appPath, "Contents/MacOS/nuuasify");
   const cli = path.join(appPath, "Contents/Resources/service/cli/nuuasify.mjs");
   await fs.access(executable, fs.constants.X_OK);
-  await fs.access(cli);
   await fs.mkdir(binDirectory, { recursive: true });
   const destination = path.join(binDirectory, "nuuasify");
   try {
