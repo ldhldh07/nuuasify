@@ -3,12 +3,14 @@ mod cli;
 mod context_presenter;
 mod control;
 mod desktop;
+mod desktop_notifications;
 mod login;
 mod native_service;
 mod notification_model;
 mod providers;
 mod rules;
 mod runtime;
+mod service_models;
 mod session;
 mod storage;
 mod tray;
@@ -22,6 +24,7 @@ use tauri::{
     tray::TrayIconBuilder,
     Manager,
 };
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
 
 // The smoke runner supplies its own private profile and script. These methods
@@ -187,6 +190,7 @@ fn main() {
                 None::<&str>,
             )?;
             app.manage(Desktop::new(
+                app.handle(),
                 service,
                 keep.clone(),
                 login.clone(),
@@ -209,21 +213,24 @@ fn main() {
                 .on_menu_event(desktop::menu_event)
                 .on_tray_icon_event(desktop::tray_event)
                 .build(app)?;
-            let handle = app.handle().clone();
-            app.notification().on_action(move |action| {
-                if action.action_id() != "tap" && action.action_id() != "action" {
-                    return;
-                }
-                let targets = action
-                    .notification()
-                    .and_then(|notification| notification.extra().get("targets"))
-                    .cloned()
-                    .unwrap_or(json!([]));
-                let app = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    desktop::show(&app, Some(json!({"targets":targets})))
-                });
-            })?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                let handle = app.handle().clone();
+                app.notification().on_action(move |action| {
+                    if action.action_id() != "tap" && action.action_id() != "action" {
+                        return;
+                    }
+                    let targets = action
+                        .notification()
+                        .and_then(|notification| notification.extra().get("targets"))
+                        .cloned()
+                        .unwrap_or(json!([]));
+                    let app = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        desktop::show(&app, Some(json!({"targets":targets})))
+                    });
+                })?;
+            }
             Ok(())
         })
         .on_window_event(desktop::window_event)

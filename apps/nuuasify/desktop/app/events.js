@@ -1,24 +1,30 @@
-import { readCommentRuleDraft } from "../features/settings/editor-input.js";
 import { handleSegmentedKeydown } from "../shared/ui/segmented-control.js";
 
 export function bindAppEvents({ document, api, store, session, notifications, work, preferences, accounts, view }) {
   const $ = selector => document.querySelector(selector);
   const disposers = [];
-  function listen(element, event, listener) {
-    element.addEventListener(event, listener);
-    disposers.push(() => element.removeEventListener(event, listener));
+  function listen(element, event, listener, options) {
+    element.addEventListener(event, listener, options);
+    disposers.push(() => element.removeEventListener(event, listener, options));
   }
-  const commentRuleDraft = () => readCommentRuleDraft($("#content"));
   const focusRule = (index, field = "summary") => {
     const target = index === null ? null : document.getElementById(`comment-rule-${index}-${field}`);
     (target || $("#addCommentRule"))?.focus();
   };
-  for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => { preferences.captureCommentRuleDraft(commentRuleDraft()); session.navigate(button.dataset.view); });
+  for (const button of document.querySelectorAll("[data-view]")) listen(button, "click", () => session.navigate(button.dataset.view));
   listen($("#inboxModes"), "click", event => {
     const button = event.target.closest("[data-segment-value]");
     if (button && store.getState().view === "inbox") notifications.selectMode(button.dataset.segmentValue === "unread");
   });
   function handleContentClick(event) {
+    const summary = event.target.closest("summary");
+    const disclosure = summary?.parentElement;
+    if (disclosure?.matches("details[data-rule-disclosure]")) {
+      // Native toggle events run in a later task; commit the disclosure choice before a snapshot can render.
+      event.preventDefault();
+      preferences.changeCommentRuleDisclosure(disclosure.id, !disclosure.open);
+      return;
+    }
     const button = event.target.closest("button, a[data-work-url], a[data-open]");
     if (!button || button.disabled) return;
     const isOpening = button.getAttribute("aria-expanded") === "false";
@@ -44,22 +50,32 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (action === "clear-filter") session.clearProducts();
     else if (action === "test-notification") void preferences.sendTestNotification();
     else if (action === "notification-settings") void preferences.openNotificationSettings();
-    else if (action === "add-comment-rule") focusRule(preferences.addCommentRule(commentRuleDraft()), "name");
-    else if (action === "remove-comment-rule") focusRule(preferences.removeCommentRule(Number(button.dataset.ruleIndex), commentRuleDraft()));
-    else if (action === "move-comment-rule") focusRule(preferences.moveCommentRule(Number(button.dataset.ruleIndex), Number(button.dataset.ruleDirection), commentRuleDraft()));
-    else if (action === "toggle-comment-rules") preferences.toggleCommentRuleEditor(commentRuleDraft());
-    else if (action === "save-comment-rules") void preferences.saveCommentRules(commentRuleDraft());
-    else if (action === "default-comment-rules") void preferences.loadDefaultCommentRules(commentRuleDraft());
-    else if (action === "preview-comment-rules") void preferences.previewCommentRules(commentRuleDraft());
+    else if (action === "add-comment-rule") focusRule(preferences.addCommentRule(), "name");
+    else if (action === "remove-comment-rule") focusRule(preferences.removeCommentRule(Number(button.dataset.ruleIndex)));
+    else if (action === "move-comment-rule") focusRule(preferences.moveCommentRule(Number(button.dataset.ruleIndex), Number(button.dataset.ruleDirection)));
+    else if (action === "toggle-comment-rules") preferences.toggleCommentRuleEditor();
+    else if (action === "save-comment-rules") void preferences.saveCommentRules();
+    else if (action === "default-comment-rules") void preferences.loadDefaultCommentRules();
+    else if (action === "preview-comment-rules") void preferences.previewCommentRules();
     else if (action === "install-cli") void preferences.installCli();
     if (isOpening) view.revealDisclosure(button);
   }
   listen($("#content"), "click", handleContentClick);
-  listen($("#content"), "compositionstart", event => { if (event.target.matches("[data-preserve-draft]")) view.setDraftComposing(true); });
+  function handleRuleInput(event) {
+    const control = event.target;
+    if (control.matches("[data-rule-field]")) preferences.changeCommentRuleField(Number(control.dataset.ruleIndex), control.dataset.ruleField, control.type === "checkbox" ? control.checked : control.value);
+    else if (control.matches("[data-rule-sample]")) preferences.changeCommentRuleSample(control.value);
+  }
+  listen($("#content"), "input", handleRuleInput);
+  listen($("#content"), "toggle", event => {
+    if (event.target.matches("details[data-rule-disclosure]") && event.target.isConnected) preferences.changeCommentRuleDisclosure(event.target.id, event.target.open);
+  }, true);
+  listen($("#content"), "compositionstart", event => { if (event.target.matches("[data-rule-field], [data-rule-sample]")) view.setDraftComposing(true); });
   listen($("#content"), "compositionend", event => {
-    if (event.target.matches("[data-preserve-draft]")) { view.setDraftComposing(false); store.update({}); }
+    if (event.target.matches("[data-rule-field], [data-rule-sample]")) { view.setDraftComposing(false); handleRuleInput(event); }
   });
   listen($("#content"), "change", event => {
+    handleRuleInput(event);
     if (event.target.dataset.product) session.selectProduct(event.target.dataset.product, event.target.checked);
     if (event.target.dataset.setting) void preferences.changeSetting(event.target.dataset.setting, event.target.checked);
   });

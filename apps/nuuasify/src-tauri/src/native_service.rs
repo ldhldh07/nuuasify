@@ -2,6 +2,10 @@
 use crate::account_store::AccountStore;
 use crate::providers::{ProviderError, Providers};
 use crate::rules;
+use crate::service_models::{
+    valid_ticket_key, AccountWork, ContextFreshness, NotificationFeed, TicketContextRequest,
+    WorkSnapshot,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,7 +63,7 @@ impl Flight {
 
 #[derive(Clone, Default)]
 struct NotificationEntry {
-    value: Value,
+    feed: NotificationFeed,
     last_sync_at: Option<u64>,
     profile_at: Option<u64>,
     history_loaded: bool,
@@ -71,7 +75,7 @@ struct NotificationEntry {
 struct ContextEntry {
     account_id: String,
     value: Option<Value>,
-    at: Option<u64>,
+    last_attempt_at_ms: Option<u64>,
     retry: RequestState,
     error: Option<String>,
     touched: u64,
@@ -85,7 +89,7 @@ struct State {
     mutations: HashSet<String>,
     refresh_after_mutation: HashSet<String>,
     generations: HashMap<String, u64>,
-    work: HashMap<String, Value>,
+    work: HashMap<String, AccountWork>,
     work_requests: HashMap<String, RequestState>,
     work_flights: HashMap<String, Arc<Flight>>,
     work_refresh: Option<Arc<Flight>>,
@@ -219,10 +223,9 @@ impl NativeService {
             value["lastSyncAt"] = json!(cached.and_then(|e| e.last_sync_at));
             value["error"] = json!(cached.and_then(|e| e.error.as_ref()));
             value["truncated"] = cached
-                .map(|e| e.value["truncated"].clone())
-                .filter(|v| !v.is_null())
+                .map(|e| json!(e.feed.truncated))
                 .unwrap_or(json!(false));
-            value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.value["continuation"])));
+            value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.feed.continuation)));
             value["loadingOlder"] = json!(cached.is_some_and(|e| e.loading_older));
             value["olderError"] = json!(cached.and_then(|e| e.older_error.as_ref()));
             value["nextRetryAt"] = optional_time(
@@ -233,7 +236,7 @@ impl NativeService {
             );
             public_accounts.push(value);
             if let Some(cached) = cached {
-                items.extend(array(&cached.value["items"]));
+                items.extend(cached.feed.items.clone());
             }
         }
         let online = state.online;
@@ -440,7 +443,7 @@ impl NativeService {
         account: &Value,
         continuation: &Value,
         previous: &[Value],
-    ) -> Result<Value, ProviderError> {
+    ) -> Result<NotificationFeed, ProviderError> {
         let settings = self.store_settings();
         let include_comments = settings.get("notificationRules").is_none_or(|rules| {
             rules
@@ -448,8 +451,10 @@ impl NativeService {
                 .is_some_and(|rules| rules.iter().any(|r| r["enabled"] != false))
         });
         let enrich = account["provider"] == "atlassian" && include_comments;
-        let mut result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
-        let mut items = array(&result["items"]);
+        let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
+        let mut result: NotificationFeed = serde_json::from_value(result)
+            .map_err(|_| ProviderError::new("알림 응답 형식이 예상과 달라요."))?;
+        let mut items = result.items;
         // A continuation preserves local reads for duplicates; new poll items get budget first.
         for item in previous {
             if let Some(index) = items
@@ -468,7 +473,7 @@ impl NativeService {
                 .providers
                 .enrich_notification_comments(account, items)?;
         }
-        result["items"] = json!(items);
+        result.items = items;
         Ok(result)
     }
     fn sync_account(&self, id: &str, min_age_ms: u64) {
@@ -518,7 +523,7 @@ impl NativeService {
             let retained = previous
                 .as_ref()
                 .filter(|p| p.history_loaded)
-                .map(|p| array(&p.value["items"]))
+                .map(|p| p.feed.items.clone())
                 .unwrap_or_default();
             let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
             let profile = if profile_due {
@@ -537,22 +542,25 @@ impl NativeService {
             let seen: HashSet<ValueKey> = previous
                 .as_ref()
                 .map(|p| {
-                    array(&p.value["items"])
+                    p.feed
+                        .items
                         .iter()
                         .map(|i| ValueKey(i["id"].to_string()))
                         .collect()
                 })
                 .unwrap_or_default();
-            let fresh = array(&result["items"])
-                .into_iter()
+            let fresh = result
+                .items
+                .iter()
                 .filter(|i| i["read"] != true && !seen.contains(&ValueKey(i["id"].to_string())))
+                .cloned()
                 .collect::<Vec<_>>();
             if let Some(previous) = previous.as_ref().filter(|p| p.history_loaded) {
-                result["continuation"] = previous.value["continuation"].clone();
-                result["truncated"] = json!(has_value(&result["continuation"]));
+                result.continuation = previous.feed.continuation.clone();
+                result.truncated = has_value(&result.continuation);
             }
             let entry = NotificationEntry {
-                value: result,
+                feed: result,
                 last_sync_at: Some(now),
                 profile_at: if profile_due {
                     Some(now)
@@ -636,7 +644,7 @@ impl NativeService {
                 .notifications
                 .get(id)
                 .cloned()
-                .filter(|p| has_value(&p.value["continuation"]))
+                .filter(|p| has_value(&p.feed.continuation))
             else {
                 return Ok(self.snapshot_unlocked(state));
             };
@@ -667,11 +675,7 @@ impl NativeService {
             .store_credentials(id)
             .map_err(provider_error)
             .and_then(|account| {
-                self.read_notifications(
-                    &account,
-                    &previous.value["continuation"],
-                    &array(&previous.value["items"]),
-                )
+                self.read_notifications(&account, &previous.feed.continuation, &previous.feed.items)
             });
         if self.active(id, generation) {
             let mut state = self.state.lock().unwrap();
@@ -679,9 +683,9 @@ impl NativeService {
                 match result {
                     Ok(result) => {
                         let entry = state.notifications.get_mut(id).unwrap();
-                        entry.value["items"] = result["items"].clone();
-                        entry.value["continuation"] = result["continuation"].clone();
-                        entry.value["truncated"] = json!(has_value(&result["continuation"]));
+                        entry.feed.items = result.items;
+                        entry.feed.continuation = result.continuation;
+                        entry.feed.truncated = has_value(&entry.feed.continuation);
                         entry.history_loaded = true;
                         entry.older_error = None;
                         state
@@ -751,7 +755,7 @@ impl NativeService {
             let before = state
                 .notifications
                 .get(id)
-                .map(|e| array(&e.value["items"]))
+                .map(|e| e.feed.items.clone())
                 .unwrap_or_default();
             if before
                 .iter()
@@ -767,7 +771,7 @@ impl NativeService {
                     item["read"] = json!(read);
                 }
             }
-            state.notifications.get_mut(id).unwrap().value["items"] = json!(changed);
+            state.notifications.get_mut(id).unwrap().feed.items = changed;
             state.mutations.insert(id.into());
             break (before, *state.generations.get(id).unwrap_or(&0));
         };
@@ -785,7 +789,7 @@ impl NativeService {
             if active && *state.generations.get(id).unwrap_or(&0) == generation {
                 if let Err(cause) = &result {
                     if let Some(entry) = state.notifications.get_mut(id) {
-                        entry.value["items"] = json!(before);
+                        entry.feed.items = before;
                         if cause.status == Some(429) {
                             entry.error = Some(cause.message.clone());
                         }
@@ -799,8 +803,8 @@ impl NativeService {
                     }
                 } else if account["provider"] == "gitlab" {
                     if let Some(entry) = state.notifications.get_mut(id) {
-                        if has_value(&entry.value["continuation"]) {
-                            entry.value["continuation"] = json!({"pending":1,"done":1});
+                        if has_value(&entry.feed.continuation) {
+                            entry.feed.continuation = json!({"pending":1,"done":1});
                         }
                     }
                 }
@@ -819,7 +823,7 @@ impl NativeService {
                 .notifications
                 .get(id)
                 .map(|e| {
-                    array(&e.value["items"]).into_iter().any(|i| {
+                    e.feed.items.iter().any(|i| {
                         selection.contains(&ValueKey(i["id"].to_string())) && i["read"] != read
                     })
                 })
@@ -960,16 +964,40 @@ impl NativeService {
     pub fn work_snapshot(&self) -> Value {
         let accounts = self.store_accounts();
         let state = self.state.lock().unwrap();
-        let accounts:Vec<Value>=accounts.into_iter().map(|account| {
-            let id=text(&account,"id");
-            let mut result=json!({"accountId":id,"provider":account["provider"],"name":account["name"],"issues":[],"mergeRequests":[],"lastSyncAt":null,"error":null});
-            if let Some(cached)=state.work.get(id) {merge(&mut result,cached);}
-            result["loading"]=json!(state.work_flights.contains_key(id));
-            result["nextRetryAt"]=optional_time(state.work_requests.get(id).map_or(0,|s|s.next_retry_at));
-            result
-        }).collect();
-        json!({"loaded":true,"online":state.online,"accounts":accounts})
+        let accounts = accounts
+            .into_iter()
+            .map(|account| {
+                let id = text(&account, "id");
+                let mut cached = state.work.get(id).cloned().unwrap_or_default();
+                for (field, value) in [
+                    ("accountId", json!(id)),
+                    ("provider", account["provider"].clone()),
+                    ("name", account["name"].clone()),
+                ] {
+                    cached.metadata.entry(field).or_insert(value);
+                }
+                cached
+                    .metadata
+                    .insert("loading".into(), json!(state.work_flights.contains_key(id)));
+                cached.metadata.insert(
+                    "nextRetryAt".into(),
+                    optional_time(
+                        state
+                            .work_requests
+                            .get(id)
+                            .map_or(0, |request| request.next_retry_at),
+                    ),
+                );
+                cached
+            })
+            .collect();
+        json!(WorkSnapshot {
+            loaded: true,
+            online: state.online,
+            accounts
+        })
     }
+
     fn work_keys(&self) -> Vec<String> {
         let accounts = self.store_accounts();
         let mut keys = Vec::new();
@@ -977,8 +1005,8 @@ impl NativeService {
             let state = self.state.lock().unwrap();
             for account in &accounts {
                 if let Some(entry) = state.work.get(text(account, "id")) {
-                    for issue in array(&entry["issues"]) {
-                        push_unique(&mut keys, text(&issue, "key").to_owned());
+                    for issue in &entry.issues {
+                        push_unique(&mut keys, text(issue, "key").to_owned());
                     }
                 }
             }
@@ -1011,7 +1039,7 @@ impl NativeService {
         let state = self.state.lock().unwrap();
         for account in &accounts {
             if let Some(entry) = state.work.get(text(account, "id")) {
-                for issue in array(&entry["issues"]) {
+                for issue in &entry.issues {
                     for mut link in array(&issue["mergeRequestLinks"]) {
                         link["issueUrl"] = issue["url"].clone();
                         link["key"] = issue["key"].clone();
@@ -1105,16 +1133,19 @@ impl NativeService {
             .store_credentials(id)
             .map_err(provider_error)
             .and_then(|credentials| {
-                self.providers
-                    .work(&credentials, &self.work_keys(), &self.link_context())
+                let value =
+                    self.providers
+                        .work(&credentials, &self.work_keys(), &self.link_context())?;
+                serde_json::from_value::<AccountWork>(value)
+                    .map_err(|_| ProviderError::new("업무 응답 형식이 예상과 달라요."))
             });
         if self.active(id, generation) {
             let mut state = self.state.lock().unwrap();
             if *state.generations.get(id).unwrap_or(&0) == generation {
                 match result {
                     Ok(mut result) => {
-                        result["lastSyncAt"] = json!((self.now)());
-                        result["error"] = Value::Null;
+                        result.last_sync_at = Some((self.now)());
+                        result.error = None;
                         state.work.insert(id.into(), result);
                         // A context request can install a newer shared server deadline during IO.
                         let status = state.work_requests.entry(id.into()).or_default();
@@ -1128,8 +1159,7 @@ impl NativeService {
                             .entry(id.into())
                             .or_default()
                             .fail((self.now)(), &cause);
-                        state.work.entry(id.into()).or_insert_with(|| json!({}))["error"] =
-                            json!(cause.message);
+                        state.work.entry(id.into()).or_default().error = Some(cause.message);
                     }
                 }
                 state
@@ -1143,16 +1173,17 @@ impl NativeService {
         flight.finish(Ok(Value::Null));
         self.publish_work();
     }
-    fn context_account(&self, input: &Value) -> Result<Value, String> {
-        let site = text(input, "site");
-        let account_id = text(input, "accountId");
+    fn context_account(&self, request: &TicketContextRequest) -> Result<Value, String> {
         let matches: Vec<Value> = self
             .store_accounts()
             .into_iter()
             .filter(|a| {
                 a["provider"] == "atlassian"
-                    && (site.is_empty() || text(a, "siteHostname").to_lowercase() == site)
-                    && (account_id.is_empty() || a["id"] == account_id)
+                    && request
+                        .site
+                        .as_ref()
+                        .is_none_or(|site| text(a, "siteHostname").to_lowercase() == *site)
+                    && request.account_id.as_ref().is_none_or(|id| a["id"] == *id)
             })
             .collect();
         match matches.len() {
@@ -1177,41 +1208,9 @@ impl NativeService {
         value
     }
     pub fn ticket_context(&self, input: &Value) -> Result<Value, String> {
-        if !input.is_object() {
-            return Err("잘못된 티켓 요청이에요.".into());
-        }
-        let key = text(input, "key").to_uppercase();
-        if !valid_ticket_key(&key) {
-            return Err("올바른 티켓 키를 지정해 주세요.".into());
-        }
-        if input.get("site").is_some_and(|v| {
-            !v.is_null()
-                && (v.as_str().is_none_or(|s| {
-                    s.is_empty()
-                        || s.len() > 253
-                        || !s
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
-                }))
-        }) {
-            return Err("site에는 Jira 호스트 이름을 지정해 주세요.".into());
-        }
-        if input.get("accountId").is_some_and(|v| {
-            !v.is_null() && v.as_str().is_none_or(|s| s.is_empty() || s.len() > 200)
-        }) {
-            return Err("account는 context --full에서 지정해 주세요.".into());
-        }
-        if input
-            .get("refresh")
-            .is_some_and(|v| !v.is_null() && !v.is_boolean())
-        {
-            return Err("refresh는 boolean이어야 해요.".into());
-        }
-        let mut options = input.clone();
-        if options["site"].is_string() {
-            options["site"] = json!(text(&options, "site").to_lowercase());
-        }
-        let account = self.context_account(&options)?;
+        let request = TicketContextRequest::try_from(input)?;
+        let key = request.key.as_str();
+        let account = self.context_account(&request)?;
         let account_id = text(&account, "id");
         let cache_id = format!("{account_id}:{key}");
         let active_ids: HashSet<String> = self
@@ -1257,12 +1256,15 @@ impl NativeService {
                     Err(message.into())
                 };
             }
-            let min_age = if input["refresh"] == true {
+            let min_age = if request.freshness == ContextFreshness::Refresh {
                 10_000
             } else {
                 WORK_MS
             };
-            if entry.at.is_some_and(|at| now.saturating_sub(at) < min_age) {
+            if entry
+                .last_attempt_at_ms
+                .is_some_and(|at| now.saturating_sub(at) < min_age)
+            {
                 drop(state);
                 return if entry.value.is_some() {
                     Ok(self.cached_context(
@@ -1312,7 +1314,7 @@ impl NativeService {
             let credentials = self.store_credentials(account_id).map_err(provider_error)?;
             let full =
                 self.providers
-                    .context(&credentials, &key, &json!({"gitlabOrigins":origins}))?;
+                    .context(&credentials, key, &json!({"gitlabOrigins":origins}))?;
             let issue = &full["issue"];
             let mut accounts = vec![
                 json!({"accountId":account_id,"provider":"atlassian","name":account["name"],"lastSyncAt":(self.now)(),"issues":[issue],"mergeRequests":[],"error":null}),
@@ -1341,7 +1343,7 @@ impl NativeService {
                 let work = if (self.now)() < self.work_retry_at(id) {
                     Err(provider_error("GitLab 서버 재시도 대기 중이에요.".into()))
                 } else {
-                    self.store_credentials(id).map_err(provider_error).and_then(|credentials|self.providers.work(&credentials,std::slice::from_ref(&key),&json!({"gitlabOrigins":origins,"references":references,"onlyLinked":true})))
+                    self.store_credentials(id).map_err(provider_error).and_then(|credentials|self.providers.work(&credentials,&[key.to_owned()],&json!({"gitlabOrigins":origins,"references":references,"onlyLinked":true})))
                 };
                 if !self.active(id, gitlab_generation) {
                     continue;
@@ -1420,7 +1422,7 @@ impl NativeService {
                 }
             }
         };
-        entry.at = Some((self.now)());
+        entry.last_attempt_at_ms = Some((self.now)());
         {
             let mut state = self.state.lock().unwrap();
             if *state.generations.get(account_id).unwrap_or(&0) == generation
@@ -1435,31 +1437,10 @@ impl NativeService {
         output
     }
 }
-fn merge(target: &mut Value, source: &Value) {
-    if let Some(map) = source.as_object() {
-        for (key, value) in map {
-            target[key] = value.clone();
-        }
-    }
-}
 fn push_unique(values: &mut Vec<String>, value: String) {
     if !value.is_empty() && !values.contains(&value) {
         values.push(value);
     }
-}
-fn valid_ticket_key(key: &str) -> bool {
-    let Some((project, number)) = key.rsplit_once('-') else {
-        return false;
-    };
-    !project.is_empty()
-        && project.len() <= 50
-        && project.as_bytes()[0].is_ascii_uppercase()
-        && project
-            .bytes()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
-        && !number.is_empty()
-        && number.len() <= 15
-        && number.bytes().all(|c| c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -1652,6 +1633,124 @@ mod tests {
         }
     }
 
+    #[test]
+    fn context_request_normalization_and_validation_keep_public_errors() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let fixture = Fixture::new(move |request| {
+            if request["method"] == "context" {
+                seen.lock().unwrap().push(request.clone());
+            }
+            default_response(&request)
+        });
+        let account_id = fixture.account("atlassian");
+        let valid = json!({"key":"demo-1","site":"TEAM.ATLASSIAN.NET","accountId":account_id,"refresh":null,"unknown":"ignored"});
+        fixture.service.ticket_context(&valid).unwrap();
+        assert_eq!(requests.lock().unwrap()[0]["key"], "DEMO-1");
+        for (input, message) in [
+            (json!(null), "잘못된 티켓 요청이에요."),
+            (
+                json!({"key":"DEMO-1/../"}),
+                "올바른 티켓 키를 지정해 주세요.",
+            ),
+            (json!({"key":1}), "올바른 티켓 키를 지정해 주세요."),
+            (
+                json!({"key":"DEMO-1","site":"https://team.atlassian.net"}),
+                "site에는 Jira 호스트 이름을 지정해 주세요.",
+            ),
+            (
+                json!({"key":"DEMO-1","site":""}),
+                "site에는 Jira 호스트 이름을 지정해 주세요.",
+            ),
+            (
+                json!({"key":"DEMO-1","accountId":3}),
+                "account는 context --full에서 지정해 주세요.",
+            ),
+            (
+                json!({"key":"DEMO-1","refresh":"true"}),
+                "refresh는 boolean이어야 해요.",
+            ),
+        ] {
+            assert_eq!(fixture.service.ticket_context(&input).unwrap_err(), message);
+        }
+        fixture
+            .service
+            .ticket_context(&json!({"key":"demo-1","site":null,"accountId":null}))
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(valid["key"], "demo-1");
+        assert_eq!(valid["site"], "TEAM.ATLASSIAN.NET");
+    }
+    #[test]
+    fn work_snapshot_retains_provider_metadata_and_last_good_rows_on_error() {
+        let fail = Arc::new(AtomicBool::new(false));
+        let failing = fail.clone();
+        let fixture = Fixture::new(move |request| {
+            if request["method"] == "work" {
+                if failing.load(Ordering::SeqCst) {
+                    return error("합성 조회 실패", Some(503), None);
+                }
+                return ok(
+                    json!({"issues":[{"key":"DEMO-1","customIssue":{"kept":true}}],"mergeRequests":[],"truncated":true,"detailLimited":true,"futureMetadata":{"kept":true}}),
+                );
+            }
+            default_response(&request)
+        });
+        fixture.account("atlassian");
+        let first = fixture.service.refresh_work(0).unwrap();
+        assert_eq!(first["accounts"][0]["lastSyncAt"], 1000);
+        assert_eq!(first["accounts"][0]["futureMetadata"], json!({"kept":true}));
+        fail.store(true, Ordering::SeqCst);
+        fixture.advance(2000);
+        let failed = fixture.service.refresh_work(0).unwrap();
+        for field in [
+            "issues",
+            "mergeRequests",
+            "truncated",
+            "detailLimited",
+            "futureMetadata",
+            "lastSyncAt",
+        ] {
+            assert_eq!(failed["accounts"][0][field], first["accounts"][0][field]);
+        }
+        assert_eq!(failed["accounts"][0]["error"], "합성 조회 실패");
+        assert_eq!(failed["accounts"][0]["nextRetryAt"], 63000);
+    }
+    #[test]
+    fn malformed_normalized_collections_keep_last_good_cache_and_report_contract_errors() {
+        let malformed = Arc::new(AtomicBool::new(false));
+        let invalid = malformed.clone();
+        let fixture = Fixture::new(move |request| {
+            if invalid.load(Ordering::SeqCst) {
+                match text(&request, "method") {
+                    "notifications" => return ok(json!({"items":null})),
+                    "work" => return ok(json!({"issues":"not-a-list","mergeRequests":[]})),
+                    _ => {}
+                }
+            }
+            default_response(&request)
+        });
+        fixture.account("atlassian");
+        fixture.service.refresh(0);
+        let before = fixture.service.snapshot();
+        fixture.service.refresh_work(0).unwrap();
+        malformed.store(true, Ordering::SeqCst);
+        fixture.advance(2000);
+        fixture.service.refresh(0);
+        let after = fixture.service.snapshot();
+        assert_eq!(after["notifications"], before["notifications"]);
+        assert_eq!(after["accounts"][0]["lastSyncAt"], 1000);
+        assert_eq!(
+            after["accounts"][0]["error"],
+            "알림 응답 형식이 예상과 달라요."
+        );
+        let work = fixture.service.refresh_work(0).unwrap();
+        assert_eq!(work["accounts"][0]["lastSyncAt"], 1000);
+        assert_eq!(
+            work["accounts"][0]["error"],
+            "업무 응답 형식이 예상과 달라요."
+        );
+    }
     #[test]
     fn retry_backoff_preserves_delay_server_limit_and_reset_contract() {
         for status in [None, Some(403), Some(429), Some(503)] {

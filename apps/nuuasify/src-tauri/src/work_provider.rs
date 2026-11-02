@@ -374,12 +374,12 @@ pub(super) fn work(
     }
 }
 fn jira_work(
-    p: &Providers,
-    a: &Value,
+    providers: &Providers,
+    account: &Value,
     keys: &[String],
     context: &Value,
 ) -> Result<Value, ProviderError> {
-    let reference = references(p, a)?;
+    let reference = references(providers, account)?;
     let keys = unique(keys.iter().filter(|k| key_regex().is_match(k)).cloned())
         .into_iter()
         .take(40)
@@ -405,11 +405,11 @@ fn jira_work(
         if !cursor.is_empty() {
             params.push(("nextPageToken", cursor.clone()));
         }
-        let result = p.jira(
-            a,
+        let result = providers.jira(
+            account,
             &format!(
                 "/ex/jira/{}/rest/api/3/search/jql?{}",
-                encoded(text(a, "siteCloudId")),
+                encoded(text(account, "siteCloudId")),
                 query(&params)
             ),
             15000,
@@ -421,7 +421,7 @@ fn jira_work(
             if !key_regex().is_match(text(row, "key")) {
                 continue;
             }
-            let normalized = issue(row, a, &reference, &origins);
+            let normalized = issue(row, account, &reference, &origins);
             if let Some(index) = issues.iter().position(|i| i["key"] == row["key"]) {
                 issues[index] = normalized;
             } else {
@@ -454,11 +454,11 @@ fn jira_work(
                 let mut start = 0;
                 let mut limited = false;
                 for page in 0..2 {
-                    let result = p.jira(
-                        a,
+                    let result = providers.jira(
+                        account,
                         &format!(
                             "/ex/jira/{}/rest/api/3/issue/{}/comment?{}",
-                            encoded(text(a, "siteCloudId")),
+                            encoded(text(account, "siteCloudId")),
                             encoded(text(&issues[i], "key")),
                             query(&[
                                 ("startAt", start.to_string()),
@@ -509,7 +509,7 @@ fn jira_work(
             }
         }
     }
-    children(p, a, &mut issues)?;
+    children(providers, account, &mut issues)?;
     Ok(
         json!({"issues":issues,"mergeRequests":[],"truncated":truncated,"commentsLimited":comments_limited,"commentsUnavailable":comments_unavailable}),
     )

@@ -47,7 +47,7 @@ async function waitFor(check, label, timeout = 20000) {
 
 // Executed inside the packaged WKWebView. All actions use the real renderer,
 // Tauri command bridge and Rust service, with an isolated loopback synthetic provider.
-async function rendererChecks() {
+async function rendererChecks({ verifyNotification = false } = {}) {
   if (window.__nuuasifySmokeStarted) return;
   window.__nuuasifySmokeStarted = true;
   const errors = [];
@@ -144,6 +144,63 @@ async function rendererChecks() {
     check(!$(".exit-ghost"), "Inbox animations outlived the inbox view");
     click('[data-action="toggle-comment-rules"]');
     await wait(() => $("#commentRulePanel") && !$("#commentRulePanel").hidden, "rule editor");
+    stage = "stable rule draft during snapshots and composition";
+    click("#comment-rule-1-summary");
+    click("#comment-rule-1-advanced > summary");
+    const nameInput = $("#comment-rule-1-name");
+    const originalName = nameInput.value;
+    const originalFlags = $("#comment-rule-1-flags").value;
+    const rawNames = "첫 번째 예시\n\n두 번째 예시\n";
+    setInput("#comment-rule-1-names", rawNames);
+    setInput("#comment-rule-1-flags", " s ");
+    nameInput.focus({ preventScroll: true });
+    nameInput.setSelectionRange(1, 3);
+    check(document.activeElement === nameInput && nameInput.selectionStart === 1 && nameInput.selectionEnd === 3, `Native editor focus/selection precondition failed: active=${document.activeElement?.id}, start=${nameInput.selectionStart}, end=${nameInput.selectionEnd}, open=${nameInput.closest("details")?.open}, rects=${nameInput.getClientRects().length}`);
+    const toggledCount = !initial.settings.showUnreadCount;
+    await api.updateSettings({ showUnreadCount: toggledCount });
+    await wait(() => $('[data-setting="showUnreadCount"]').checked === toggledCount, "server snapshot reaches settings");
+    check($("#comment-rule-1-name") === nameInput, "Unrelated snapshot replaced a native editor input");
+    check(document.activeElement === nameInput && nameInput.selectionStart === 1 && nameInput.selectionEnd === 3, `Snapshot disturbed the native editor selection: focused=${document.activeElement === nameInput}, start=${nameInput.selectionStart}, end=${nameInput.selectionEnd}`);
+    check($("#comment-rule-1-names").value === rawNames && $("#comment-rule-1-flags").value === " s ", "Raw draft whitespace was normalized while typing");
+    nameInput.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "조" }));
+    nameInput.value = "조합 중인 예시";
+    nameInput.dispatchEvent(new InputEvent("input", { bubbles: true, data: "조", isComposing: true }));
+    const toggledRead = !initial.settings.markAsReadOnOpen;
+    await api.updateSettings({ markAsReadOnOpen: toggledRead });
+    await sleep(100);
+    check(nameInput.isConnected && nameInput.value === "조합 중인 예시", "Snapshot interrupted composition");
+    nameInput.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "조합 중인 예시" }));
+    await wait(() => $('[data-setting="markAsReadOnOpen"]').checked === toggledRead, "deferred settings update after composition");
+    check($("#comment-rule-1-name") === nameInput && nameInput.value === "조합 중인 예시", "Composition end replaced the draft input");
+    click('[data-view="inbox"]');
+    click('[data-view="settings"]');
+    await wait(() => $("#comment-rule-1-names"), "return to stored draft");
+    check($("#comment-rule-1-names").value === rawNames && $("#comment-rule-1-flags").value === " s " && $("#comment-rule-1-name").value === "조합 중인 예시", "Navigation lost an unsaved raw draft");
+    check($("#comment-rule-1-card").open && $("#comment-rule-1-advanced").open, "Navigation lost expanded editor sections");
+    setInput("#comment-rule-1-name", originalName);
+    setInput("#comment-rule-1-names", "");
+    setInput("#comment-rule-1-flags", originalFlags);
+    click("#comment-rule-1-advanced > summary");
+    click("#comment-rule-1-summary");
+    await sleep(50);
+    await api.updateSettings({ showUnreadCount: initial.settings.showUnreadCount, markAsReadOnOpen: initial.settings.markAsReadOnOpen });
+    checks.stableRuleDraftAndComposition = true;
+
+    stage = "rule structure operations preserve order";
+    const ruleIds = () => [...document.querySelectorAll('[data-rule-field="id"]')].map(input => input.value);
+    const originalRuleIds = ruleIds();
+    click('[data-action="add-comment-rule"]');
+    await wait(() => ruleIds().length === originalRuleIds.length + 1, "new rule draft");
+    const addedIndex = originalRuleIds.length;
+    setInput(`#comment-rule-${addedIndex}-name`, "순서 검증용 합성 규칙");
+    click(`[data-action="move-comment-rule"][data-rule-index="${addedIndex}"][data-rule-direction="-1"]`);
+    check($(`#comment-rule-${addedIndex - 1}-name`).value === "순서 검증용 합성 규칙", "Move did not retain the edited rule");
+    click(`[data-action="move-comment-rule"][data-rule-index="${addedIndex - 1}"][data-rule-direction="1"]`);
+    click(`[data-action="remove-comment-rule"][data-rule-index="${addedIndex}"]`);
+    check(JSON.stringify(ruleIds()) === JSON.stringify(originalRuleIds), "Structural edits changed the original rule order");
+    checks.ruleStructureOperations = true;
+
+    stage = "rule editor preview and save";
     const sample = "예시 작성자 mentioned this issue in a commit of Sample / App:\n\nfeat(app): 합성 커밋을 확인한다";
     setInput("#commentRulesSample", sample);
     click('[data-action="preview-comment-rules"]');
@@ -210,7 +267,20 @@ async function rendererChecks() {
     check(errors.length === 0, `Renderer errors: ${errors.join("; ")}`);
     const selectedNavigation = $('.nav-button[aria-current="page"]');
     const renderedUi = { visibility: document.visibilityState, nativeWindowsVisible: nativeWindows.every(Boolean), selectedView: selectedNavigation?.dataset.view, selectedBackground: getComputedStyle(selectedNavigation).backgroundColor, selectedColor: getComputedStyle(selectedNavigation).color };
-    await native("test-report", { passed: true, synthetic: true, actualPackagedTauri: true, actualWKWebView: true, actualNativeService: true, runtime, checks, screenshots, renderedUi, rendererErrors: errors, liveCompanyAccountVerified: false });
+    let notificationSubmission;
+    if (verifyNotification) {
+      stage = "native notification scheduling result";
+      try {
+        notificationSubmission = await api.testNotification();
+        check(notificationSubmission.accepted === true, "Native notification omitted the scheduling result");
+      } catch (cause) {
+        const error = String(cause?.message || cause);
+        check(error.includes("macOS"), "Native notification returned an unexpected failure");
+        notificationSubmission = { accepted: false, error };
+      }
+      checks.nativeNotificationResult = true;
+    }
+    await native("test-report", { passed: true, synthetic: true, actualPackagedTauri: true, actualWKWebView: true, actualNativeService: true, runtime, checks, screenshots, renderedUi, notificationSubmission, notificationBannerVerified: false, rendererErrors: errors, liveCompanyAccountVerified: false });
   } catch (cause) {
     try { await capture("tauri-failure.png"); } catch {}
     await native("test-report", { passed: false, stage, error: String(cause?.message || cause), checks, screenshots, rendererErrors: errors });
@@ -278,7 +348,7 @@ async function main() {
   const cleanup = { appExited: false, sidecarExited: false, socketRemoved: false, profileRemoved: false };
   try {
   await fs.writeFile(fixture, JSON.stringify(fixtureServer.configuration), { mode: 0o600 });
-  await fs.writeFile(script, `void (${rendererChecks.toString()})();`, { mode: 0o600 });
+  await fs.writeFile(script, `void (${rendererChecks.toString()})(${JSON.stringify({ verifyNotification: process.env.NUUASIFY_SMOKE_NOTIFICATION === "1" })});`, { mode: 0o600 });
     child = spawn(executable, [], { env: environment, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", data => { runtimeLog += data; });
     child.stderr.on("data", data => { runtimeLog += data; });
@@ -346,6 +416,11 @@ async function main() {
     cleanup.sidecarExited = sidecarPids.every(pid => !alive(pid));
     cleanup.socketRemoved = !(await fs.stat(socket).catch(error => { if (error.code === "ENOENT") return null; throw error; }));
     await fs.writeFile(path.join(output, "runtime.log"), runtimeLog);
+    const notificationLog = await fs.readFile(path.join(profile, "logs/desktop-notifications.log"), "utf8").catch(error => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    if (notificationLog) await fs.writeFile(path.join(output, "desktop-notifications.log"), notificationLog);
     const pageLog = await fs.readFile(path.join(profile, "page-load.log"), "utf8").catch(() => "");
     await fs.writeFile(path.join(output, "page-load.log"), pageLog);
     await fs.rm(profile, { recursive: true, force: true });

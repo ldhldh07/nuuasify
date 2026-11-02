@@ -118,8 +118,8 @@ pub fn retry_after_milliseconds(value: &str, at: u64) -> Option<u64> {
 
 #[derive(Clone)]
 struct CacheEntry {
-    at: u64,
-    expires: u64,
+    fetched_at_ms: u64,
+    expires_at_ms: u64,
     ids: HashSet<String>,
     value: Value,
 }
@@ -606,7 +606,7 @@ impl Providers {
                     cache
                         .entries
                         .get(&key)
-                        .filter(|e| at < e.expires && ids.is_subset(&e.ids))
+                        .filter(|e| at < e.expires_at_ms && ids.is_subset(&e.ids))
                         .cloned(),
                     cache
                         .backoffs
@@ -632,8 +632,8 @@ impl Providers {
                         }
                         let at = self.current_time();
                         Some(CacheEntry {
-                            at,
-                            expires: at + 15 * 60000,
+                            fetched_at_ms: at,
+                            expires_at_ms: at + 15 * 60000,
                             ids,
                             value: model::document_text(&result["body"], 4000),
                         })
@@ -650,8 +650,8 @@ impl Providers {
                             cache.put(
                                 key.clone(),
                                 CacheEntry {
-                                    at,
-                                    expires: at + 2 * 60000,
+                                    fetched_at_ms: at,
+                                    expires_at_ms: at + 2 * 60000,
                                     ids,
                                     value: json!({"text":""}),
                                 },
@@ -723,7 +723,9 @@ impl Providers {
                 .unwrap()
                 .entries
                 .get(&key)
-                .filter(|c| at < c.expires && latest <= c.at && ids.is_subset(&c.ids))
+                .filter(|c| {
+                    at < c.expires_at_ms && latest <= c.fetched_at_ms && ids.is_subset(&c.ids)
+                })
                 .cloned();
             let entry = if let Some(cached) = cached {
                 cached
@@ -774,8 +776,8 @@ impl Providers {
                             cache.put(
                                 key.clone(),
                                 CacheEntry {
-                                    at,
-                                    expires: at + 2 * 60000,
+                                    fetched_at_ms: at,
+                                    expires_at_ms: at + 2 * 60000,
                                     ids,
                                     value: json!([]),
                                 },
@@ -793,8 +795,8 @@ impl Providers {
                 });
                 let at = self.current_time();
                 CacheEntry {
-                    at,
-                    expires: at + if usable { 15 * 60000 } else { 2 * 60000 },
+                    fetched_at_ms: at,
+                    expires_at_ms: at + if usable { 15 * 60000 } else { 2 * 60000 },
                     ids,
                     value: json!(values),
                 }
@@ -1338,7 +1340,11 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 102);
         let mut cache = p.histories.lock().unwrap();
         assert_eq!(cache.entries.len(), 100);
-        cache.entries.get_mut("a:cloud:DEMO-0").unwrap().expires = 0;
+        cache
+            .entries
+            .get_mut("a:cloud:DEMO-0")
+            .unwrap()
+            .expires_at_ms = 0;
         drop(cache);
         p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
             .unwrap();
@@ -1361,8 +1367,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 16);
         let mut cache = p.histories.lock().unwrap();
         let entry = cache.entries.get_mut("a:cloud:DEMO-0").unwrap();
-        assert_eq!(entry.expires - entry.at, 120000);
-        entry.expires = 0;
+        assert_eq!(entry.expires_at_ms - entry.fetched_at_ms, 120000);
+        entry.expires_at_ms = 0;
         drop(cache);
         p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
             .unwrap();
@@ -1413,9 +1419,9 @@ mod tests {
                     assert_eq!(cache.backoffs["a"], 101000);
                 } else {
                     let entry = cache.entries.values().next().unwrap();
-                    assert_eq!(entry.at, 11000);
+                    assert_eq!(entry.fetched_at_ms, 11000);
                     assert_eq!(
-                        entry.expires,
+                        entry.expires_at_ms,
                         11000 + if status == 200 { 900000 } else { 120000 }
                     );
                 }
