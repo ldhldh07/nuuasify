@@ -409,6 +409,7 @@ impl NativeService {
         state.work_requests.remove(id);
         state.contexts.retain(|_, e| e.account_id != id);
         drop(state);
+        self.providers.forget_comment_schedule(id);
         self.publish();
         Ok(self.snapshot())
     }
@@ -526,6 +527,35 @@ impl NativeService {
                 .map(|p| p.feed.items.clone())
                 .unwrap_or_default();
             let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
+            // Keep resolved bodies when the bounded detail cache evicts them;
+            // new notification/comment identities and newly fetched bodies win.
+            if let Some(previous) = &previous {
+                for item in &mut result.items {
+                    if item.get("commentText").is_some() {
+                        continue;
+                    }
+                    let reference = crate::notification_model::comment_reference(
+                        item,
+                        text(&account, "siteHostname"),
+                    );
+                    if reference.is_none() {
+                        continue;
+                    }
+                    if let Some(old) = previous.feed.items.iter().find(|old| {
+                        old["id"] == item["id"]
+                            && crate::notification_model::comment_reference(
+                                old,
+                                text(&account, "siteHostname"),
+                            ) == reference
+                    }) {
+                        for field in ["commentText", "commentTextTruncated"] {
+                            if let Some(value) = old.get(field) {
+                                item[field] = value.clone();
+                            }
+                        }
+                    }
+                }
+            }
             let profile = if profile_due {
                 Some(self.providers.profile(&account)?)
             } else {
@@ -615,6 +645,9 @@ impl NativeService {
                     .last_attempt_at = Some((self.now)());
             }
             state.notification_flights.remove(id);
+        }
+        if !self.account_exists(id) {
+            self.providers.forget_comment_schedule(id);
         }
         flight.finish(Ok(Value::Null));
         if !arrivals.is_empty()
@@ -710,6 +743,9 @@ impl NativeService {
             }
         }
         self.state.lock().unwrap().notification_flights.remove(id);
+        if !self.account_exists(id) {
+            self.providers.forget_comment_schedule(id);
+        }
         flight.finish(Ok(Value::Null));
         self.publish();
         Ok(self.snapshot())
@@ -2070,9 +2106,10 @@ mod tests {
                 own["actorId"] = json!("self");
                 let mut other = item(&request, "other", false);
                 other["actorId"] = json!("integration");
+                other["actorName"] = json!("표시 작성자");
                 other["title"] = json!("원문 제목");
                 other["commentText"] = json!(
-                    "예시 작성자 mentioned this issue in a commit of Sample / App:\nfeat: 예시"
+                    "예시 작성자 mentioned this issue in a commit of Sample / App on branch fix/DEMO-1-text:\n\nfix(example): '예시 문구'를 바꾼다"
                 );
                 return ok(json!({"items":[own,other]}));
             }
@@ -2268,6 +2305,84 @@ mod tests {
             .contains("재시도"));
     }
 
+    #[test]
+    fn polls_preserve_comment_bodies_only_for_the_same_notification_and_comment() {
+        let stage = Arc::new(AtomicU64::new(0));
+        let supplied = stage.clone();
+        let f = Fixture::new(move |request| {
+            let stage = supplied.load(Ordering::SeqCst);
+            match text(&request, "method") {
+                "notifications" => {
+                    let mut notification = item(
+                        &request,
+                        if stage == 6 {
+                            "new-id"
+                        } else if stage >= 3 {
+                            "edited"
+                        } else {
+                            "one"
+                        },
+                        stage > 0,
+                    );
+                    notification["title"] = json!(format!("Provider title {stage}"));
+                    notification["url"] = json!(format!(
+                        "https://team.atlassian.net/browse/DEMO-1?focusedCommentId={}",
+                        if stage == 2 { 2 } else { 1 }
+                    ));
+                    ok(json!({"items":[notification]}))
+                }
+                "enrichNotificationComments" => {
+                    let mut items = array(&request["items"]);
+                    if stage == 0 || stage == 4 {
+                        items[0]["commentText"] = json!(if stage == 0 {
+                            "Original comment"
+                        } else {
+                            "Edited comment"
+                        });
+                        items[0]["commentTextTruncated"] = json!(stage == 0);
+                    }
+                    ok(json!(items))
+                }
+                _ => default_response(&request),
+            }
+        });
+        let id = f.account("atlassian");
+        for (index, expected) in [
+            Some("Original comment"),
+            Some("Original comment"),
+            None,
+            None,
+            Some("Edited comment"),
+            Some("Edited comment"),
+            None,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            stage.store(index as u64, Ordering::SeqCst);
+            f.service.refresh(0);
+            let state = f.service.state.lock().unwrap();
+            let notification = &state.notifications[&id].feed.items[0];
+            assert_eq!(
+                notification["commentText"].as_str(),
+                expected,
+                "stage {index}"
+            );
+            assert_eq!(
+                notification["title"],
+                json!(format!("Provider title {index}"))
+            );
+            assert_eq!(notification["read"], json!(index > 0));
+            if index == 1 {
+                assert_eq!(notification["commentTextTruncated"], true);
+            }
+            if index == 5 {
+                assert_eq!(notification["commentTextTruncated"], false);
+            }
+            drop(state);
+            f.advance(30_000);
+        }
+    }
     #[test]
     fn retained_comment_backlog_is_enriched_once_with_fresh_comments_first() {
         let batches = Arc::new(Mutex::new(Vec::<Vec<Value>>::new()));

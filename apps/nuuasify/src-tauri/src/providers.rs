@@ -17,6 +17,7 @@ use crate::notification_model as model;
 const COMPANY: &str = "nuuainc.atlassian.net";
 const API: &str = "https://api.atlassian.com";
 const BODY_LIMIT: u64 = 16 * 1024 * 1024;
+const COMMENT_CACHE_LIMIT: usize = 256;
 const SITE_QUERY: &str = "query NuuasifySite { tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
 const ME_QUERY: &str = "query NuuasifyMe { me { user { accountId name picture } } tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
 const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category content { type message url entity { title url } path { title url } actor { displayName ari } } } } } } }";
@@ -160,6 +161,7 @@ pub struct Providers {
     client: Client,
     fixture_endpoint: Option<String>,
     comments: Mutex<DetailCache>,
+    comment_cursors: Mutex<VecDeque<(String, String)>>,
     histories: Mutex<DetailCache>,
     references: Mutex<HashMap<String, (u64, Value)>>,
     #[cfg(test)]
@@ -179,7 +181,8 @@ impl Providers {
         Ok(Self {
             client,
             fixture_endpoint: None,
-            comments: Mutex::new(DetailCache::new(256)),
+            comments: Mutex::new(DetailCache::new(COMMENT_CACHE_LIMIT)),
+            comment_cursors: Mutex::default(),
             histories: Mutex::new(DetailCache::new(100)),
             references: Mutex::default(),
             #[cfg(test)]
@@ -560,6 +563,20 @@ impl Providers {
         }
         work_provider::context(self, &self.work_account(account)?, key, context)
     }
+    pub fn forget_comment_schedule(&self, account_id: &str) {
+        self.comment_cursors
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| id != account_id);
+    }
+    fn advance_comment_cursor(&self, account_id: &str, key: &str) {
+        let mut cursors = self.comment_cursors.lock().unwrap();
+        cursors.retain(|(id, _)| id != account_id);
+        cursors.push_back((account_id.into(), key.into()));
+        if cursors.len() > COMMENT_CACHE_LIMIT {
+            cursors.pop_front();
+        }
+    }
     pub fn enrich_notification_comments(
         &self,
         account: &Value,
@@ -596,8 +613,37 @@ impl Providers {
                 }
             }
         }
+        let account_id = text(account, "id");
+        let start = self
+            .comment_cursors
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| id == account_id)
+            .and_then(|(_, after)| groups.iter().position(|group| &group.0 == after))
+            .map_or(0, |index| index + 1);
+        let priority = {
+            let at = self.current_time();
+            let cache = self.comments.lock().unwrap();
+            groups.iter().position(|(key, _, _, indices)| {
+                !cache.entries.get(key).is_some_and(|entry| {
+                    at < entry.expires_at_ms
+                        && indices
+                            .iter()
+                            .all(|i| entry.ids.contains(&string(&items[*i]["id"])))
+                })
+            })
+        };
+        // One recent miss keeps priority; the remaining slots advance independently
+        // of TTL and LRU eviction so older comments cannot be starved by refreshes.
+        let order = priority.into_iter().chain(
+            (start..groups.len())
+                .chain(0..start)
+                .filter(|index| Some(*index) != priority),
+        );
         let mut fetched = 0;
-        for (key, issue, comment, indices) in groups {
+        for index in order {
+            let (key, issue, comment, indices) = groups[index].clone();
             let at = self.current_time();
             let ids: HashSet<String> = indices.iter().map(|i| string(&items[*i]["id"])).collect();
             let (cached, blocked) = {
@@ -621,6 +667,9 @@ impl Providers {
                     continue;
                 }
                 fetched += 1;
+                if Some(index) != priority {
+                    self.advance_comment_cursor(account_id, &key);
+                }
                 let endpoint = format!(
                     "/ex/jira/{}/rest/api/3/issue/{issue}/comment/{comment}",
                     encoded(text(account, "siteCloudId"))
@@ -640,30 +689,28 @@ impl Providers {
                     }
                     Err(error) => {
                         let at = self.current_time();
-                        let mut cache = self.comments.lock().unwrap();
                         if error.transient() {
-                            cache.backoffs.insert(
+                            self.comments.lock().unwrap().backoffs.insert(
                                 text(account, "id").into(),
                                 at.saturating_add(error.retry_after_ms.unwrap_or(0).max(60000)),
                             );
+                            None
                         } else if error.restricted() {
-                            cache.put(
-                                key.clone(),
-                                CacheEntry {
-                                    fetched_at_ms: at,
-                                    expires_at_ms: at + 2 * 60000,
-                                    ids,
-                                    value: json!({"text":""}),
-                                },
-                            );
+                            Some(CacheEntry {
+                                fetched_at_ms: at,
+                                expires_at_ms: at + 2 * 60000,
+                                ids,
+                                value: json!({"text":""}),
+                            })
+                        } else {
+                            None
                         }
-                        None
                     }
                 }
             };
             if let Some(entry) = entry {
                 self.comments.lock().unwrap().put(key, entry.clone());
-                if !text(&entry.value, "text").is_empty() {
+                if entry.value["text"].is_string() {
                     for i in indices {
                         items[i]["commentText"] = entry.value["text"].clone();
                         items[i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
@@ -1143,6 +1190,174 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 11);
     }
     #[test]
+    fn comment_backlog_reaches_all_five_hundred_items_across_cache_expiry() {
+        use std::sync::atomic::AtomicU64;
+        let clock = Arc::new(AtomicU64::new(1000));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let mut p = provider(move |_, path, _, _, base, timeout| {
+            assert_eq!(base, Some(API));
+            assert_eq!(timeout, 3000);
+            let id = path.rsplit('/').next().unwrap().to_string();
+            captured.lock().unwrap().push(id.clone());
+            Ok(json!({"id":id,"body":"Fetched comment"}))
+        });
+        let now = clock.clone();
+        p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+        let items = (1..=500).map(|i|json!({"id":format!("n{i}"),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")})).collect::<Vec<_>>();
+        for poll in 0..100 {
+            let before = calls.lock().unwrap().len();
+            p.enrich_notification_comments(&jira(), items.clone())
+                .unwrap();
+            assert!(calls.lock().unwrap().len() - before <= 8);
+            assert!(p.comments.lock().unwrap().entries.len() <= 256);
+            if poll == 71 {
+                let seen: HashSet<String> = calls.lock().unwrap().iter().cloned().collect();
+                assert_eq!(
+                    seen.len(),
+                    500,
+                    "The stable backlog finishes within 72 polls"
+                );
+            }
+            clock.fetch_add(30_000, Ordering::SeqCst);
+        }
+        let seen: HashSet<String> = calls.lock().unwrap().iter().cloned().collect();
+        assert_eq!(
+            seen.len(),
+            500,
+            "Expired or evicted recent comments must not starve older comments"
+        );
+        let mut with_new = items;
+        with_new.insert(0, json!({"id":"new","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=501"}));
+        let before = calls.lock().unwrap().len();
+        p.enrich_notification_comments(&jira(), with_new).unwrap();
+        assert_eq!(
+            calls.lock().unwrap()[before],
+            "501",
+            "A new recent comment keeps the first request slot"
+        );
+    }
+    #[test]
+    fn new_comments_and_permanent_failures_do_not_starve_the_existing_backlog() {
+        use std::sync::atomic::AtomicU64;
+        let clock = Arc::new(AtomicU64::new(1000));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let mut p = provider(move |_, path, _, _, _, timeout| {
+            assert_eq!(timeout, 3000);
+            let id = path.rsplit('/').next().unwrap().parse::<u64>().unwrap();
+            captured.lock().unwrap().push(id);
+            if id <= 8 {
+                return Err(http_error(400, "application/json", None));
+            }
+            Ok(json!({"id":id.to_string(),"body":"Fetched comment"}))
+        });
+        let now = clock.clone();
+        p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+        let comment = |i| json!({"id":format!("n{i}"),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")});
+        let existing = (1..=500).map(comment).collect::<Vec<_>>();
+        for poll in 0..72 {
+            let recent = 1000 + poll;
+            let mut batch = existing.clone();
+            batch.insert(0, comment(recent));
+            let before = calls.lock().unwrap().len();
+            p.enrich_notification_comments(&jira(), batch).unwrap();
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls[before], recent);
+            assert!(calls.len() - before <= 8);
+            clock.fetch_add(30_000, Ordering::SeqCst);
+        }
+        let seen: HashSet<u64> = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .filter(|id| *id <= 500)
+            .collect();
+        assert_eq!(seen.len(), 500);
+    }
+    #[test]
+    fn comment_cursors_are_account_scoped_bounded_and_removable() {
+        use std::sync::atomic::AtomicU64;
+        let clock = Arc::new(AtomicU64::new(1000));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let mut p = provider(move |account, path, _, _, _, _| {
+            let id = path.rsplit('/').next().unwrap().to_string();
+            captured
+                .lock()
+                .unwrap()
+                .push((text(account, "id").to_string(), id.clone()));
+            Ok(json!({"id":id,"body":"Fetched comment"}))
+        });
+        let now = clock.clone();
+        p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+        let comment = |i| json!({"id":format!("n{i}"),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")});
+        let items = (1..=24).map(comment).collect::<Vec<_>>();
+        let a = jira();
+        let mut b = a.clone();
+        b["id"] = json!("b");
+        p.enrich_notification_comments(&a, items.clone()).unwrap();
+        p.enrich_notification_comments(&b, items.clone()).unwrap();
+        clock.fetch_add(900_000, Ordering::SeqCst);
+        for account in [&a, &b] {
+            let before = calls.lock().unwrap().len();
+            p.enrich_notification_comments(account, items.clone())
+                .unwrap();
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls[before].1, "1");
+            assert_eq!(
+                calls[before + 1].1,
+                "9",
+                "Each account resumes after its own cursor"
+            );
+        }
+        // Dropping a cursor anchor restarts safely without changing the request cap.
+        let after_anchor_removal = items.into_iter().filter(|i| i["id"] != "n15").collect();
+        let before = calls.lock().unwrap().len();
+        p.enrich_notification_comments(&a, after_anchor_removal)
+            .unwrap();
+        assert!(calls.lock().unwrap().len() - before <= 8);
+        for index in 0..300 {
+            let mut account = a.clone();
+            account["id"] = json!(format!("account{index}"));
+            p.enrich_notification_comments(&account, vec![comment(1), comment(2)])
+                .unwrap();
+        }
+        assert_eq!(p.comment_cursors.lock().unwrap().len(), COMMENT_CACHE_LIMIT);
+        p.forget_comment_schedule("account299");
+        let cursors = p.comment_cursors.lock().unwrap();
+        assert_eq!(cursors.len(), COMMENT_CACHE_LIMIT - 1);
+        assert!(!cursors.iter().any(|(id, _)| id == "account299"));
+        assert!(cursors.iter().any(|(id, _)| id == "account298"));
+    }
+    #[test]
+    fn empty_or_restricted_comment_details_explicitly_clear_previous_text() {
+        for status in [200, 403] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let captured = calls.clone();
+            let p = provider(move |_, path, _, _, _, _| {
+                let id = path.rsplit('/').next().unwrap();
+                if captured.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Ok(json!({"id":id,"body":"Original comment"}));
+                }
+                if status != 200 {
+                    return Err(http_error(status, "application/json", None));
+                }
+                Ok(json!({"id":id,"body":{"content":[]}}))
+            });
+            let mut item = json!({"id":"original","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1"});
+            let original = p
+                .enrich_notification_comments(&jira(), vec![item.clone()])
+                .unwrap();
+            assert_eq!(original[0]["commentText"], "Original comment");
+            item["id"] = json!("edited");
+            item["commentText"] = json!("Original comment");
+            let changed = p.enrich_notification_comments(&jira(), vec![item]).unwrap();
+            assert_eq!(changed[0]["commentText"], "", "status {status}");
+        }
+    }
+    #[test]
     fn comment_cache_bounds_entries_and_retains_recently_used_details() {
         let calls = Arc::new(AtomicUsize::new(0));
         let capture = calls.clone();
@@ -1187,24 +1402,37 @@ mod tests {
     }
     #[test]
     fn optional_comment_throttle_stops_further_calls_and_preserves_feed() {
+        use std::sync::atomic::AtomicU64;
+        let clock = Arc::new(AtomicU64::new(1000));
         let calls = Arc::new(AtomicUsize::new(0));
         let capture = calls.clone();
-        let p = provider(move |_, _, _, _, _, _| {
-            capture.fetch_add(1, Ordering::SeqCst);
-            Err(http_error(429, "application/json", Some(45000)))
+        let mut p = provider(move |_, path, _, _, _, _| {
+            if capture.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(http_error(429, "application/json", Some(90_000)));
+            }
+            Ok(json!({"id":path.rsplit('/').next().unwrap(),"body":"Fetched comment"}))
         });
+        let now = clock.clone();
+        p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
         let items=(1..=3).map(|i|json!({"id":i,"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")})).collect::<Vec<_>>();
         assert_eq!(
             p.enrich_notification_comments(&jira(), items.clone())
                 .unwrap(),
             items
         );
+        clock.store(90_999, Ordering::SeqCst);
         assert_eq!(
             p.enrich_notification_comments(&jira(), items.clone())
                 .unwrap(),
             items
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        clock.store(91_000, Ordering::SeqCst);
+        let resumed = p.enrich_notification_comments(&jira(), items).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert!(resumed
+            .iter()
+            .all(|item| item["commentText"] == "Fetched comment"));
     }
     #[test]
     fn test_transport_rejects_non_loopback_and_removes_credentials() {
