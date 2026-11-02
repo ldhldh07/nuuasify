@@ -167,6 +167,16 @@ async function rendererChecks() {
     click('[data-action="preview-comment-rules"]');
     await wait(() => $(".comment-rule-preview")?.textContent.includes("예시 작성자님이 커밋에서"), "real rule preview engine");
     click("#comment-rule-1-summary");
+    click("#comment-rule-1-advanced > summary");
+    const validPattern = $("#comment-rule-1-pattern").value;
+    setInput("#comment-rule-1-pattern", "[");
+    click('[data-action="preview-comment-rules"]');
+    await wait(() => $(".comment-rule-error[role=alert]")?.textContent.trim().length > 0, "native rule validation error reaches accessible UI");
+    setInput("#comment-rule-1-pattern", validPattern);
+    click('[data-action="preview-comment-rules"]');
+    await wait(() => !$(".comment-rule-error") && $(".comment-rule-preview")?.textContent.includes("예시 작성자님이 커밋에서"), "rule preview recovers after validation failure");
+    click("#comment-rule-1-advanced > summary");
+    checks.ruleValidationErrorAndRecovery = true;
     setInput("#comment-rule-1-mode", "blocklist");
     setInput("#comment-rule-1-names", "예시 작성자");
     click('[data-action="preview-comment-rules"]');
@@ -210,6 +220,10 @@ async function rendererChecks() {
       catch { denied++; }
     }
     check(denied === 3, "Host accepted a private, unknown or unsafe request");
+    let commandError;
+    try { await api.openExternal("file:///etc/passwd"); }
+    catch (cause) { commandError = cause; }
+    check(commandError instanceof Error && commandError.message === "HTTPS 링크만 열 수 있어요.", "Native rejection lost the renderer Error.message contract");
     checks.commandAndUrlBoundary = true;
     check(errors.length === 0, `Renderer errors: ${errors.join("; ")}`);
     const selectedNavigation = $('.nav-button[aria-current="page"]');

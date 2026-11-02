@@ -34,3 +34,24 @@ test("partial event registration failure cleans up earlier subscriptions", async
   } } }), /bridge unavailable/);
   assert.equal(active, 0);
 });
+
+test("native command errors preserve the renderer Error.message contract", async () => {
+  const existing = new Error("서비스를 사용할 수 없어요.");
+  for (const [rejection, message] of [
+    ["연결 재시도 실패", "연결 재시도 실패"],
+    [existing, existing.message],
+    [{ privateDetail: "must not reach the renderer" }, "요청을 처리하지 못했어요."],
+  ]) {
+    const api = await createTauriBridge({
+      event: { listen: async () => () => {} },
+      core: { invoke: async () => { throw rejection; } },
+    });
+    await assert.rejects(api.retryAccount("account"), error => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, message);
+      if (rejection === existing) assert.equal(error, existing);
+      return true;
+    });
+    api.dispose();
+  }
+});

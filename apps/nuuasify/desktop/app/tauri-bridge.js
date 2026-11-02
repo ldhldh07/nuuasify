@@ -12,7 +12,14 @@ export async function createTauriBridge(tauri) {
     stops.forEach(stop => stop());
     throw error;
   }
-  const invoke = (method, ...args) => tauri.core.invoke("desktop_request", { method, args });
+  const invoke = async (method, ...args) => {
+    try { return await tauri.core.invoke("desktop_request", { method, args }); }
+    catch (cause) {
+      throw cause instanceof Error ? cause : new Error(
+        typeof cause === "string" && cause ? cause : "요청을 처리하지 못했어요.",
+      );
+    }
+  };
   const send = (method, ...args) => { void invoke(method, ...args).catch(() => {}); };
   const on = (event, callback) => {
     if (!listeners.has(event)) listeners.set(event, new Set());
