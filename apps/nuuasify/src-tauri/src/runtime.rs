@@ -2,7 +2,7 @@
 //! on the WebView thread or the async executor.
 use crate::{
     account_store::{self, AccountStore},
-    cli, control,
+    cli, context_presenter, control,
     native_service::NativeService,
     providers::Providers,
     rules,
@@ -211,7 +211,9 @@ impl Runtime {
                 if !input.is_object() {
                     return Err("잘못된 티켓 요청이에요.".into());
                 }
-                control::activity_response(self, &input)
+                Ok(context_presenter::activity_response(
+                    &self.full_context(&input)?,
+                ))
             }
             "install-cli" => {
                 let exe = std::env::current_exe().map_err(|_| "앱 실행 경로를 찾지 못했어요.")?;
@@ -227,6 +229,15 @@ impl Runtime {
             }
             _ => self.service.dispatch(method, input),
         }
+    }
+    pub fn full_context(&self, params: &Value) -> Result<Value, String> {
+        let raw = self.service.ticket_context(&json!({
+            "key": params["key"].as_str().unwrap_or("").to_uppercase(),
+            "site": params["site"],
+            "accountId": params["accountId"],
+            "refresh": params["refresh"],
+        }))?;
+        context_presenter::full_context(&raw, &self.service.snapshot()["notifications"])
     }
     pub fn open_external(&self, url: &str) -> Result<(), String> {
         if self.is_closed() {

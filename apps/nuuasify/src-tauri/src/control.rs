@@ -45,118 +45,6 @@ fn limit(params: &Value) -> Result<usize, String> {
         .map(|n| n as usize)
         .ok_or("limit은 1~200이어야 해요.".into())
 }
-pub fn full_context(runtime: &Runtime, params: &Value) -> Result<Value, String> {
-    let key = text(params, "key").to_uppercase();
-    let raw=runtime.service.dispatch("ticket-context",json!({"key":key,"site":params["site"],"accountId":params["accountId"],"refresh":params["refresh"]}))?;
-    let issue = list(&raw["work"]["accounts"])
-        .iter()
-        .find(|a| a["provider"] == "atlassian")
-        .and_then(|a| list(&a["issues"]).first().cloned())
-        .ok_or("상세 티켓을 구성하지 못했어요.")?;
-    let ns: Vec<_> = list(&runtime.service.snapshot()["notifications"])
-        .into_iter()
-        .filter(|n| {
-            let urls = (
-                url::Url::parse(text(n, "url")),
-                url::Url::parse(text(&issue, "url")),
-            );
-            match urls {
-                (Ok(a), Ok(b)) => {
-                    n["product"] == "jira" && a.origin() == b.origin() && a.path() == b.path()
-                }
-                _ => false,
-            }
-        })
-        .collect();
-    let cards = board::build(&raw["work"], &ns, "tickets", "");
-    let card = list(&cards["cards"])
-        .into_iter()
-        .find(|c| c["url"] == issue["url"])
-        .ok_or("상세 티켓을 구성하지 못했어요.")?;
-    let timeline = board::timeline(&card, &raw["changes"]);
-    let mut result = board::metadata(&raw["work"]);
-    result["partial"] = json!(
-        result["partial"] == true
-            || !raw["error"].is_null()
-            || raw["comments"]["unavailable"] == true
-            || raw["comments"]["truncated"] == true
-            || raw["description"]["truncated"] == true
-            || raw["changes"]["unavailable"] == true
-            || raw["changes"]["truncated"] == true
-            || timeline["truncated"] == true
-            || timeline["undated"].as_u64().unwrap_or(0) > 0
-    );
-    for k in ["fetchedAt", "stale", "error", "nextRetryAt"] {
-        result[k] = raw[k].clone();
-    }
-    result["full"] = json!(true);
-    result["externalContent"] = json!(true);
-    result["timeline"] = timeline;
-    result["card"] = board::public_card(&card, true);
-    result["description"] = pick(&raw["description"], &["text", "truncated"]);
-    result["description"]["format"] = json!("plain-text");
-    result["changes"] = if raw["changes"].is_null() {
-        Value::Null
-    } else {
-        let mut c = pick(
-            &raw["changes"],
-            &["total", "truncated", "unavailable", "error"],
-        );
-        c["items"] = json!(list(&raw["changes"]["items"])
-            .iter()
-            .map(|c| pick(c, &["id", "timestamp", "authorName", "from", "to"]))
-            .collect::<Vec<_>>());
-        c
-    };
-    result["comments"] = pick(
-        &raw["comments"],
-        &["total", "truncated", "unavailable", "error"],
-    );
-    result["comments"]["items"] = json!(list(&raw["comments"]["items"])
-        .iter()
-        .map(|c| pick(
-            c,
-            &[
-                "id",
-                "url",
-                "authorName",
-                "createdAt",
-                "updatedAt",
-                "text",
-                "truncated"
-            ]
-        ))
-        .collect::<Vec<_>>());
-    Ok(result)
-}
-pub fn activity_response(runtime: &Runtime, params: &Value) -> Result<Value, String> {
-    let full = full_context(runtime, params)?;
-    let mut result = pick(
-        &full,
-        &["timeline", "fetchedAt", "stale", "error", "nextRetryAt"],
-    );
-    result["partial"] = json!(
-        full["stale"] == true
-            || full["timeline"]["truncated"] == true
-            || full["timeline"]["undated"].as_u64().unwrap_or(0) > 0
-            || full["changes"]["unavailable"] == true
-            || full["changes"]["truncated"] == true
-            || full["online"] == false
-            || list(&full["sources"])
-                .iter()
-                .any(|s| s["lastSyncAt"].is_null()
-                    || !s["error"].is_null()
-                    || ["truncated", "detailLimited", "linksUnavailable"]
-                        .iter()
-                        .any(|k| s[*k] == true))
-    );
-    result["changes"] = if full["changes"].is_null() {
-        Value::Null
-    } else {
-        pick(&full["changes"], &["unavailable", "truncated"])
-    };
-    Ok(result)
-}
 pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
     if runtime.is_closed() {
         return Err("앱이 종료 중이에요.".into());
@@ -304,7 +192,7 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
                     params["site"] = json!(s.to_lowercase());
                 }
                 if p["full"] == true {
-                    return full_context(runtime, &params);
+                    return runtime.full_context(&params);
                 }
             }
             let work = runtime

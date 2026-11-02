@@ -151,32 +151,6 @@ impl AccountStore {
             .remove("token");
         Ok(account)
     }
-    #[cfg(test)]
-    pub fn credentials(&self, id: &str) -> Result<Value, String> {
-        let mut account = self.credential_record(id)?;
-        if account.get("token").is_none() {
-            account["token"] = json!(self.cipher.lock().unwrap().decrypt(
-                account["encryptedToken"]
-                    .as_str()
-                    .ok_or("저장된 토큰 형식이 올바르지 않아요.")?
-            )?);
-        }
-        Ok(account)
-    }
-    #[cfg(test)]
-    pub fn add(&mut self, input: &Value, profile: &Value) -> Result<String, String> {
-        let encrypted = if input["storage"] == "session" {
-            None
-        } else {
-            Some(
-                self.cipher
-                    .lock()
-                    .unwrap()
-                    .encrypt(input["token"].as_str().ok_or("토큰을 입력해 주세요.")?)?,
-            )
-        };
-        self.add_encrypted(input, profile, encrypted)
-    }
     fn add_encrypted(
         &mut self,
         input: &Value,
@@ -352,6 +326,7 @@ pub fn add(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, Mutex};
     fn directory() -> PathBuf {
         std::env::temp_dir().join(format!("nuuasify-store-{}", Uuid::new_v4()))
     }
@@ -361,16 +336,16 @@ mod tests {
     #[test]
     fn persisted_and_session_accounts_preserve_public_contract() {
         let d = directory();
-        let mut store = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let store = Arc::new(Mutex::new(
+            AccountStore::with_cipher(d.clone(), cipher()).unwrap(),
+        ));
         let input = json!({"provider":"gitlab","baseUrl":"https://git.test","token":"synthetic-private-token"});
-        let id = store
-            .add(&input, &json!({"userId":"1","name":"테스트"}))
-            .unwrap();
-        assert!(!store.accounts()[0]
+        let id = add(&store, &input, &json!({"userId":"1","name":"테스트"})).unwrap();
+        assert!(!store.lock().unwrap().accounts()[0]
             .to_string()
             .contains("synthetic-private-token"));
         assert_eq!(
-            store.credentials(&id).unwrap()["token"],
+            credentials(&store, &id).unwrap()["token"],
             "synthetic-private-token"
         );
         assert_eq!(
@@ -381,16 +356,22 @@ mod tests {
                 & 0o777,
             0o600
         );
-        let mut reopened = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let reopened = Arc::new(Mutex::new(
+            AccountStore::with_cipher(d.clone(), cipher()).unwrap(),
+        ));
         assert_eq!(
-            reopened.credentials(&id).unwrap()["token"],
+            credentials(&reopened, &id).unwrap()["token"],
             "synthetic-private-token"
         );
-        assert!(reopened.add(&input, &json!({"userId":"1"})).is_err());
+        assert!(add(&reopened, &input, &json!({"userId":"1"})).is_err());
         let mut session = input.clone();
         session["storage"] = json!("session");
-        let sid = reopened.add(&session, &json!({"userId":"2"})).unwrap();
-        assert_eq!(reopened.accounts().len(), 2);
+        let sid = add(&reopened, &session, &json!({"userId":"2"})).unwrap();
+        assert_eq!(reopened.lock().unwrap().accounts().len(), 2);
+        assert_eq!(
+            credentials(&reopened, &sid).unwrap()["token"],
+            input["token"]
+        );
         assert_eq!(
             AccountStore::with_cipher(d.clone(), cipher())
                 .unwrap()
@@ -398,24 +379,30 @@ mod tests {
                 .len(),
             1
         );
-        reopened.remove(&sid).unwrap();
+        reopened.lock().unwrap().remove(&sid).unwrap();
         fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn failed_save_rolls_back_in_memory_state() {
         let d = directory();
-        let mut s = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let store = Arc::new(Mutex::new(
+            AccountStore::with_cipher(d.clone(), cipher()).unwrap(),
+        ));
         fs::write(&d, b"occupied").unwrap();
-        assert!(s
-            .add(
-                &json!({"provider":"gitlab","token":"secret"}),
-                &json!({"userId":"1"})
-            )
+        assert!(add(
+            &store,
+            &json!({"provider":"gitlab","token":"secret"}),
+            &json!({"userId":"1"})
+        )
+        .is_err());
+        assert!(store.lock().unwrap().accounts().is_empty());
+        let before = store.lock().unwrap().settings();
+        assert!(store
+            .lock()
+            .unwrap()
+            .update_settings(&json!({"unreadOnly":false}))
             .is_err());
-        assert!(s.accounts().is_empty());
-        let before = s.settings();
-        assert!(s.update_settings(&json!({"unreadOnly":false})).is_err());
-        assert_eq!(s.settings(), before);
+        assert_eq!(store.lock().unwrap().settings(), before);
         fs::remove_file(d).unwrap();
     }
     #[test]
@@ -445,17 +432,18 @@ mod tests {
     }
     #[test]
     fn key_authorization_wait_does_not_lock_public_account_state() {
-        use std::sync::{mpsc, Arc, Mutex};
+        use std::sync::mpsc;
         let d = directory();
-        let mut s = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
-        let id = s
-            .add(
-                &json!({"provider":"gitlab","token":"synthetic-token"}),
-                &json!({"userId":"1"}),
-            )
-            .unwrap();
-        let key = s.cipher.clone();
-        let store = Arc::new(Mutex::new(s));
+        let store = Arc::new(Mutex::new(
+            AccountStore::with_cipher(d.clone(), cipher()).unwrap(),
+        ));
+        let id = add(
+            &store,
+            &json!({"provider":"gitlab","token":"synthetic-token"}),
+            &json!({"userId":"1"}),
+        )
+        .unwrap();
+        let key = store.lock().unwrap().cipher.clone();
         let held = key.lock().unwrap();
         let worker_store = store.clone();
         let task = std::thread::spawn(move || credentials(&worker_store, &id));
