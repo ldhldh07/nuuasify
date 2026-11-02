@@ -1,0 +1,28 @@
+nuuasify — local agent CLI (JSON output)
+
+nuuasify status
+nuuasify doctor
+nuuasify start
+nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
+              [--query TEXT] [--account ID] [--limit 1..200]
+nuuasify refresh
+nuuasify work [--all|--reviews|--attention] [--query TEXT] [--limit 1..200] [--refresh]
+nuuasify context ISSUE_KEY [--full] [--site HOST] [--account ID] [--refresh]
+nuuasify brief [--limit 1..200] [--refresh]
+nuuasify open NOTIFICATION_ID [--account ID]
+nuuasify read|unread NOTIFICATION_ID... --account ID
+nuuasify show|hide
+
+open only opens the original URL; read/unread explicitly update the service.
+GitLab does not support unread. Tokens and encrypted credentials are never returned.
+The desktop app must be running. Use start to launch it in the background.
+doctor reports local installation/connection health without exposing account data.
+List/status return the current cache.
+work returns my assigned work and unread mentions; --reviews selects review requests.
+--all includes all collected ticket/MR cards; --attention selects explicit follow-ups.
+context reads an existing ticket card; --full also fetches description/recent comments
+for tickets outside that list. Select a connected Jira host/account with --site/--account.
+brief groups current work, reviews, unread explicit mentions and attention items.
+Business queries are read-only; --full uses a separate bounded cache.
+--refresh respects cooldowns and server retry deadlines.
+Use --help for this message. All commands emit JSON; errors exit with code 1.

@@ -1,40 +1,27 @@
+mod account_store;
+mod cli;
+mod control;
 mod desktop;
 mod login;
+mod native_service;
+mod notification_model;
+mod providers;
+mod rules;
+mod runtime;
 mod session;
-mod sidecar;
 mod storage;
 mod tray;
+mod workboard;
 
 use desktop::Desktop;
 use serde_json::json;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::PathBuf;
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     Manager,
 };
 use tauri_plugin_notification::NotificationExt;
-
-fn runtime_paths(exe: &Path) -> Result<(PathBuf, PathBuf), String> {
-    let macos = exe.parent().ok_or("앱 실행 경로를 찾지 못했어요.")?;
-    let packaged = macos.join("../Resources/service");
-    if packaged.join("runtime/service.cjs").is_file() {
-        return Ok((macos.join("nuuasify-node"), packaged));
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target = if cfg!(target_arch = "aarch64") {
-        "aarch64-apple-darwin"
-    } else {
-        "x86_64-apple-darwin"
-    };
-    Ok((
-        root.join(format!("binaries/nuuasify-node-{target}")),
-        root.join("../.tauri-resources/service"),
-    ))
-}
 
 // The smoke runner supplies its own private profile and script. These methods
 // are unavailable during ordinary launches and cannot choose arbitrary paths.
@@ -51,25 +38,6 @@ pub(crate) fn test_directory() -> Result<PathBuf, String> {
     }
 }
 
-fn run_cli(exe: &Path, args: impl Iterator<Item = String>) -> Result<i32, String> {
-    let (node, root) = runtime_paths(exe)?;
-    let app_path = exe
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .ok_or("앱 경로를 찾지 못했어요.")?;
-    let status = Command::new(node)
-        .arg(root.join("cli/nuuasify.mjs"))
-        .args(args)
-        .env_remove("NODE_OPTIONS")
-        .env_remove("NODE_PATH")
-        .env("NUUASIFY_RUNTIME", "tauri")
-        .env("NUUASIFY_APP_PATH", app_path)
-        .status()
-        .map_err(|_| "CLI를 실행하지 못했어요.")?;
-    Ok(status.code().unwrap_or(1))
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -80,10 +48,44 @@ fn main() {
             }
             return;
         }
-        Some("--cli") => {
+        Some("--install-cli") => {
             let result = std::env::current_exe()
-                .map_err(|_| "앱 경로를 찾지 못했어요.".into())
-                .and_then(|exe| run_cli(&exe, args));
+                .ok()
+                .and_then(|p| cli::app_path(&p))
+                .ok_or("설치한 nuuasify 앱에서 CLI를 설치할 수 있어요.".to_owned())
+                .and_then(|app| {
+                    let mut bin = None;
+                    let mut update_profile = true;
+                    while let Some(flag) = args.next() {
+                        match flag.as_str() {
+                            "--no-path" => update_profile = false,
+                            "--bin-dir" => {
+                                let value = args.next().ok_or("CLI 설치 경로를 지정해 주세요.")?;
+                                let path = PathBuf::from(value);
+                                bin = Some(if path.is_absolute() {
+                                    path
+                                } else {
+                                    std::env::current_dir()
+                                        .map_err(|_| "현재 경로를 확인하지 못했어요.")?
+                                        .join(path)
+                                });
+                            }
+                            _ => return Err("지원하지 않는 CLI 설치 인수예요.".into()),
+                        }
+                    }
+                    cli::install_options(&app, bin, update_profile)
+                });
+            match result {
+                Ok(value) => println!("{}", json!({"ok":true,"result":value})),
+                Err(error) => {
+                    println!("{}", json!({"ok":false,"error":error}));
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some("--cli") => {
+            let result = cli::run(args.collect());
             match result {
                 Ok(code) => std::process::exit(code),
                 Err(error) => {
@@ -94,7 +96,15 @@ fn main() {
         }
         _ => {}
     }
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if test_directory().is_err() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--background") {
+                desktop::show(app, None);
+            }
+        }));
+    }
+    let app = builder
         .plugin(
             tauri::plugin::Builder::<tauri::Wry, ()>::new("local-navigation")
                 .on_navigation(|_, url| {
@@ -102,11 +112,6 @@ fn main() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !args.iter().any(|arg| arg == "--background") {
-                desktop::show(app, None);
-            }
-        }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("nuuasify")
@@ -149,7 +154,6 @@ fn main() {
                     }
                 })?;
             }
-            let exe = std::env::current_exe()?;
             let mut signals = signal_hook::iterator::Signals::new([libc::SIGTERM, libc::SIGINT])?;
             let signal_app = app.handle().clone();
             std::thread::spawn(move || {
@@ -157,9 +161,8 @@ fn main() {
                     signal_app.exit(0);
                 }
             });
-            let (node, root) = runtime_paths(&exe)?;
             let handle = app.handle().clone();
-            let service = sidecar::Sidecar::spawn(&node, &root, &exe, move |frame| {
+            let service = runtime::Runtime::spawn(move |frame| {
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || desktop::service_event(&app, frame));
             })?;

@@ -8,12 +8,11 @@ export function validateIdentity(output) {
   return /^Authority=Developer ID Application:/m.test(output) && /^TeamIdentifier=(?!not set$).+/m.test(output) && /flags=.*runtime/m.test(output);
 }
 export async function checkBundledRuntime(appPath) {
-  for (const filename of ["cli/nuuasify.mjs", "scripts/install-cli.mjs", "scripts/install-cli.sh", "runtime/service.cjs"])
-    await fs.access(path.join(appPath, "Contents/Resources/service", filename));
-  for (const filename of ["nuuasify", "nuuasify-node"])
-    await fs.access(path.join(appPath, "Contents/MacOS", filename), fs.constants.X_OK);
-  if (await fs.stat(path.join(appPath, "Contents/Frameworks/Electron Framework.framework")).catch(error => { if (error.code === "ENOENT") return null; throw error; }))
-    throw new Error("Tauri release must not contain the Electron framework.");
+  await fs.access(path.join(appPath, "Contents/Resources/install-cli.sh"));
+  await fs.access(path.join(appPath, "Contents/MacOS/nuuasify"), fs.constants.X_OK);
+  for (const filename of ["Contents/MacOS/nuuasify-node", "Contents/Resources/service", "Contents/Frameworks/Electron Framework.framework"])
+    if (await fs.stat(path.join(appPath, filename)).catch(error => { if (error.code === "ENOENT") return null; throw error; }))
+      throw new Error("Rust release must not contain Node services or the Electron framework.");
 }
 export async function checkRelease(appPath, { run = execute } = {}) {
   await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);

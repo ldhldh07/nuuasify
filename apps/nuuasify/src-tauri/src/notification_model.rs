@@ -1,0 +1,504 @@
+use chrono::DateTime;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::{collections::HashSet, sync::OnceLock};
+use url::Url;
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("static notification pattern")
+}
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        Value::String(value) => !value.is_empty(),
+        _ => true,
+    }
+}
+fn text(value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(value) => value.to_string(),
+        Value::Array(values) => values
+            .iter()
+            .map(|value| {
+                if value.is_null() {
+                    String::new()
+                } else {
+                    text(value)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".into(),
+    }
+}
+fn or<'a>(first: &'a Value, second: &'a Value) -> &'a Value {
+    if truthy(first) {
+        first
+    } else {
+        second
+    }
+}
+fn string(value: &Value) -> String {
+    if truthy(value) {
+        text(value)
+    } else {
+        String::new()
+    }
+}
+fn limit(value: &str, maximum: usize) -> String {
+    let mut units = 0;
+    value
+        .chars()
+        .take_while(|character| {
+            units += character.len_utf16();
+            units <= maximum
+        })
+        .collect()
+}
+pub(crate) fn plain_text(value: &Value) -> String {
+    static TAGS: OnceLock<Regex> = OnceLock::new();
+    TAGS.get_or_init(|| regex(r"<[^>]*>"))
+        .replace_all(&string(value), "")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+pub(crate) fn normalize_atlassian(account_id: &str, item: &Value) -> Option<Value> {
+    if !truthy(&item["notificationId"]) {
+        return None;
+    }
+    let content = &item["content"];
+    let url = or(&content["entity"]["url"], &content["url"]);
+    let url = string(url);
+    let source = format!("{} {}", string(&content["type"]), url).to_lowercase();
+    let product = if source.contains("confluence") || source.contains("wiki") {
+        "confluence"
+    } else if source.contains("bitbucket") {
+        "bitbucket"
+    } else {
+        "jira"
+    };
+    let actor_name = plain_text(&content["actor"]["displayName"]);
+    let mut title = plain_text(or(
+        &content["message"],
+        or(&content["entity"]["title"], &json!("새 알림")),
+    ));
+    if truthy(&content["message"]) && !actor_name.is_empty() && title.starts_with(&actor_name) {
+        let suffix = &title[actor_name.len()..];
+        let trimmed = suffix.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with('님') {
+            title = format!("{actor_name}{trimmed}");
+        }
+    }
+    let actor_ari = string(&content["actor"]["ari"]);
+    let actor_id = actor_ari
+        .strip_prefix("ari:cloud:identity::user/")
+        .unwrap_or("");
+    let description = [
+        &content["actor"]["displayName"],
+        &content["path"]["title"],
+        &content["entity"]["title"],
+    ]
+    .into_iter()
+    .filter(|value| truthy(value))
+    .map(text)
+    .collect::<Vec<_>>()
+    .join(", ");
+    let mut output = json!({"id":text(&item["notificationId"]),"accountId":account_id,"product":product,"actorName":actor_name,"actorId":actor_id,
+        "eventType":string(&content["type"]),"category":string(&item["category"]),"subjectTitle":plain_text(&content["entity"]["title"]),
+        "title":title,"description":plain_text(&json!(description)),"url":url,"read":string(&item["readState"]).to_lowercase()=="read"});
+    if let Some(timestamp) = item.get("timestamp") {
+        output["timestamp"] = timestamp.clone();
+    }
+    Some(output)
+}
+pub(crate) fn normalize_gitlab(account_id: &str, row: &Value) -> Value {
+    let description = [
+        &row["project"]["name_with_namespace"],
+        &row["author"]["name"],
+    ]
+    .into_iter()
+    .filter(|value| truthy(value))
+    .map(text)
+    .collect::<Vec<_>>()
+    .join(", ");
+    let mut output = json!({"id":row.get("id").map(text).unwrap_or("undefined".into()),"accountId":account_id,"product":"gitlab",
+        "eventType":string(&row["action_name"]),"actorName":string(&row["author"]["name"]),"actorId":if row["author"]["id"].is_null() { String::new() } else { text(&row["author"]["id"]) },
+        "title":plain_text(or(&row["target"]["title"],or(&row["body"],&json!("새 할 일")))),"description":plain_text(&json!(description)),
+        "url":string(&row["target_url"]),"read":row["state"]=="done"});
+    if let Some(timestamp) = row.get("created_at") {
+        output["timestamp"] = timestamp.clone();
+    }
+    output
+}
+
+pub(crate) fn document_text(body: &Value, maximum: usize) -> Value {
+    enum Node<'a> {
+        Value(&'a Value),
+        Break,
+    }
+    let mut stack = vec![Node::Value(body)];
+    let mut output = String::new();
+    let mut units = 0;
+    let mut visited = 0;
+    fn append(output: &mut String, units: &mut usize, value: &str, maximum: usize) {
+        let value = limit(value, maximum.saturating_add(1).saturating_sub(*units));
+        *units += value.encode_utf16().count();
+        output.push_str(&value);
+    }
+    while !stack.is_empty() && units <= maximum && visited < 10000 {
+        visited += 1;
+        let value = match stack.pop().unwrap() {
+            Node::Break => {
+                append(&mut output, &mut units, "\n", maximum);
+                continue;
+            }
+            Node::Value(value) => value,
+        };
+        if let Some(value) = value.as_str() {
+            append(&mut output, &mut units, value, maximum);
+            continue;
+        }
+        if !value.is_object() && !value.is_array() {
+            continue;
+        }
+        if truthy(&value["text"]) {
+            append(&mut output, &mut units, &string(&value["text"]), maximum);
+        }
+        let kind = value["type"].as_str().unwrap_or("");
+        match kind {
+            "hardBreak" => append(&mut output, &mut units, "\n", maximum),
+            "mention" => append(
+                &mut output,
+                &mut units,
+                &text(or(&value["attrs"]["text"], &json!("@사용자"))),
+                maximum,
+            ),
+            "inlineCard" | "blockCard" => append(
+                &mut output,
+                &mut units,
+                &string(&value["attrs"]["url"]),
+                maximum,
+            ),
+            _ => {}
+        }
+        if let Some(marks) = value["marks"].as_array() {
+            for mark in marks {
+                if mark["type"] == "link" && truthy(&mark["attrs"]["href"]) {
+                    append(
+                        &mut output,
+                        &mut units,
+                        &format!(" ({})", text(&mark["attrs"]["href"])),
+                        maximum,
+                    );
+                }
+            }
+        }
+        if [
+            "paragraph",
+            "heading",
+            "listItem",
+            "codeBlock",
+            "blockquote",
+        ]
+        .contains(&kind)
+        {
+            stack.push(Node::Break);
+        }
+        if let Some(children) = value["content"].as_array() {
+            stack.extend(children.iter().rev().map(Node::Value));
+        }
+    }
+    json!({"text":limit(&output,maximum).trim(),"truncated":units>maximum || !stack.is_empty()})
+}
+
+fn browse_url(item: &Value, hostname: &str) -> Option<(Url, String)> {
+    let url = Url::parse(item["url"].as_str()?).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str() != Some(hostname)
+    {
+        return None;
+    }
+    static ISSUE: OnceLock<Regex> = OnceLock::new();
+    let issue = ISSUE
+        .get_or_init(|| regex(r"^/browse/([A-Z][A-Z0-9_]*-[0-9]+)/?$"))
+        .captures(url.path())?
+        .get(1)?
+        .as_str()
+        .to_string();
+    Some((url, issue))
+}
+pub(crate) fn timestamp(value: &Value) -> Option<i64> {
+    let value = value.as_str()?;
+    DateTime::parse_from_rfc3339(value)
+        .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .ok()
+        .map(|value| value.timestamp_millis())
+}
+pub(crate) fn update_issue_key(item: &Value, hostname: &str) -> Option<String> {
+    static UPDATE: OnceLock<Regex> = OnceLock::new();
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    let title = item["title"].as_str().unwrap_or("");
+    if item["product"]!="jira" || string(&item["actorName"]).is_empty()
+        || !UPDATE.get_or_init(||regex(r"(?i)(?:을|를) 업데이트했습니다$|updated (?:a |the )?(?:issue|work item|story|task|bug|epic)$")).is_match(title)
+        || COMMENT.get_or_init(||regex(r"(?i)(?:댓글|코멘트)(?:을|를) 업데이트했습니다$|updated (?:a |the )?comment$")).is_match(title)
+        || timestamp(&item["timestamp"]).is_none() {return None;}
+    browse_url(item, hostname).map(|(_, issue)| issue)
+}
+pub(crate) fn comment_reference(item: &Value, hostname: &str) -> Option<(String, String)> {
+    if item["product"] != "jira" {
+        return None;
+    }
+    let (url, issue) = browse_url(item, hostname)?;
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    static ID: OnceLock<Regex> = OnceLock::new();
+    let query = url
+        .query_pairs()
+        .find(|(key, _)| key == "focusedCommentId")
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty());
+    let comment = query.or_else(|| {
+        COMMENT
+            .get_or_init(|| regex(r"^comment-([0-9]+)$"))
+            .captures(url.fragment()?)
+            .map(|capture| capture[1].to_string())
+    })?;
+    ID.get_or_init(|| regex(r"^[0-9]{1,20}$"))
+        .is_match(&comment)
+        .then_some((issue, comment))
+}
+fn field_key(change: &Value) -> String {
+    string(or(
+        &change["fieldId"],
+        &json!(string(&change["field"]).to_lowercase()),
+    ))
+}
+fn body_change(change: &Value) -> bool {
+    ["description", "summary"].contains(&field_key(change).as_str())
+}
+fn field_label(change: &Value) -> String {
+    match field_key(change).as_str() {
+        "status" => "상태".into(),
+        "assignee" => "담당자".into(),
+        "reporter" => "보고자".into(),
+        "summary" => "제목".into(),
+        "description" => "설명".into(),
+        "attachment" => "첨부파일".into(),
+        "priority" => "우선순위".into(),
+        "resolution" => "해결 상태".into(),
+        "labels" => "레이블".into(),
+        _ => limit(&plain_text(&change["field"]), 80),
+    }
+}
+pub(crate) fn normalize_histories(histories: &[Value]) -> Vec<Value> {
+    histories.iter().take(100).filter(|history|history.is_object()||history.is_array()).map(|history|{
+        let items:Vec<Value>=history["items"].as_array().map(|items|items.iter().take(20).filter(|change|change["field"].is_string()).map(|change| {
+            let mut value=json!({"field":limit(&plain_text(&change["field"]),80)});
+            if let Some(id)=change.get("fieldId") {value["fieldId"]=id.clone();}
+            if !body_change(change) {value["fromString"]=json!(limit(&plain_text(&change["fromString"]),120));value["toString"]=json!(limit(&plain_text(&change["toString"]),120));}
+            value
+        }).collect()).unwrap_or_default();
+        let mut value=json!({"author":{"displayName":plain_text(&history["author"]["displayName"])},"items":items});
+        if let Some(created)=history.get("created") {value["created"]=created.clone();} value
+    }).collect()
+}
+pub(crate) fn describe_update(item: &Value, histories: &[Value]) -> Value {
+    let event = timestamp(&item["timestamp"]);
+    let matches: Vec<&Value> = histories
+        .iter()
+        .filter(|history| {
+            let delay = event
+                .zip(timestamp(&history["created"]))
+                .map(|(event, created)| event - created);
+            delay.is_some_and(|delay| (0..=1000).contains(&delay))
+                && plain_text(&history["author"]["displayName"]) == string(&item["actorName"])
+        })
+        .collect();
+    if matches.len() != 1 {
+        return item.clone();
+    }
+    let Some(items) = matches[0]["items"].as_array() else {
+        return item.clone();
+    };
+    let changes: Vec<&Value> = items
+        .iter()
+        .filter(|change| {
+            change["field"]
+                .as_str()
+                .is_some_and(|field| !field.is_empty())
+        })
+        .take(20)
+        .collect();
+    if changes.is_empty() {
+        return item.clone();
+    }
+    let mut seen = HashSet::new();
+    let fields: Vec<String> = changes
+        .iter()
+        .map(|change| field_label(change))
+        .filter(|field| seen.insert(field.clone()))
+        .collect();
+    let summary = changes
+        .iter()
+        .take(3)
+        .map(|change| {
+            let label = field_label(change);
+            if body_change(change) {
+                return format!("{label} 수정");
+            }
+            let before = limit(&plain_text(&change["fromString"]), 120);
+            let after = limit(&plain_text(&change["toString"]), 120);
+            format!(
+                "{label}: {} → {}",
+                if before.is_empty() { "없음" } else { &before },
+                if after.is_empty() { "없음" } else { &after }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let extra = |count: usize| {
+        if count > 3 {
+            format!(" 외 {}개", count - 3)
+        } else {
+            String::new()
+        }
+    };
+    let mut output = item.clone();
+    output["title"] = json!(format!(
+        "{}님이 {}{} 항목을 변경했습니다",
+        string(&item["actorName"]),
+        fields
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", "),
+        extra(fields.len())
+    ));
+    output["description"] = json!(format!(
+        "{}{}{}",
+        summary,
+        extra(changes.len()),
+        if truthy(&item["subjectTitle"]) {
+            format!(" / {}", text(&item["subjectTitle"]))
+        } else {
+            String::new()
+        }
+    ));
+    output
+}
+pub(crate) fn valid_issue_key(key: &str) -> bool {
+    static KEY: OnceLock<Regex> = OnceLock::new();
+    KEY.get_or_init(|| regex(r"^[A-Z][A-Z0-9_]{0,49}-[0-9]{1,15}$"))
+        .is_match(key)
+}
+pub(crate) fn child_summary(row: &Value, hostname: &str) -> Value {
+    json!({"key":row["key"],"title":limit(&text(or(&row["fields"]["summary"],&row["key"])),1000),"url":format!("https://{hostname}/browse/{}",string(&row["key"])),
+        "status":text(or(&row["fields"]["status"]["name"],&json!("상태 미확인"))),"statusCategory":or(&row["fields"]["status"]["statusCategory"]["key"],&json!("unknown")),
+        "assignee":or(&row["fields"]["assignee"]["displayName"],&json!("담당자 없음"))})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn matches_javascript_normalization_adf_and_changelog_oracle() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/notification-policy.json"))
+                .unwrap();
+        for case in fixture["atlassian"].as_array().unwrap() {
+            assert_eq!(
+                normalize_atlassian("fixture", &case["input"]).unwrap_or(Value::Null),
+                case["expected"]
+            );
+        }
+        for case in fixture["gitlab"].as_array().unwrap() {
+            assert_eq!(
+                normalize_gitlab("fixture", &case["input"]),
+                case["expected"]
+            );
+        }
+        for case in fixture["documents"].as_array().unwrap() {
+            assert_eq!(
+                document_text(&case["body"], case["maximum"].as_u64().unwrap() as usize),
+                case["expected"]
+            );
+        }
+        for case in fixture["histories"].as_array().unwrap() {
+            assert_eq!(
+                json!(normalize_histories(case["input"].as_array().unwrap())),
+                case["expected"]
+            );
+        }
+        for case in fixture["updates"].as_array().unwrap() {
+            assert_eq!(
+                describe_update(&case["item"], case["histories"].as_array().unwrap()),
+                case["expected"]
+            );
+        }
+    }
+    #[test]
+    fn normalizes_transport_without_modifying_subject_or_leaking_extra_fields() {
+        let row = json!({"notificationId":"1","readState":"READ","timestamp":"2026-10-30T00:00:00Z","token":"secret","content":{"type":"jira-issue-comment","actor":{"displayName":"Writer","ari":"ari:cloud:identity::user/u"},"message":"<b>Writer</b>  님이 댓글을 추가했습니다","entity":{"title":"Writer 님의 &amp; Ticket","url":"https://team.example/browse/DEMO-1"}}});
+        let result = normalize_atlassian("a", &row).unwrap();
+        assert_eq!(result["title"], "Writer님이 댓글을 추가했습니다");
+        assert_eq!(result["subjectTitle"], "Writer 님의 & Ticket");
+        assert_eq!(result["actorId"], "u");
+        assert_eq!(result["read"], true);
+        assert!(result.get("token").is_none());
+        assert!(normalize_atlassian("a", &json!({})).is_none());
+    }
+    #[test]
+    fn document_order_links_mentions_and_limits_match_adf_contract() {
+        let doc = json!({"type":"doc","content":[{"type":"paragraph","content":[{"text":"Hello "},{"type":"mention","attrs":{"text":"@Test"}}]},{"type":"paragraph","content":[{"text":"<script>data</script>","marks":[{"type":"link","attrs":{"href":"https://example.com"}}]}]}]});
+        assert_eq!(
+            document_text(&doc, 20000),
+            json!({"text":"Hello @Test\n<script>data</script> (https://example.com)","truncated":false})
+        );
+        assert_eq!(
+            document_text(&json!({"text":"x".repeat(30)}), 10),
+            json!({"text":"x".repeat(10),"truncated":true})
+        );
+    }
+    #[test]
+    fn enrichment_requires_unique_actor_and_timestamp_and_rejects_foreign_urls() {
+        let item = json!({"product":"jira","actorName":"Writer","title":"Writer updated a story","timestamp":"2026-10-30T00:00:01Z","url":"https://team.example/browse/DEMO-1","subjectTitle":"Ticket"});
+        assert_eq!(
+            update_issue_key(&item, "team.example"),
+            Some("DEMO-1".into())
+        );
+        assert!(update_issue_key(&item, "evil.example").is_none());
+        let histories = normalize_histories(&[
+            json!({"created":"2026-10-30T00:00:00Z","author":{"displayName":"Writer"},"items":[{"field":"status","fromString":"To do","toString":"Done"},{"field":"description","fromString":"secret body","toString":"new secret"}]}),
+        ]);
+        let result = describe_update(&item, &histories);
+        assert_eq!(
+            result["description"],
+            "상태: To do → Done / 설명 수정 / Ticket"
+        );
+        assert!(!histories[0].to_string().contains("secret body"));
+        assert_eq!(
+            describe_update(&item, &[histories[0].clone(), histories[0].clone()]),
+            item
+        );
+        assert_eq!(
+            comment_reference(
+                &json!({"product":"jira","url":"https://team.example/browse/DEMO-1?focusedCommentId=10"}),
+                "team.example"
+            ),
+            Some(("DEMO-1".into(), "10".into()))
+        );
+        assert!(comment_reference(
+            &json!({"product":"jira","url":"https://u:p@team.example/browse/DEMO-1#comment-1"}),
+            "team.example"
+        )
+        .is_none());
+    }
+}

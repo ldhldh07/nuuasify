@@ -1,0 +1,1376 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use chrono::{DateTime, Utc};
+use reqwest::{blocking::Client, Method};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fmt,
+    io::Read,
+    sync::Mutex,
+    time::Duration,
+};
+
+#[path = "work_provider.rs"]
+mod work_provider;
+use crate::notification_model as model;
+
+const COMPANY: &str = "nuuainc.atlassian.net";
+const API: &str = "https://api.atlassian.com";
+const BODY_LIMIT: u64 = 16 * 1024 * 1024;
+const SITE_QUERY: &str = "query NuuasifySite { tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
+const ME_QUERY: &str = "query NuuasifyMe { me { user { accountId name picture } } tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
+const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category content { type message url entity { title url } path { title url } actor { displayName ari } } } } } } }";
+
+#[derive(Clone, Debug)]
+pub struct ProviderError {
+    pub message: String,
+    pub status: Option<u16>,
+    pub retry_after_ms: Option<u64>,
+}
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for ProviderError {}
+impl ProviderError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            status: None,
+            retry_after_ms: None,
+        }
+    }
+    fn transient(&self) -> bool {
+        self.status.is_none_or(|s| s == 429 || s >= 500)
+    }
+    fn restricted(&self) -> bool {
+        matches!(self.status, Some(401 | 403 | 404))
+    }
+}
+
+pub(super) fn string(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+pub(super) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or("")
+}
+pub(super) fn array(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+pub(super) fn now() -> u64 {
+    Utc::now().timestamp_millis().max(0) as u64
+}
+pub(super) fn encoded(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            result.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            write!(result, "%{byte:02X}").expect("writing to a String cannot fail");
+        }
+    }
+    result
+}
+pub(super) fn query(values: &[(&str, String)]) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(values.iter().map(|(k, v)| (*k, v)))
+        .finish()
+}
+pub(super) fn unique(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .filter(|v| seen.insert(v.clone()))
+        .collect()
+}
+pub(super) fn safe_url(value: &str) -> String {
+    url::Url::parse(value)
+        .ok()
+        .filter(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none())
+        .map(|u| u.to_string())
+        .unwrap_or_default()
+}
+
+pub fn retry_after_milliseconds(value: &str, at: u64) -> Option<u64> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        if let Ok(seconds) = value.parse::<f64>() {
+            if seconds.is_finite() && seconds >= 0.0 {
+                return Some((seconds * 1000.0).min(u64::MAX as f64) as u64);
+            }
+        }
+    }
+    DateTime::parse_from_rfc2822(value)
+        .or_else(|_| DateTime::parse_from_rfc3339(value))
+        .ok()
+        .map(|t| (t.timestamp_millis() as i128 - at as i128).max(0) as u64)
+}
+
+#[derive(Clone)]
+struct CacheEntry {
+    at: u64,
+    expires: u64,
+    ids: HashSet<String>,
+    value: Value,
+}
+#[derive(Default)]
+struct DetailCache {
+    entries: HashMap<String, CacheEntry>,
+    order: VecDeque<String>,
+    backoffs: HashMap<String, u64>,
+}
+impl DetailCache {
+    fn put(&mut self, key: String, value: CacheEntry, limit: usize) {
+        self.order.retain(|k| k != &key);
+        self.entries.insert(key.clone(), value);
+        self.order.push_back(key);
+        while self.order.len() > limit {
+            if let Some(k) = self.order.pop_front() {
+                self.entries.remove(&k);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+type TestTransport = std::sync::Arc<
+    dyn Fn(&Value, &str, Method, Option<Value>, Option<&str>, u64) -> Result<Value, ProviderError>
+        + Send
+        + Sync,
+>;
+pub struct Providers {
+    client: Client,
+    fixture_endpoint: Option<String>,
+    comments: Mutex<DetailCache>,
+    histories: Mutex<DetailCache>,
+    references: Mutex<HashMap<String, (u64, Value)>>,
+    #[cfg(test)]
+    transport: Option<TestTransport>,
+    #[cfg(test)]
+    test_clock: Option<std::sync::Arc<dyn Fn() -> u64 + Send + Sync>>,
+}
+impl Providers {
+    pub fn new() -> Result<Self, String> {
+        // Credentials must never follow a redirect, including redirects to another origin.
+        let client = Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "HTTP 클라이언트를 준비하지 못했어요.".to_string())?;
+        Ok(Self {
+            client,
+            fixture_endpoint: None,
+            comments: Mutex::default(),
+            histories: Mutex::default(),
+            references: Mutex::default(),
+            #[cfg(test)]
+            transport: None,
+            #[cfg(test)]
+            test_clock: None,
+        })
+    }
+    fn current_time(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.test_clock {
+            return clock();
+        }
+        now()
+    }
+    pub fn with_test_transport(endpoint: &str) -> Result<Self, String> {
+        let url = url::Url::parse(endpoint).map_err(|_| "테스트 서버 주소를 확인해 주세요.")?;
+        if url.scheme() != "http"
+            || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1"))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("테스트 서버는 로컬 주소만 사용할 수 있어요.".into());
+        }
+        let mut providers = Self::new()?;
+        providers.fixture_endpoint = Some(url.to_string());
+        Ok(providers)
+    }
+    fn fixture(
+        &self,
+        method: &str,
+        account: &Value,
+        mut args: Value,
+    ) -> Option<Result<Value, ProviderError>> {
+        let endpoint = self.fixture_endpoint.as_ref()?;
+        let mut account = account.clone();
+        if let Some(object) = account.as_object_mut() {
+            object.remove("token");
+            object.remove("encryptedToken");
+        }
+        args["method"] = json!(method);
+        args["account"] = account;
+        Some((|| {
+            let response = self
+                .client
+                .post(endpoint)
+                .json(&args)
+                .send()
+                .map_err(|_| ProviderError::new("테스트 서버에 연결하지 못했어요."))?;
+            let value = decode_response(response)?;
+            if value["ok"] == true {
+                Ok(value["value"].clone())
+            } else {
+                Err(ProviderError {
+                    message: text(&value["error"], "message").to_string(),
+                    status: value["error"]["status"]
+                        .as_u64()
+                        .and_then(|s| u16::try_from(s).ok()),
+                    retry_after_ms: value["error"]["retryAfterMs"].as_u64(),
+                })
+            }
+        })())
+    }
+    fn request(
+        &self,
+        account: &Value,
+        path: &str,
+        method: Method,
+        body: Option<Value>,
+        base: Option<&str>,
+        timeout: u64,
+    ) -> Result<Value, ProviderError> {
+        #[cfg(test)]
+        if let Some(fetch) = &self.transport {
+            return fetch(account, path, method, body, base, timeout);
+        }
+        let network = || {
+            ProviderError::new("서버에 연결하지 못했어요. 인터넷 또는 VPN 연결을 확인해 주세요.")
+        };
+        let base = base.unwrap_or_else(|| text(account, "baseUrl"));
+        let url = url::Url::parse(base)
+            .and_then(|u| u.join(path))
+            .map_err(|_| network())?;
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+            return Err(network());
+        }
+        let authorization = if text(account, "provider") == "atlassian" {
+            format!(
+                "Basic {}",
+                STANDARD.encode(format!(
+                    "{}:{}",
+                    text(account, "username"),
+                    text(account, "token")
+                ))
+            )
+        } else {
+            format!("Bearer {}", text(account, "token"))
+        };
+        let mut request = self
+            .client
+            .request(method, url)
+            .header("Authorization", authorization)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .timeout(Duration::from_millis(timeout));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().map_err(|_| network())?;
+        decode_response(response)
+    }
+}
+
+fn decode_response(response: reqwest::blocking::Response) -> Result<Value, ProviderError> {
+    let status = response.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(ProviderError::new(
+            "서버에 연결하지 못했어요. 인터넷 또는 VPN 연결을 확인해 주세요.",
+        ));
+    }
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| retry_after_milliseconds(v, now()));
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if status >= 400 {
+        return Err(http_error(status, &content_type, retry));
+    }
+    if status == 204 {
+        return Ok(Value::Null);
+    }
+    if response.content_length().is_some_and(|n| n > BODY_LIMIT) {
+        return Err(ProviderError::new("서버 응답이 너무 커서 읽을 수 없어요."));
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ProviderError::new("서버 응답을 읽을 수 없어요."))?;
+    if bytes.len() as u64 > BODY_LIMIT {
+        return Err(ProviderError::new("서버 응답이 너무 커서 읽을 수 없어요."));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| ProviderError::new("서버 응답을 읽을 수 없어요."))
+}
+impl Providers {
+    fn get(&self, account: &Value, path: &str) -> Result<Value, ProviderError> {
+        self.request(account, path, Method::GET, None, None, 15000)
+    }
+    fn jira(&self, account: &Value, path: &str, timeout: u64) -> Result<Value, ProviderError> {
+        self.request(account, path, Method::GET, None, Some(API), timeout)
+    }
+    fn graphql(
+        &self,
+        account: &Value,
+        query: &str,
+        variables: Value,
+    ) -> Result<Value, ProviderError> {
+        let value = self.request(
+            account,
+            "/gateway/api/graphql",
+            Method::POST,
+            Some(json!({"query":query,"variables":variables})),
+            None,
+            15000,
+        )?;
+        if !array(&value["errors"]).is_empty() {
+            return Err(ProviderError::new(
+                "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
+            ));
+        }
+        if value["data"].is_null() {
+            return Err(ProviderError::new("Atlassian 응답 형식이 예상과 달라요."));
+        }
+        Ok(value["data"].clone())
+    }
+    fn site(&self, account: &Value) -> Result<String, ProviderError> {
+        if !text(account, "siteCloudId").is_empty() {
+            return Ok(text(account, "siteCloudId").into());
+        }
+        company_site(&self.graphql(account, SITE_QUERY, Value::Null)?)
+    }
+    fn work_account(&self, account: &Value) -> Result<Value, ProviderError> {
+        let mut a = account.clone();
+        if text(account, "provider") == "atlassian" {
+            a["siteCloudId"] = json!(self.site(account)?);
+            if text(account, "siteHostname").is_empty() {
+                a["siteHostname"] = json!(COMPANY);
+            }
+        }
+        Ok(a)
+    }
+    pub fn profile(&self, account: &Value) -> Result<Value, ProviderError> {
+        if let Some(result) = self.fixture("profile", account, json!({})) {
+            return result;
+        }
+        if text(account, "provider") == "atlassian" {
+            let data = self.graphql(account, ME_QUERY, Value::Null)?;
+            let user = &data["me"]["user"];
+            if text(user, "accountId").is_empty() {
+                return Err(ProviderError::new(
+                    "Atlassian 계정 정보를 확인하지 못했어요.",
+                ));
+            }
+            return Ok(
+                json!({"userId":user["accountId"],"name":if text(user,"name").is_empty(){&account["username"]}else{&user["name"]},"siteCloudId":company_site(&data)?,"siteHostname":COMPANY}),
+            );
+        }
+        let user = self.get(account, "/api/v4/user")?;
+        if string(&user["id"]).is_empty() {
+            return Err(ProviderError::new("GitLab 계정 정보를 확인하지 못했어요."));
+        }
+        Ok(
+            json!({"userId":string(&user["id"]),"name":if text(&user,"name").is_empty(){&user["username"]}else{&user["name"]}}),
+        )
+    }
+    pub fn mark_read(
+        &self,
+        account: &Value,
+        ids: &[Value],
+        read: bool,
+    ) -> Result<(), ProviderError> {
+        if let Some(result) = self.fixture("markRead", account, json!({"ids":ids,"read":read})) {
+            return result.map(|_| ());
+        }
+        if text(account, "provider") == "atlassian" {
+            let mutation = if read {
+                "markNotificationsByIdsAsRead"
+            } else {
+                "markNotificationsByIdsAsUnread"
+            };
+            self.graphql(account,&format!("mutation NuuasifyRead($ids: [String!]!, $site: String) {{ notifications {{ {mutation}(ids: $ids, collabContextRoutingAri: $site) }} }}"),json!({"ids":ids,"site":format!("ari:cloud:platform::site/{}",self.site(account)?)}))?;
+        } else {
+            if !read {
+                return Err(ProviderError::new(
+                    "GitLab 할 일을 되돌리는 기능은 지원하지 않아요.",
+                ));
+            }
+            for id in ids {
+                self.request(
+                    account,
+                    &format!("/api/v4/todos/{}/mark_as_done", encoded(&string(id))),
+                    Method::POST,
+                    None,
+                    None,
+                    15000,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub fn notifications(&self, account: &Value, options: &Value) -> Result<Value, ProviderError> {
+        if let Some(result) = self.fixture("notifications", account, json!({"options":options})) {
+            return result;
+        }
+        let continuation = options.get("continuation").filter(|v| !v.is_null());
+        let mut items = Vec::new();
+        let mut next = Value::Null;
+        if text(account, "provider") == "atlassian" {
+            let site = format!("ari:cloud:platform::site/{}", self.site(account)?);
+            let mut after = continuation
+                .and_then(|c| c.get("after"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let pages = if continuation.is_some() { 1 } else { 10 };
+            for page in 0..pages {
+                let data = self.graphql(
+                    account,
+                    FEED_QUERY,
+                    json!({"first":100,"after":after,"site":site}),
+                )?;
+                let feed = &data["notifications"]["notificationFeed"];
+                let nodes = feed["nodes"].as_array().ok_or_else(|| {
+                    ProviderError::new("Atlassian 알림 응답 형식이 예상과 달라요.")
+                })?;
+                items.extend(nodes.iter().filter_map(|n| {
+                    model::normalize_atlassian(text(account, "id"), &n["headNotification"])
+                }));
+                if feed["pageInfo"]["hasNextPage"] != true {
+                    break;
+                }
+                let cursor = feed["pageInfo"]["endCursor"].clone();
+                if cursor.as_str().is_none_or(str::is_empty) || cursor == after {
+                    return Err(ProviderError::new(
+                        "Atlassian 알림 페이지를 이어서 읽지 못했어요.",
+                    ));
+                }
+                after = cursor;
+                if page == pages - 1 {
+                    next = json!({"after":after});
+                }
+            }
+        } else {
+            let mut cursors = serde_json::Map::new();
+            for state in ["pending", "done"] {
+                let first = if let Some(c) = continuation {
+                    c[state].as_u64().unwrap_or(0)
+                } else {
+                    1
+                };
+                if first == 0 {
+                    continue;
+                }
+                let last = if continuation.is_some() { first } else { 5 };
+                for page in first..=last {
+                    let rows = self.get(
+                        account,
+                        &format!("/api/v4/todos?state={state}&per_page=100&page={page}"),
+                    )?;
+                    let rows = rows.as_array().ok_or_else(|| {
+                        ProviderError::new("GitLab 알림 응답 형식이 예상과 달라요.")
+                    })?;
+                    items.extend(
+                        rows.iter()
+                            .map(|r| model::normalize_gitlab(text(account, "id"), r)),
+                    );
+                    if rows.len() < 100 {
+                        break;
+                    }
+                    if page == last {
+                        let following = page.checked_add(1).ok_or_else(|| {
+                            ProviderError::new("GitLab 알림 페이지를 이어서 읽지 못했어요.")
+                        })?;
+                        cursors.insert(state.into(), json!(following));
+                    }
+                }
+            }
+            if !cursors.is_empty() {
+                next = Value::Object(cursors);
+            }
+        }
+        let mut positions = HashMap::new();
+        let mut dedup = Vec::new();
+        for item in items {
+            let id = string(&item["id"]);
+            if let Some(index) = positions.get(&id) {
+                dedup[*index] = item;
+            } else {
+                positions.insert(id, dedup.len());
+                dedup.push(item);
+            }
+        }
+        if text(account, "provider") == "atlassian" {
+            dedup = self.enrich_histories(account, dedup)?;
+            if options["includeCommentDetails"] != false {
+                dedup = self.enrich_notification_comments(account, dedup)?;
+            }
+        }
+        Ok(json!({"items":dedup,"truncated":!next.is_null(),"continuation":next}))
+    }
+    pub fn work(
+        &self,
+        account: &Value,
+        keys: &[String],
+        context: &Value,
+    ) -> Result<Value, ProviderError> {
+        if let Some(result) = self.fixture("work", account, json!({"keys":keys,"context":context}))
+        {
+            return result;
+        }
+        work_provider::work(self, &self.work_account(account)?, keys, context)
+    }
+    pub fn context(
+        &self,
+        account: &Value,
+        key: &str,
+        context: &Value,
+    ) -> Result<Value, ProviderError> {
+        if let Some(result) = self.fixture("context", account, json!({"key":key,"context":context}))
+        {
+            return result;
+        }
+        work_provider::context(self, &self.work_account(account)?, key, context)
+    }
+    pub fn enrich_notification_comments(
+        &self,
+        account: &Value,
+        mut items: Vec<Value>,
+    ) -> Result<Vec<Value>, ProviderError> {
+        if let Some(result) = self.fixture(
+            "enrichNotificationComments",
+            account,
+            json!({"items":items}),
+        ) {
+            return result.and_then(|v| {
+                v.as_array()
+                    .cloned()
+                    .ok_or_else(|| ProviderError::new("테스트 댓글 응답을 확인하지 못했어요."))
+            });
+        }
+        if text(account, "siteCloudId").is_empty() || text(account, "siteHostname").is_empty() {
+            return Ok(items);
+        }
+        let mut groups: Vec<(String, String, String, Vec<usize>)> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if let Some((issue, comment)) =
+                model::comment_reference(item, text(account, "siteHostname"))
+            {
+                let key = format!(
+                    "{}:{}:{issue}:{comment}",
+                    text(account, "id"),
+                    text(account, "siteCloudId")
+                );
+                if let Some(group) = groups.iter_mut().find(|g| g.0 == key) {
+                    group.3.push(i);
+                } else {
+                    groups.push((key, issue, comment, vec![i]));
+                }
+            }
+        }
+        let mut fetched = 0;
+        for (key, issue, comment, indices) in groups {
+            let at = self.current_time();
+            let ids: HashSet<String> = indices.iter().map(|i| string(&items[*i]["id"])).collect();
+            let (cached, blocked) = {
+                let cache = self.comments.lock().unwrap();
+                (
+                    cache
+                        .entries
+                        .get(&key)
+                        .filter(|e| at < e.expires && ids.is_subset(&e.ids))
+                        .cloned(),
+                    cache
+                        .backoffs
+                        .get(text(account, "id"))
+                        .is_some_and(|until| *until > at),
+                )
+            };
+            let entry = if let Some(cached) = cached {
+                Some(cached)
+            } else {
+                if blocked || fetched >= 8 {
+                    continue;
+                }
+                fetched += 1;
+                let endpoint = format!(
+                    "/ex/jira/{}/rest/api/3/issue/{issue}/comment/{comment}",
+                    encoded(text(account, "siteCloudId"))
+                );
+                match self.jira(account, &endpoint, 3000) {
+                    Ok(result) => {
+                        if string(&result["id"]) != comment || result["body"].is_null() {
+                            continue;
+                        }
+                        let at = self.current_time();
+                        Some(CacheEntry {
+                            at,
+                            expires: at + 15 * 60000,
+                            ids,
+                            value: model::document_text(&result["body"], 4000),
+                        })
+                    }
+                    Err(error) => {
+                        let at = self.current_time();
+                        let mut cache = self.comments.lock().unwrap();
+                        if error.transient() {
+                            cache.backoffs.insert(
+                                text(account, "id").into(),
+                                at.saturating_add(error.retry_after_ms.unwrap_or(0).max(60000)),
+                            );
+                        } else if error.restricted() {
+                            cache.put(
+                                key.clone(),
+                                CacheEntry {
+                                    at,
+                                    expires: at + 2 * 60000,
+                                    ids,
+                                    value: json!({"text":""}),
+                                },
+                                256,
+                            );
+                        }
+                        None
+                    }
+                }
+            };
+            if let Some(entry) = entry {
+                self.comments.lock().unwrap().put(key, entry.clone(), 256);
+                if !text(&entry.value, "text").is_empty() {
+                    for i in indices {
+                        items[i]["commentText"] = entry.value["text"].clone();
+                        items[i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
+                    }
+                }
+            }
+        }
+        Ok(items)
+    }
+    fn enrich_histories(
+        &self,
+        account: &Value,
+        mut items: Vec<Value>,
+    ) -> Result<Vec<Value>, ProviderError> {
+        if text(account, "siteCloudId").is_empty() || text(account, "siteHostname").is_empty() {
+            return Ok(items);
+        }
+        let at = self.current_time();
+        if self
+            .histories
+            .lock()
+            .unwrap()
+            .backoffs
+            .get(text(account, "id"))
+            .is_some_and(|until| *until > at)
+        {
+            return Ok(items);
+        }
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            if let Some(key) = model::update_issue_key(item, text(account, "siteHostname")) {
+                if let Some(group) = groups.iter_mut().find(|g| g.0 == key) {
+                    group.1.push(i);
+                } else {
+                    groups.push((key, vec![i]));
+                }
+            }
+        }
+        let mut fetched = 0;
+        for (issue, indices) in groups {
+            let at = self.current_time();
+            let key = format!(
+                "{}:{}:{issue}",
+                text(account, "id"),
+                text(account, "siteCloudId")
+            );
+            let ids: HashSet<String> = indices.iter().map(|i| string(&items[*i]["id"])).collect();
+            let latest = indices
+                .iter()
+                .filter_map(|i| model::timestamp(&items[*i]["timestamp"]))
+                .map(|d| d.max(0) as u64)
+                .max()
+                .unwrap_or(0);
+            let cached = self
+                .histories
+                .lock()
+                .unwrap()
+                .entries
+                .get(&key)
+                .filter(|c| at < c.expires && latest <= c.at && ids.is_subset(&c.ids))
+                .cloned();
+            let entry = if let Some(cached) = cached {
+                cached
+            } else {
+                if fetched >= 8 {
+                    continue;
+                }
+                fetched += 1;
+                let root = format!(
+                    "/ex/jira/{}/rest/api/3/issue/{issue}/changelog",
+                    encoded(text(account, "siteCloudId"))
+                );
+                let read = || -> Result<Option<Vec<Value>>, ProviderError> {
+                    let mut result =
+                        self.jira(account, &format!("{root}?startAt=0&maxResults=100"), 3000)?;
+                    let Some(total) = result["total"].as_u64() else {
+                        return Ok(None);
+                    };
+                    if !result["values"].is_array() {
+                        return Ok(None);
+                    }
+                    let size = result["maxResults"].as_u64().unwrap_or(100).clamp(1, 100);
+                    if total > size {
+                        result = self.jira(
+                            account,
+                            &format!("{root}?startAt={}&maxResults=100", total - size),
+                            3000,
+                        )?;
+                    }
+                    Ok(result["values"]
+                        .as_array()
+                        .map(|v| model::normalize_histories(v)))
+                };
+                let values = match read() {
+                    Ok(Some(values)) => values,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        let at = self.current_time();
+                        let mut cache = self.histories.lock().unwrap();
+                        if error.transient() {
+                            cache.backoffs.insert(
+                                text(account, "id").into(),
+                                at.saturating_add(error.retry_after_ms.unwrap_or(0).max(60000)),
+                            );
+                            break;
+                        }
+                        if error.restricted() {
+                            cache.put(
+                                key.clone(),
+                                CacheEntry {
+                                    at,
+                                    expires: at + 2 * 60000,
+                                    ids,
+                                    value: json!([]),
+                                },
+                                100,
+                            );
+                        }
+                        continue;
+                    }
+                };
+                let usable = values.iter().any(|h| {
+                    model::timestamp(&h["created"]).is_some()
+                        && !text(&h["author"], "displayName").is_empty()
+                        && array(&h["items"])
+                            .iter()
+                            .any(|i| !text(i, "field").is_empty())
+                });
+                let at = self.current_time();
+                CacheEntry {
+                    at,
+                    expires: at + if usable { 15 * 60000 } else { 2 * 60000 },
+                    ids,
+                    value: json!(values),
+                }
+            };
+            self.histories.lock().unwrap().put(key, entry.clone(), 100);
+            for i in indices {
+                items[i] = model::describe_update(&items[i], array(&entry.value));
+            }
+        }
+        Ok(items)
+    }
+}
+fn company_site(data: &Value) -> Result<String, ProviderError> {
+    array(&data["tenantContexts"])
+        .iter()
+        .find(|s| {
+            !text(s, "cloudId").is_empty()
+                && (text(s, "hostName").is_empty() || text(s, "hostName") == COMPANY)
+        })
+        .map(|s| text(s, "cloudId").into())
+        .ok_or_else(|| {
+            ProviderError::new(
+                "누아 Atlassian 사이트에 접근할 수 없어요. 회사 계정과 권한을 확인해 주세요.",
+            )
+        })
+}
+fn http_error(status: u16, content_type: &str, retry: Option<u64>) -> ProviderError {
+    let message=match status {429=>"서버가 요청을 제한했어요. 잠시 기다린 뒤 자동으로 다시 확인합니다.".into(),500.. =>format!("서버가 잠시 응답하지 못했어요. 자동으로 다시 확인합니다. (HTTP {status})"),401=>"인증에 실패했어요. 토큰이 만료되었거나 올바르지 않은지 확인해 주세요. (HTTP 401)".into(),403 if regex::Regex::new(r"(?i)\bjson\b").unwrap().is_match(content_type)=>"요청 권한이 없어요. 계정 권한과 토큰 범위를 확인해 주세요. (HTTP 403)".into(),403=>"서버가 접근을 거부했어요. 공유 오피스, 게스트 Wi-Fi에서는 사내 서비스가 차단될 수 있어요. 회사 Wi-Fi 또는 VPN에 연결했는지 확인해 주세요. (HTTP 403)".into(),_=>format!("서버가 요청을 처리하지 못했어요. (HTTP {status})")};
+    ProviderError {
+        message,
+        status: Some(status),
+        retry_after_ms: if status == 429 || status >= 500 {
+            retry
+        } else {
+            None
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+    };
+    pub(super) fn provider(
+        fetch: impl Fn(
+                &Value,
+                &str,
+                Method,
+                Option<Value>,
+                Option<&str>,
+                u64,
+            ) -> Result<Value, ProviderError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Providers {
+        let mut p = Providers::new().unwrap();
+        p.transport = Some(Arc::new(fetch));
+        p
+    }
+    pub(super) fn jira() -> Value {
+        json!({"id":"a","provider":"atlassian","baseUrl":"https://home.atlassian.com","username":"synthetic@example.com","token":"synthetic-secret","siteCloudId":"cloud","siteHostname":"team.atlassian.net","userId":"me"})
+    }
+    pub(super) fn gitlab() -> Value {
+        json!({"id":"g","provider":"gitlab","baseUrl":"https://git.example.com","token":"synthetic-secret","userId":"10"})
+    }
+    fn http_response(status: &str, headers: &str, body: &str) -> reqwest::blocking::Response {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+            body.len()
+        );
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut data = [0; 8192];
+            let _ = socket.read(&mut data);
+            socket.write_all(response.as_bytes()).unwrap();
+        });
+        let response = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .unwrap();
+        server.join().unwrap();
+        response
+    }
+    #[test]
+    fn errors_classify_json_and_wifi_denials_and_never_include_response_secrets() {
+        let json_error = decode_response(http_response(
+            "403 Forbidden",
+            "Content-Type: application/problem+json\r\n",
+            "synthetic-secret",
+        ))
+        .unwrap_err();
+        assert!(json_error.message.contains("토큰 범위"));
+        assert_eq!(json_error.status, Some(403));
+        let html_error = decode_response(http_response(
+            "403 Forbidden",
+            "Content-Type: text/html\r\n",
+            "synthetic-secret",
+        ))
+        .unwrap_err();
+        assert!(html_error.message.contains("공유 오피스"));
+        assert!(!html_error.message.contains("synthetic-secret"));
+        for (status, retry) in [
+            ("429 Too Many Requests", Some(45000)),
+            ("503 Unavailable", Some(45000)),
+        ] {
+            let error =
+                decode_response(http_response(status, "Retry-After: 45\r\n", "secret-token"))
+                    .unwrap_err();
+            assert_eq!(error.retry_after_ms, retry);
+            assert!(!error.to_string().contains("secret-token"));
+        }
+        assert!(decode_response(http_response(
+            "302 Found",
+            "Location: https://evil.invalid\r\n",
+            ""
+        ))
+        .unwrap_err()
+        .message
+        .contains("인터넷 또는 VPN"));
+        assert!(
+            decode_response(http_response("200 OK", "", "not-json secret-token"))
+                .unwrap_err()
+                .message
+                .contains("응답")
+        );
+        assert_eq!(
+            decode_response(http_response("204 No Content", "", "")).unwrap(),
+            Value::Null
+        );
+    }
+    #[test]
+    fn body_size_and_retry_dates_have_explicit_bounds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                BODY_LIMIT + 1
+            )
+            .unwrap();
+        });
+        let response = Client::new()
+            .get(format!("http://{address}"))
+            .send()
+            .unwrap();
+        assert!(decode_response(response)
+            .unwrap_err()
+            .message
+            .contains("너무 커"));
+        thread.join().unwrap();
+        assert_eq!(retry_after_milliseconds("1.25", 0), Some(1250));
+        assert_eq!(
+            retry_after_milliseconds("Sun, 06 Nov 1994 08:49:37 GMT", 0),
+            Some(784111777000)
+        );
+        assert_eq!(
+            retry_after_milliseconds("Sun, 06 Nov 1994 08:49:37 GMT", u64::MAX),
+            Some(0)
+        );
+        assert_eq!(retry_after_milliseconds("Infinity", 0), None);
+    }
+    #[test]
+    fn production_requests_refuse_non_https_and_credential_urls() {
+        let p = Providers::new().unwrap();
+        for base in [
+            "http://127.0.0.1:1",
+            "https://user:secret@example.com",
+            "file:///tmp/a",
+        ] {
+            let error = p
+                .profile(&json!({"provider":"gitlab","baseUrl":base,"token":"secret"}))
+                .unwrap_err();
+            assert!(!error.to_string().contains("secret"));
+        }
+    }
+    #[test]
+    fn atlassian_profile_graphql_and_mark_read_preserve_routing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let capture = calls.clone();
+        let p = provider(move |_, path, method, body, base, timeout| {
+            assert_eq!(path, "/gateway/api/graphql");
+            assert_eq!(method, Method::POST);
+            assert_eq!(base, None);
+            assert_eq!(timeout, 15000);
+            let body = body.unwrap();
+            capture.lock().unwrap().push(body.clone());
+            if text(&body, "query").contains("NuuasifyMe") {
+                Ok(
+                    json!({"data":{"me":{"user":{"accountId":"me","name":"Test"}},"tenantContexts":[{"cloudId":"cloud","hostName":COMPANY}]}}),
+                )
+            } else {
+                Ok(json!({"data":{"notifications":{}}}))
+            }
+        });
+        let result = p.profile(&jira()).unwrap();
+        assert_eq!(result["userId"], "me");
+        p.mark_read(&jira(), &[json!("id")], false).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls[1]["variables"]["site"],
+            "ari:cloud:platform::site/cloud"
+        );
+        assert!(text(&calls[1], "query").contains("markNotificationsByIdsAsUnread"));
+    }
+    #[test]
+    fn graphql_error_bodies_and_missing_company_tenant_are_redacted() {
+        let p = provider(|_, _, _, _, _, _| Ok(json!({"errors":[{"message":"private-token"}]})));
+        assert!(!p
+            .profile(&jira())
+            .unwrap_err()
+            .to_string()
+            .contains("private-token"));
+        let p = provider(|_, _, _, _, _, _| {
+            Ok(
+                json!({"data":{"me":{"user":{"accountId":"me"}},"tenantContexts":[{"cloudId":"other","hostName":"evil.invalid"}]}}),
+            )
+        });
+        assert!(p
+            .profile(&jira())
+            .unwrap_err()
+            .message
+            .contains("누아 Atlassian"));
+    }
+    #[test]
+    fn feed_paging_has_bounded_initial_window_and_resumable_continuation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, _, _, body, _, _| {
+            let n = capture.fetch_add(1, Ordering::SeqCst);
+            let body = body.unwrap();
+            if n > 0 {
+                assert_eq!(body["variables"]["after"], format!("cursor-{n}"));
+            }
+            Ok(
+                json!({"data":{"notifications":{"notificationFeed":{"nodes":[{"headNotification":{"notificationId":format!("n{n}"),"content":{}}}],"pageInfo":{"hasNextPage":true,"endCursor":format!("cursor-{}",n+1)}}}}}),
+            )
+        });
+        let result = p
+            .notifications(&jira(), &json!({"includeCommentDetails":false}))
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 10);
+        assert_eq!(result["continuation"], json!({"after":"cursor-10"}));
+        let older = p
+            .notifications(
+                &jira(),
+                &json!({"continuation":result["continuation"],"includeCommentDetails":false}),
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 11);
+        assert_eq!(older["items"].as_array().unwrap().len(), 1);
+    }
+    #[test]
+    fn invalid_feed_cursor_and_gitlab_pending_done_paging_are_not_silent() {
+        let p = provider(|_, _, _, _, _, _| {
+            Ok(
+                json!({"data":{"notifications":{"notificationFeed":{"nodes":[],"pageInfo":{"hasNextPage":true}}}}}),
+            )
+        });
+        assert!(p
+            .notifications(&jira(), &json!({}))
+            .unwrap_err()
+            .message
+            .contains("페이지"));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, path, _, _, _, _| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            let url = url::Url::parse(&format!("https://x{path}")).unwrap();
+            let pairs = url.query_pairs().collect::<HashMap<_, _>>();
+            if pairs["page"] == "6" {
+                Ok(json!([]))
+            } else {
+                Ok(json!((0..100)
+                    .map(|i| json!({"id":format!("{}-{}-{i}",pairs["state"],pairs["page"])}))
+                    .collect::<Vec<_>>()))
+            }
+        });
+        let first = p.notifications(&gitlab(), &json!({})).unwrap();
+        assert_eq!(first["continuation"], json!({"pending":6,"done":6}));
+        assert_eq!(first["items"].as_array().unwrap().len(), 1000);
+        let second = p
+            .notifications(&gitlab(), &json!({"continuation":first["continuation"]}))
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 12);
+        assert_eq!(second["continuation"], Value::Null);
+    }
+    #[test]
+    fn gitlab_mark_done_escapes_identifiers_and_rejects_unread() {
+        let p = provider(|_, path, method, _, _, _| {
+            assert_eq!(path, "/api/v4/todos/a%2Fb/mark_as_done");
+            assert_eq!(method, Method::POST);
+            Ok(Value::Null)
+        });
+        p.mark_read(&gitlab(), &[json!("a/b")], true).unwrap();
+        assert!(p.mark_read(&gitlab(), &[], false).is_err());
+    }
+    #[test]
+    fn comment_details_use_eight_requests_three_seconds_and_notification_identity_cache() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, path, _, _, base, timeout| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(base, Some(API));
+            assert_eq!(timeout, 3000);
+            Ok(
+                json!({"id":path.rsplit('/').next().unwrap(),"body":{"content":[{"text":"Original comment"}]}}),
+            )
+        });
+        let items=(1..=10).map(|i|json!({"id":format!("n{i}"),"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")})).collect::<Vec<_>>();
+        let first = p
+            .enrich_notification_comments(&jira(), items.clone())
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        assert_eq!(
+            first
+                .iter()
+                .filter(|i| i["commentText"].is_string())
+                .count(),
+            8
+        );
+        p.enrich_notification_comments(&jira(), items).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 10);
+        let changed = vec![
+            json!({"id":"new-notification","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1"}),
+        ];
+        p.enrich_notification_comments(&jira(), changed).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 11);
+    }
+    #[test]
+    fn optional_comment_throttle_stops_further_calls_and_preserves_feed() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, _, _, _, _, _| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            Err(http_error(429, "application/json", Some(45000)))
+        });
+        let items=(1..=3).map(|i|json!({"id":i,"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")})).collect::<Vec<_>>();
+        assert_eq!(
+            p.enrich_notification_comments(&jira(), items.clone())
+                .unwrap(),
+            items
+        );
+        assert_eq!(
+            p.enrich_notification_comments(&jira(), items.clone())
+                .unwrap(),
+            items
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn test_transport_rejects_non_loopback_and_removes_credentials() {
+        for url in [
+            "http://localhost:1",
+            "https://127.0.0.1",
+            "http://user@127.0.0.1",
+            "http://192.168.1.1",
+        ] {
+            assert!(Providers::with_test_transport(url).is_err());
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let count = socket.read(&mut chunk).unwrap();
+                data.extend_from_slice(&chunk[..count]);
+                if let Some(split) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&data[..split]);
+                    let size = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|s| s.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap();
+                    if data.len() >= split + 4 + size {
+                        let request: Value =
+                            serde_json::from_slice(&data[split + 4..split + 4 + size]).unwrap();
+                        assert_eq!(request["method"], "profile");
+                        assert!(request["account"].get("token").is_none());
+                        break;
+                    }
+                }
+            }
+            let body = r#"{"ok":true,"value":{"userId":"fixture"}}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let p = Providers::with_test_transport(&format!("http://{address}/provider")).unwrap();
+        assert_eq!(p.profile(&gitlab()).unwrap()["userId"], "fixture");
+        server.join().unwrap();
+    }
+    fn update(id: &str, key: &str) -> Value {
+        json!({"id":id,"product":"jira","title":"Writer님이 업무 항목을 업데이트했습니다","actorName":"Writer","description":"Original","url":format!("https://team.atlassian.net/browse/{key}"),"timestamp":"2026-10-30T01:49:24.373Z"})
+    }
+    fn history() -> Value {
+        json!({"created":"2026-10-30T10:49:24.135+0900","author":{"displayName":"Writer"},"items":[{"field":"QA상태","fromString":null,"toString":"Sandbox 확인완료"}]})
+    }
+    #[test]
+    fn history_reads_latest_page_with_three_second_budget_and_caches_event_identity() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let capture = calls.clone();
+        let p = provider(move |_, path, _, _, base, timeout| {
+            assert_eq!(base, Some(API));
+            assert_eq!(timeout, 3000);
+            capture.lock().unwrap().push(path.to_string());
+            if path.contains("startAt=0&") {
+                Ok(json!({"total":250,"values":[{}]}))
+            } else {
+                Ok(json!({"total":250,"values":[history()]}))
+            }
+        });
+        let item = update("n1", "DEMO-1");
+        let first = p.enrich_histories(&jira(), vec![item.clone()]).unwrap();
+        assert!(text(&first[0], "title").contains("QA상태"));
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert!(calls.lock().unwrap()[1].contains("startAt=150&"));
+        p.enrich_histories(&jira(), vec![item.clone()]).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        let mut late = item.clone();
+        late["id"] = json!("late");
+        p.enrich_histories(&jira(), vec![item.clone(), late])
+            .unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 4);
+        let mut other = jira();
+        other["id"] = json!("other");
+        p.enrich_histories(&other, vec![item]).unwrap();
+        assert_eq!(calls.lock().unwrap().len(), 6);
+    }
+    #[test]
+    fn optional_history_failures_preserve_feed_and_transient_failures_stop_further_queries() {
+        for status in [None, Some(403), Some(429), Some(503)] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let capture = calls.clone();
+            let p = provider(move |_, _, _, _, _, _| {
+                capture.fetch_add(1, Ordering::SeqCst);
+                Err(ProviderError {
+                    message: "Unavailable".into(),
+                    status,
+                    retry_after_ms: Some(u64::MAX),
+                })
+            });
+            let items = vec![update("1", "DEMO-1"), update("2", "DEMO-2")];
+            assert_eq!(p.enrich_histories(&jira(), items.clone()).unwrap(), items);
+            assert_eq!(p.enrich_histories(&jira(), items.clone()).unwrap(), items);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                if status == Some(403) { 2 } else { 1 }
+            );
+        }
+    }
+    #[test]
+    fn history_lru_is_bounded_and_expiry_and_new_notification_force_refresh() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, _, _, _, _, _| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"total":1,"values":[history()]}))
+        });
+        for i in 0..100 {
+            p.enrich_histories(&jira(), vec![update(&i.to_string(), &format!("DEMO-{i}"))])
+                .unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 100);
+        p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
+            .unwrap();
+        p.enrich_histories(&jira(), vec![update("100", "DEMO-100")])
+            .unwrap();
+        p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 101);
+        p.enrich_histories(&jira(), vec![update("1", "DEMO-1")])
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 102);
+        let mut cache = p.histories.lock().unwrap();
+        assert_eq!(cache.entries.len(), 100);
+        cache.entries.get_mut("a:cloud:DEMO-0").unwrap().expires = 0;
+        drop(cache);
+        p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 103);
+    }
+    #[test]
+    fn history_enrichment_budget_is_eight_tickets_and_empty_cache_expires() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let capture = calls.clone();
+        let p = provider(move |_, _, _, _, _, _| {
+            capture.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"total":0,"values":[]}))
+        });
+        let items = (0..20)
+            .map(|i| update(&i.to_string(), &format!("DEMO-{i}")))
+            .collect::<Vec<_>>();
+        p.enrich_histories(&jira(), items.clone()).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 8);
+        p.enrich_histories(&jira(), items).unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 16);
+        let mut cache = p.histories.lock().unwrap();
+        let entry = cache.entries.get_mut("a:cloud:DEMO-0").unwrap();
+        assert_eq!(entry.expires - entry.at, 120000);
+        entry.expires = 0;
+        drop(cache);
+        p.enrich_histories(&jira(), vec![update("0", "DEMO-0")])
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 17);
+    }
+    #[test]
+    fn overflowing_gitlab_continuation_is_a_recoverable_error() {
+        let p = provider(|_, _, _, _, _, _| {
+            Ok(json!((0..100).map(|i| json!({"id":i})).collect::<Vec<_>>()))
+        });
+        let error = p
+            .notifications(&gitlab(), &json!({"continuation":{"pending":u64::MAX}}))
+            .unwrap_err();
+        assert!(error.message.contains("페이지"));
+    }
+    #[test]
+    fn enrichment_retry_after_and_cache_ttl_begin_when_response_finishes() {
+        use std::sync::atomic::AtomicU64;
+        for history_detail in [false, true] {
+            for status in [200, 403, 429] {
+                let clock = Arc::new(AtomicU64::new(1000));
+                let advanced = clock.clone();
+                let mut p = provider(move |_, path, _, _, _, _| {
+                    advanced.store(11000, Ordering::SeqCst);
+                    if status != 200 {
+                        return Err(http_error(status, "application/json", Some(90000)));
+                    }
+                    if path.contains("/changelog") {
+                        Ok(json!({"total":1,"values":[history()]}))
+                    } else {
+                        Ok(json!({"id":"1","body":"Comment"}))
+                    }
+                });
+                let read_clock = clock.clone();
+                p.test_clock = Some(Arc::new(move || read_clock.load(Ordering::SeqCst)));
+                if history_detail {
+                    p.enrich_histories(&jira(), vec![update("n1", "DEMO-1")])
+                        .unwrap();
+                } else {
+                    p.enrich_notification_comments(&jira(),vec![json!({"id":"n1","product":"jira","url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=1"})]).unwrap();
+                }
+                let cache = if history_detail {
+                    p.histories.lock().unwrap()
+                } else {
+                    p.comments.lock().unwrap()
+                };
+                if status == 429 {
+                    assert_eq!(cache.backoffs["a"], 101000);
+                } else {
+                    let entry = cache.entries.values().next().unwrap();
+                    assert_eq!(entry.at, 11000);
+                    assert_eq!(
+                        entry.expires,
+                        11000 + if status == 200 { 900000 } else { 120000 }
+                    );
+                }
+            }
+        }
+    }
+}

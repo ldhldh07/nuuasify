@@ -34,7 +34,7 @@ SOFTWARE.
 
 ## RE2JS 2.9.1
 
-Pattern matching uses [RE2JS](https://github.com/le0pard/re2js), distributed under the MIT license.
+The legacy JavaScript comparison tests use [RE2JS](https://github.com/le0pard/re2js), distributed under the MIT license.
 
 ```text
 MIT License
@@ -60,3 +60,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ```
+
+## Rust runtime dependencies
+
+The shipped application uses Tauri, Tokio, reqwest/rustls, regex, serde/serde_json, chrono, url, unicode-normalization, uuid, RustCrypto AES/CBC/PBKDF2/SHA1, base64, zeroize, security-framework, libc, getrandom and signal-hook. Exact direct and transitive versions are recorded in `src-tauri/Cargo.lock`; these projects retain their respective MIT, Apache-2.0, BSD and Unicode licenses. RE2JS and Node are development tools/test references and are not shipped in the application.

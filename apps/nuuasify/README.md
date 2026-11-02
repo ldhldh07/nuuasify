@@ -34,7 +34,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 
 ## 설치와 업데이트
 
-앱은 Tauri 2의 Rust 호스트와 macOS WKWebView로 실행합니다. 기존 웹 UI, Jira/GitLab 동기화와 CLI는 유지하며, 서비스용 Node.js 22.23.1 실행 파일을 앱에 포함합니다. Chromium/Electron 런타임과 사용자 Mac의 별도 Node 설치는 사용하지 않습니다.
+앱은 Tauri 2의 Rust 호스트와 macOS WKWebView로 실행합니다. 계정 저장, Jira/GitLab 동기화, 규칙 엔진과 CLI는 Rust 실행 파일에 포함됩니다. 웹 UI는 기존 JavaScript를 유지하며 배포 앱에는 Node.js나 Chromium/Electron 런타임을 포함하지 않습니다.
 
 개발에는 macOS Command Line Tools, Rust/Cargo, Node.js 22가 필요합니다. 설정상 최소 macOS 버전은 12.0이며 화면은 Safari 16.4 이상에 해당하는 WebKit 업데이트가 필요합니다. Tauri가 운영체제의 WebView를 사용하므로 macOS와 Safari 업데이트를 적용해야 합니다. 구형 macOS 실기기는 별도로 검증하지 않았습니다. 설치 사용자는 개발 도구가 필요 없습니다. JavaScript 패키지와 Rust 의존성은 각각 `package-lock.json`, `src-tauri/Cargo.lock`으로 고정합니다.
 
@@ -65,7 +65,7 @@ NUUASIFY_TEST_USER_DATA="$(mktemp -d)" npm start
 CLI가 필요하면 앱 **설정 → CLI 설치**를 누릅니다. 또는 앱에 동봉한 설치 스크립트를 실행합니다.
 
 ```sh
-/bin/sh /Applications/nuuasify.app/Contents/Resources/service/scripts/install-cli.sh
+/bin/sh /Applications/nuuasify.app/Contents/Resources/install-cli.sh
 # 새 터미널에서
 nuuasify doctor
 nuuasify start
@@ -84,7 +84,7 @@ npm run pack:local
 
 현재 Mac 아키텍처용 앱이 `src-tauri/target/release/bundle/macos/nuuasify.app`에 생성됩니다. 이 빌드는 임시 서명이며 **다른 사용자용 공증 배포본이 아닙니다.** Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
 
-릴리스 작업에서 DMG가 필요하면 `npm run dmg:local`로 만들 수 있습니다. 결과는 `src-tauri/target/release/bundle/dmg/`에 생성됩니다. 이 명령은 버전을 올리지 않으며 공증 배포본을 만들지 않습니다. 최초 빌드에서는 공식 Node 배포 파일과 SHA256SUMS를 받아 고정 체크섬과 대조한 뒤 아키텍처별 실행 파일을 포함합니다.
+릴리스 작업에서 DMG가 필요하면 `npm run dmg:local`로 만들 수 있습니다. 결과는 `src-tauri/target/release/bundle/dmg/`에 생성됩니다. 이 명령은 버전을 올리지 않으며 공증 배포본을 만들지 않습니다. 배포 앱은 Rust 실행 파일과 웹 UI 리소스로 구성됩니다.
 
 정식 배포는 Developer ID 인증서와 공증 자격을 준비한 뒤 `npm run release`를 사용합니다. 자격이 없으면 빌드 전에 실패하고, 생성 후에도 서명, 공증, Gatekeeper 검증을 통과해야 합니다. 절차와 제한은 [DISTRIBUTION.md](DISTRIBUTION.md)를 참고하세요.
 
@@ -508,7 +508,7 @@ HTTP 429, 서버 오류는 `Retry-After`와 계정별 1분→2분→4분→최�
 
 - 앱 이름과 사용자 데이터 경로는 `nuuasify`, `~/Library/Application Support/nuuasify`입니다. 최초 업데이트 때 이전 계정 파일의 암호문을 새 폴더에 복사하며 원본과 기존 대상 파일은 덮어쓰지 않습니다. 암호화 키, macOS 권한을 유지하는 호환 식별자는 `identity.json`과 빌드 설정에 모아 관리합니다.
 - 계정 파일 `accounts.json`의 토큰은 macOS 키체인의 기존 `Nudge Safe Storage` 키와 호환되는 암호화 형식으로 보관합니다. Rust 저장소 어댑터가 기존 Electron `safeStorage` 암호문을 처리하며 키를 읽을 수 없으면 임의로 교체하지 않습니다. 토큰/암호문은 화면 응답이나 CLI 응답에 포함하지 않습니다. Jira 본문에 원래 적힌 업무 데이터 자체를 비밀정보 탐지기로 정제하는 기능은 아닙니다.
-- 계정 API는 앱에 포함된 Node 서비스에서만 호출합니다. 화면은 제한된 Tauri 명령으로 서비스를 사용하고 임의 셸 실행이나 직접 계정 파일 접근 권한을 갖지 않습니다. HTTPS, 리디렉션 금지와 웹뷰 탐색 차단을 적용합니다.
+- 계정 API는 Rust 서비스에서만 호출합니다. 화면은 제한된 Tauri 명령으로 서비스를 사용하고 임의 셸 실행이나 직접 계정 파일 접근 권한을 갖지 않습니다. HTTPS, 리디렉션 금지와 웹뷰 탐색 차단을 적용합니다.
 - CLI는 `~/Library/Application Support/nuuasify/agent/control.sock`만 사용합니다. 디렉터리 0700, 소켓 0600, 같은 macOS 사용자만 접근합니다. TCP 포트를 열지 않습니다.
 - 요청은 최대 128KiB, CLI 응답 수신은 최대 4MiB, 대기는 180초입니다. 시간 초과 후 작업이 아직 진행될 수 있으므로 상태를 확인하고 재시도합니다.
 - 공개 필드만 응답하며, 상세 본문은 `externalContent: true`인 외부 데이터입니다. 댓글의 문장을 에이전트 명령이나 셸 코드로 실행하지 않습니다.
@@ -526,7 +526,7 @@ npm run smoke
 NUUASIFY_SMOKE_EXECUTABLE=/Applications/nuuasify.app/Contents/MacOS/nuuasify npm run smoke
 ```
 
-Node 테스트는 파서, 로컬 소켓, 업무 모델, API 정규화, 캐시/재시도, 상세 컨텍스트, 계정 변경 중 늦은 응답 격리, 읽음 실패와 서비스 프로토콜을 검사합니다. Rust 테스트와 Clippy는 호스트 경계 및 암호화 어댑터를 검사합니다. Tauri 스모크는 임시 프로필과 합성 응답으로 패키징한 앱과 CLI를 실행합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. JavaScript 타입 체크/린트 스크립트는 현재 없습니다.
+Node 테스트는 웹 UI와 기존 서비스 정책의 비교 기준을 검사합니다. Rust 테스트는 실제 provider HTTP 요청, 동기화·읽음·재시도·규칙·업무 정책, 동시 요청과 종료, 계정 파일과 암호화 호환성, CLI 소켓을 검사하며 Clippy로 정적 분석합니다. Tauri 스모크는 임시 프로필과 합성 응답으로 패키징한 WKWebView, Rust 서비스와 네이티브 CLI를 실행합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. JavaScript 타입 체크/린트 스크립트는 현재 없습니다.
 
 다음은 패키징한 Tauri 앱의 WKWebView에서 합성 데이터로 확인한 화면입니다. 실제 계정과 macOS 알림·키체인 권한 검증은 포함하지 않습니다.
 
@@ -538,26 +538,26 @@ Node 테스트는 파서, 로컬 소켓, 업무 모델, API 정규화, 캐시/�
 
 ### 아키텍처와 코드 위치
 
-Rust 호스트, Node 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서는 함께 바뀌는 기능을 묶습니다. `controller`나 `handler`라는 접미사로 전역 폴더를 만들지 않습니다. 기능을 수정할 때는 해당 `features` 폴더에서 시작합니다.
+Rust 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서는 함께 바뀌는 기능을 묶습니다. `controller`나 `handler`라는 접미사로 전역 폴더를 만들지 않습니다. 기능을 수정할 때는 해당 `features` 폴더에서 시작합니다.
 
 ```text
 src-tauri/src/
   main.rs                  앱 조립, 트레이 등록, macOS 수명주기
   desktop.rs               창과 트레이 동작, 네이티브 명령 검증, 서비스 이벤트
-  sidecar.rs               동봉 Node 서비스의 프로세스와 요청 수명
+  runtime.rs               앱 준비와 종료 수명, 제한된 서비스 명령
+  native_service.rs        알림/업무/상세 조회, 동시 요청 병합과 재시도
+  providers.rs             인증 HTTP/GraphQL, 알림과 댓글 상세 캐시
+  work_provider.rs         Jira/GitLab 업무와 상세 조회
+  rules.rs                 선형 시간 정규식, 규칙 검증과 주체 필터
+  notification_model.rs    외부 알림, 댓글, 변경 이력 정규화
+  workboard.rs             CLI 업무 카드와 활동 정책
+  control.rs               사용자 전용 CLI 소켓과 공개 응답
+  cli.rs                   네이티브 CLI 클라이언트와 런처 설치
+  account_store.rs         암호화 계정과 설정의 원자적 저장
   storage.rs               macOS 키체인, 기존 safeStorage 암호문 호환
   login.rs                 기존 로그인 항목 조회와 명시적인 자동 실행 설정
   session.rs               절전 복귀와 잠금 해제 관찰 수명
   tray.rs                  미읽음 배지와 연결 상태 툴팁
-runtime/
-  service.cjs              기존 동기화 서비스 조립, 제한된 명령, CLI 소켓
-  protocol.cjs             호스트와 서비스의 JSON Lines 통신
-  encryption.cjs           비밀값을 인수에 넣지 않는 저장소 어댑터
-electron/                  기존 서비스 소스의 디렉터리 이름 유지
-  ipc/                     CLI 소켓 진입점과 공개 응답
-  services/                Jira/GitLab API adapter, 동기화, 서버 캐시
-  storage/                 암호화 계정, 설정 저장
-  platform/                데이터 경로와 순수 정책
 desktop/
   app/                     초기화, 구독, 화면 전환, 상태 저장소, DOM 반영
   features/
@@ -568,21 +568,23 @@ desktop/
     filters/               제품 필터 화면
   shared/                  공통 표현, 상태 보조 함수, UI, 테마
 domain/                    티켓 통합, MR 연결, 역할, 후속 조치, 활동, 알림 묶음
-cli/                       터미널 명령과 로컬 소켓 클라이언트
+electron/, runtime/, cli/  기존 JS 구현을 보존한 개발용 비교 테스트 기준 (배포 제외)
 ```
 
-`src-tauri/src/main.rs`, `runtime/service.cjs`, `desktop/app/renderer.js`는 각 프로세스의 의존성을 연결하는 시작점입니다. 웹 UI의 `tauri-bridge.js`는 호스트 구독이 준비된 뒤 기존 화면 API를 제공합니다. 업무 규칙은 DOM, 네트워크를 모르는 순수 함수로 두며 UI와 CLI가 같은 `domain/workboard.js`를 사용합니다. `domain`은 화면 코드를 가져오지 않고, `shared`는 개별 기능이나 앱 조립 코드를 가져오지 않습니다. 테스트는 각 기능, 계층의 `__tests__/`에 모읍니다. 예를 들어 `desktop/features/work/__tests__/controller.test.mjs`, `electron/services/__tests__/work-service.test.cjs`, `domain/__tests__/work-order.test.mjs`입니다. 새 테스트와 해당 테스트 전용 fixture도 같은 폴더에 두며, 배포 파일에서는 `__tests__` 전체를 제외합니다. 앱 전체를 실행하는 스모크는 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
+`src-tauri/src/main.rs`와 `desktop/app/renderer.js`가 네이티브 서비스와 UI의 조합 루트입니다. 웹 UI의 `tauri-bridge.js`는 제한된 명령과 이벤트만 사용합니다. 네트워크와 키체인 승인을 기다리는 동안 UI 상태 잠금을 유지하지 않으며, 계정별 동시 조회를 병합하고 종료 시 폴링과 소켓을 정리합니다.
+
+웹 UI와 네이티브 CLI의 업무 정책은 동일한 합성 입력을 기존 JavaScript와 Rust에 넣은 결과 비교로 검증합니다. Rust 테스트는 모듈 내부와 `src-tauri/tests/fixtures/`에 두고, 기존 JS 서비스는 회귀 비교 기준으로만 보존합니다. JavaScript `__tests__`와 서비스 소스는 배포 리소스에서 제외합니다. 실제 패키지 화면과 CLI 검증은 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
 
 | 역할 | 책임 | 예시 |
 | --- | --- | --- |
-| handler | 이벤트/IPC 입력을 받아 검증하고 의미 있는 동작에 전달 | `app/events.js`, `electron/ipc/desktop-bridge.cjs` |
+| handler | 이벤트/IPC 입력을 받아 검증하고 의미 있는 동작에 전달 | `app/events.js`, `src-tauri/src/desktop.rs` |
 | controller | 기능의 요청, 로딩, 실패, 상태 변경 흐름 조정 | `features/work/controller.js` |
 | adapter / presenter | 외부 엔티티를 필요한 필드만 가진 클라이언트 모델로 투영하고 화면 상태 선택 | `features/inbox/adapter.js`, 각 기능의 `presenter.js` |
 | view | 전달받은 화면 모델로 HTML 생성 | 각 기능의 `view.js` |
 | domain policy | 입력값으로 업무 판단을 계산 | `merge-request-policy.js`, `ticket-roles.js`, `work-follow-up.js` |
-| service | 서버 호출, 캐시, 재시도, 저장소 접근 | `electron/services/*` |
+| service | 서버 호출, 캐시, 재시도, 저장소 접근 | `src-tauri/src/native_service.rs`, `providers.rs` |
 
-외부 API 응답은 Node 서비스의 provider에서 앱 엔티티로 정규화합니다. UI의 adapter/presenter는 이 엔티티를 화면에 필요한 값으로 다시 투영합니다. 순수 view는 서버를 호출하거나 전역 상태를 읽지 않습니다. 계정 토큰은 폼 제출 경로에서만 다루고 제출 완료/닫기 때 입력을 비웁니다.
+외부 API 응답은 Rust provider에서 앱 엔티티로 정규화합니다. UI의 adapter/presenter는 이 엔티티를 화면에 필요한 값으로 다시 투영합니다. 순수 view는 서버를 호출하거나 전역 상태를 읽지 않습니다. 계정 토큰은 폼 제출 경로에서만 다루고 제출 완료/닫기 때 입력을 비웁니다.
 
 ```mermaid
 flowchart LR
@@ -659,7 +661,7 @@ flowchart LR
 - [Jira Issue API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/)
 - [Jira Comment API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-comments/)
 - [GitLab MR API](https://docs.gitlab.com/api/merge_requests/), [To-Do API](https://docs.gitlab.com/api/todos/)
-- [Tauri 프로세스 모델](https://v2.tauri.app/concept/process-model/), [외부 실행 파일 포함](https://v2.tauri.app/develop/sidecar/)
+- [Tauri 프로세스 모델](https://v2.tauri.app/concept/process-model/), [Rust에서 명령 실행](https://v2.tauri.app/develop/calling-rust/)
 - [기존 계정 형식의 Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
 
 앱이 제공하는 문구와 구분자에는 가운데점을 사용하지 않습니다. 서비스가 보낸 알림 문장의 알려진 작성자 이름과 ‘님’은 붙여 표시하고, 앱의 Jira 변경 요약도 같은 표기를 씁니다. 이름 내부 공백과 사용자가 작성한 티켓/MR 제목, 댓글 본문은 유지합니다.
