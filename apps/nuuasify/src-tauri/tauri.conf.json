@@ -16,7 +16,7 @@
       "width": 500, "height": 400, "visible": false, "decorations": false,
       "resizable": false, "maximizable": false, "fullscreen": false,
       "skipTaskbar": true, "alwaysOnTop": true, "visibleOnAllWorkspaces": true,
-      "backgroundColor": "#ffffff", "shadow": true
+      "transparent": true, "backgroundColor": "#00000000", "shadow": true
     }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'self'",
