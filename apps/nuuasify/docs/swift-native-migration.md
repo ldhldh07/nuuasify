@@ -1,5 +1,7 @@
 # Rust 코어와 Swift 네이티브 UI 전환 기록
 
+기존 화면을 유지하기 위한 후속 보정은 [Swift UI 동등성 기록](native-ui-parity.md)에 별도로 정리합니다. 아래 최초 전환 수치와 당시 화면을 후속 수정의 현재 결과로 해석하지 않습니다.
+
 2026년 11월 2일, 버전 `0.12.24`의 SwiftUI/AppKit 병렬 실행 경로를 기록합니다. 출발점은 Tauri 마이그레이션 문서를 정리한 main [`37792b2`](https://github.com/ldhldh07/nuuasify/commit/37792b218c5badf2f4fd2cf5d4838b4ddf46f806)입니다. Electron에서 Tauri로 전환한 이력과 당시 회사 Mac 검증은 [이전 기록](tauri-migration.md)에 보존합니다.
 
 이번 변경은 기존 Rust 서비스에 SwiftUI 화면과 AppKit 메뉴바 호스트를 연결합니다. 네이티브 패키지는 웹 화면, Tauri/Wry, WKWebView, Node, Electron을 동봉하거나 실행하지 않습니다. OS가 제공하는 SwiftUI/AppKit과 기존 Rust 코어를 사용합니다. 기본 `start`, `pack`, `pack:local`, `dist` 경로는 Tauri로 유지하며 네이티브 패키지는 별도 명령으로 검증합니다. 회사 설치 앱을 이번 네이티브 버전으로 교체했다는 의미는 아닙니다.

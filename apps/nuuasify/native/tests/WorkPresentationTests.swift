@@ -1,0 +1,109 @@
+import Foundation
+
+private func card(
+  _ id: String, parent: String? = nil, account: String = "account", assigned: Bool = true,
+  status: String = "진행 중", category: String = "indeterminate", deployment: String = "",
+  followUp: Bool = false
+) -> WorkCard {
+  WorkCard(
+    raw: .object([
+      "id": .string(id), "key": .string(id), "url": .string("https://example.test/browse/" + id),
+      "issue": .object([
+        "status": .string(status), "statusCategory": .string(category),
+        "deploymentStatus": .string(deployment), "accountId": .string(account),
+        "assignedToMe": .bool(assigned),
+        "parent": parent.map { .object(["url": .string("https://example.test/browse/" + $0)]) }
+          ?? .null,
+      ]),
+      "followUp": followUp ? .object(["url": .string("https://example.test")]) : .null,
+    ]))
+}
+private func nodeIDs(_ nodes: [WorkPresentationNode]) -> [String] {
+  nodes.flatMap { [$0.id] + nodeIDs($0.children) }
+}
+
+@main struct WorkPresentationTests {
+  static func main() {
+    var checked = 0
+    func expect(_ condition: Bool, _ message: String) {
+      precondition(condition, message)
+      checked += 1
+    }
+    expect(workPresentationGroup(card("A", followUp: true)) == "follow-up", "follow-up group")
+    expect(workPresentationGroup(card("A")) == "in-progress", "in-progress group")
+    expect(
+      workPresentationGroup(card("A", deployment: " Dev 배포 ", followUp: true)) == "dev-deployed",
+      "deployed wins follow-up")
+    expect(
+      workPresentationGroup(
+        card("A", status: " READY_for-release ", deployment: "Dev 배포", followUp: true))
+        == "awaiting-next-step", "awaiting wins all other groups")
+    expect(workPresentationGroup(card("A", category: "new")) == "backlog", "backlog group")
+    expect(workPresentationGroup(card("A", category: "done")) == "other", "other group")
+    expect(
+      workPresentationGroup(card("A", category: "done", deployment: "Dev 배포")) == "other",
+      "deployment alone does not change completed membership")
+    let parent = card("P")
+    let child = card("C", parent: "P")
+    let nodes = workPresentationNodes([child, parent], mode: "mine", query: "")
+    expect(nodes.map(\.id) == ["P"], "mine nests assigned child")
+    expect(nodes[0].children.map(\.id) == ["C"], "child preserved inside parent")
+    expect(Set(nodeIDs(nodes)) == Set(["P", "C"]), "nesting preserves exact membership")
+    expect(
+      workPresentationNodes([child, parent], mode: "mine", query: "키워드").map(\.id) == ["C", "P"],
+      "search remains flat")
+    expect(
+      workPresentationNodes([child, parent], mode: "tickets", query: "").map(\.id) == ["C", "P"],
+      "all tickets remains flat")
+    expect(
+      workPresentationNodes([child, parent], mode: "reviews", query: "").map(\.id) == ["C", "P"],
+      "reviews remains flat")
+    expect(
+      workPresentationNodes([child, parent], mode: "mine", query: " \n ").count == 1,
+      "whitespace query still nests")
+    expect(
+      workPresentationNodes(
+        [card("C", parent: "P", account: "other"), parent], mode: "mine", query: ""
+      ).count == 2, "cross-account child stays flat")
+    expect(
+      workPresentationNodes([card("C", parent: "P", account: ""), parent], mode: "mine", query: "")
+        .count == 2, "missing account stays flat")
+    expect(
+      workPresentationNodes(
+        [card("C", parent: "P", assigned: false), parent], mode: "mine", query: ""
+      ).count == 2, "unassigned child stays flat")
+    expect(
+      workPresentationNodes([child, card("P", assigned: false)], mode: "mine", query: "").count
+        == 2, "unassigned parent stays flat")
+    expect(
+      workPresentationNodes(
+        [card("C", parent: "P", category: "new"), parent], mode: "mine", query: ""
+      ).count == 2, "different groups stay flat")
+    expect(
+      workPresentationNodes(
+        [card("C", parent: "P", category: "done"), card("P", category: "done")], mode: "mine",
+        query: ""
+      ).count == 2, "other group stays flat")
+    expect(
+      workPresentationNodes([card("C", parent: "missing")], mode: "mine", query: "").map(\.id) == [
+        "C"
+      ], "missing parent stays visible")
+    expect(
+      workPresentationNodes([card("A", parent: "A")], mode: "mine", query: "").map(\.id) == ["A"],
+      "self parent stays visible")
+    expect(
+      workPresentationNodes(
+        [card("A", parent: "B"), card("B", parent: "A"), card("C", parent: "A")], mode: "mine",
+        query: ""
+      ).count == 3, "cycles and descendants never hide cards")
+    let ordered = workPresentationNodes([child, card("U"), parent], mode: "mine", query: "")
+    expect(ordered.map(\.id) == ["P", "U"], "parent takes earliest descendant rank")
+    let deep = workPresentationNodes(
+      [card("G", parent: "C"), child, parent], mode: "mine", query: "")
+    expect(
+      deep.count == 1 && deep[0].children[0].children[0].id == "G",
+      "multi-level hierarchy preserved")
+    expect(nodeIDs(deep).count == 3, "deep hierarchy has no duplicates")
+    print("Swift work presentation tests passed: \(checked)")
+  }
+}

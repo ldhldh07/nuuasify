@@ -21,18 +21,25 @@ const run = async (command, args) => {
 };
 try {
   const compiler = ["swiftc", "-sdk", sdk, "-target", target, "-parse-as-library"];
-  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/DemoContent.swift", "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
   await run(path.join(output, "store-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/DemoContent.swift", "native/WorkPresentation.swift", "native/tests/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
+  await run(path.join(output, "work-tests"), []);
   await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
-  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/Models.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/Models.swift", "native/DemoContent.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
   await run(path.join(output, "bridge-tests"), []);
   if (testArguments.includes("--gui-session")) {
     await run("/usr/bin/xcrun", [...compiler,
       "-import-objc-header", "native/include/nuuasify_core.h",
-      "native/Models.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
+      "native/Models.swift", "native/DemoContent.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
       "native/tests/TerminationTests.swift", path.join(output, "bridge-stub.o"),
       "-o", path.join(output, "termination-tests"),
     ]);
     await run(path.join(output, "termination-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler,
+      "native/Theme.swift", "native/LoadingViews.swift", "native/InboxScrollView.swift", "native/tests/ScrollViewTests.swift",
+      "-o", path.join(output, "scroll-tests"),
+    ]);
+    await run(path.join(output, "scroll-tests"), []);
   }
 } finally { await fs.rm(output, { recursive: true, force: true }); }
