@@ -22,6 +22,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 | Electron에서 Tauri와 Rust로 전환한 과정과 검증 범위 | [마이그레이션 기록](docs/tauri-migration.md) |
 | Rust 코어와 SwiftUI/AppKit 병렬 빌드, 상태/수명과 성능 비교 | [Swift 네이티브 전환 기록](docs/swift-native-migration.md) |
 | 기존 Tauri 디자인을 유지하는 Swift 화면과 합성 비교 | [Swift UI 동등성 기록](docs/native-ui-parity.md) |
+| Electron, Tauri, Swift 세 버전의 동일 조건 용량/메모리와 규칙 캐시 | [세 런타임 비교](docs/runtime-comparison.md) |
 
 ## 현재 앱의 주요 동작
 

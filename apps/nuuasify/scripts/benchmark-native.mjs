@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { startFixture } from "./synthetic-provider.mjs";
+import { attachElectronFixture } from "./electron-benchmark-fixture.mjs";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -20,6 +21,7 @@ const options = {
 };
 const optionNames = {
   "--native": "native",
+  "--electron": "electron",
   "--tauri": "tauri",
   "--output": "output",
   "--soak-seconds": "soakSeconds",
@@ -29,12 +31,16 @@ for (let index = 2; index < process.argv.length; index += 2) {
   const key = optionNames[process.argv[index]];
   const value = process.argv[index + 1];
   if (!key || !value) {
-    throw new Error("Usage: benchmark-native.mjs --tauri APP --native APP --output DIRECTORY [--soak-seconds 1800] [--order native,tauri]");
+    throw new Error("Usage: benchmark-native.mjs --tauri APP --native APP [--electron APP] --output DIRECTORY [--soak-seconds 1800] [--order native,tauri]");
   }
   options[key] = key === "soakSeconds" ? Number(value) : key === "order" ? value.split(",") : path.resolve(value);
 }
 assert.ok(Number.isFinite(options.soakSeconds) && options.soakSeconds >= 0 && options.soakSeconds <= 7200);
-assert.ok(options.order.length > 0 && options.order.length <= 12 && options.order.every(kind => ["tauri", "native"].includes(kind)));
+if (options.electron && !process.argv.includes("--order")) {
+  options.order = ["electron", "tauri", "native", "native", "electron", "tauri", "tauri", "native", "electron"];
+}
+const runtimes = options.electron ? ["electron", "tauri", "native"] : ["tauri", "native"];
+assert.ok(options.order.length > 0 && options.order.length <= 12 && options.order.every(kind => runtimes.includes(kind)));
 if (process.platform !== "darwin") throw new Error("macOS graphical session required");
 await fs.mkdir(options.output, { recursive: true });
 
@@ -133,11 +139,16 @@ const report = {
   versions: {},
   runs: [],
 };
-for (const kind of ["tauri", "native"]) {
+for (const kind of runtimes) {
   const executable = path.join(options[kind], "Contents/MacOS/nuuasify");
   report.versions[kind] = {
     binarySHA256: createHash("sha256").update(await fs.readFile(executable)).digest("hex"),
     bundleBytes: await bundleBytes(options[kind]),
+    ...(kind === "electron" ? {
+      asarSHA256: createHash("sha256").update(await fs.readFile(
+        path.join(options[kind], "Contents/Resources/app.asar"),
+      )).digest("hex"),
+    } : {}),
   };
 }
 const save = () => fs.writeFile(path.join(options.output, "result.json"), JSON.stringify(report, null, 2));
@@ -157,7 +168,26 @@ async function trial(kind, index, soak = false) {
   let before;
   let launchAttempted = false;
   try {
-    server = await startFixture(profile, executable, { failureCount: 0, itemCount: 500 });
+    server = await startFixture(profile, kind === "electron"
+      ? path.join(options.native, "Contents/MacOS/nuuasify") : executable,
+    { failureCount: 0, itemCount: 500 });
+    let electronFixture;
+    let inspectorPort;
+    if (kind === "electron") {
+      electronFixture = JSON.parse(await fs.readFile(path.join(profile, "accounts.json"), "utf8"));
+      // The historical binary has no fixture hook. Start without credentials,
+      // then attach synthetic session accounts through its loopback debugger.
+      await fs.writeFile(path.join(profile, "accounts.json"), JSON.stringify({
+        accounts: [], settings: electronFixture.settings,
+      }), { mode: 0o600 });
+      const reservation = net.createServer();
+      await new Promise((resolve, reject) => {
+        reservation.once("error", reject);
+        reservation.listen(0, "127.0.0.1", resolve);
+      });
+      inspectorPort = reservation.address().port;
+      await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+    }
     await fs.writeFile(script, "void 0;", { mode: 0o600 });
     await fs.writeFile(fixture, JSON.stringify(server.configuration), { mode: 0o600 });
     before = new Set((await processes()).map(item => item.pid));
@@ -171,6 +201,7 @@ async function trial(kind, index, soak = false) {
     };
     for (const [name, value] of Object.entries(testEnvironment)) args.push("--env", `${name}=${value}`);
     args.push("--stdout", path.join(profile, "stdout.log"), "--stderr", path.join(profile, "stderr.log"), "--args", "--background");
+    if (inspectorPort) args.push(`--inspect=127.0.0.1:${inspectorPort}`);
     const started = performance.now();
     launchAttempted = true;
     await execute("/usr/bin/open", args, { env });
@@ -180,6 +211,11 @@ async function trial(kind, index, soak = false) {
     }, "owned app starts");
     run.pid = pid;
     run.startedAt = new Date(Date.now() - (performance.now() - started)).toISOString();
+    if (kind === "electron") {
+      run.fixtureAdapter = await attachElectronFixture({
+        profile, inspectorPort, configuration: server.configuration, fixtureStore: electronFixture,
+      });
+    }
     await waitFor(async () => {
       try {
         run.lastStatus = await call(profile, "status");
@@ -233,6 +269,7 @@ async function trial(kind, index, soak = false) {
       }
     }
     run.providerMetrics = JSON.parse(await fs.readFile(path.join(profile, "metrics.json"), "utf8"));
+    assert.equal(run.providerMetrics.unexpectedNetwork, 0);
   } finally {
     try {
       // Recover only a newly launched process with this exact executable path.
