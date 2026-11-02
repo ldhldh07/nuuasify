@@ -97,6 +97,7 @@ class NotificationService extends EventEmitter {
         failures: 0,
         nextRetryAt: 0,
         rateLimited: false,
+        retryAfterUntil: 0,
       });
     return this.requestState.get(id);
   }
@@ -113,6 +114,19 @@ class NotificationService extends EventEmitter {
       : 0;
     status.nextRetryAt = this.now() + Math.max(backoff, serverDelay);
     status.rateLimited = cause.status === 429;
+    status.retryAfterUntil = this.now() + serverDelay;
+  }
+
+  async retryAccount(id) {
+    if (typeof id !== "string" || !this.store.accounts().some(account => account.id === id))
+      throw new Error("연결된 계정을 확인해 주세요.");
+    if (!this.online) throw new Error("오프라인이에요. 연결 후 다시 시도해 주세요.");
+    const status = this.requestStatus(id);
+    if ((status.rateLimited && this.now() < status.nextRetryAt) || this.now() < status.retryAfterUntil)
+      throw new Error("서버에서 재시도 대기를 요청했어요. 잠시 후 다시 시도해 주세요.");
+    status.nextRetryAt = 0;
+    await this.syncAccount(id);
+    return this.snapshot();
   }
 
   async syncAccount(id, { minAgeMs = 0 } = {}) {

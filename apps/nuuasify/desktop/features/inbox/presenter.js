@@ -35,7 +35,7 @@ export function selectInboxView(state, now = 0) {
       || state.products.some(product => account.provider === "gitlab" ? product === "gitlab" : product !== "gitlab")))
       .map(account => ({ id: account.id, label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"}, ${account.name}`,
         loading: Boolean(account.loadingOlder), error: account.olderError || "" })),
-    accountAlerts: snapshot.accounts.map(account => ({ label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"}, ${account.name}`, name: account.name, error: account.error, isTruncated: account.truncated })),
+    accountAlerts: snapshot.accounts.map(account => ({ id: account.id, syncing: account.syncing, label: `${account.provider === "gitlab" ? "GitLab" : "Atlassian"}, ${account.name}`, name: account.name, error: account.error, isTruncated: account.truncated })),
     isLoading,
     isDemo: Boolean(state.demo), hasFilter: Boolean(state.query || state.products.length),
   };

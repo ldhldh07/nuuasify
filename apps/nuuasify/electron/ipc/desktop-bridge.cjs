@@ -33,6 +33,7 @@ function registerDesktopBridge({ ipcMain, getWebContents, service, loadWork, con
   handle("nuuasify:state", () => ({ ...service.snapshot(), openAtLogin: desktop.getLoginState() }));
   handle("nuuasify:account-add", input => service.addAccount(input));
   handle("nuuasify:account-remove", id => service.removeAccount(String(id)));
+  handle("nuuasify:account-retry", id => service.retryAccount(id));
   handle("nuuasify:refresh", () => service.refresh());
   handle("nuuasify:older-notifications", id => service.loadOlder(id));
   handle("nuuasify:work", loadWork);

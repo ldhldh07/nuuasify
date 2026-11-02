@@ -1,3 +1,4 @@
+import { renderAccountError } from "../../shared/ui/account-error.js";
 import { icon } from "../../shared/ui/icons.js";
 import { PRODUCTS } from "../../shared/products.js";
 import { escapeHtml as html } from "../../shared/format.js";
@@ -30,7 +31,7 @@ function groupView(group) {
   ).join("")}</div></section>`;
 }
 export function renderInbox(model) {
-  const alerts = model.accountAlerts.map(account => `${account.error ? `<p class="error-message" role="alert">${html(account.label)}, ${html(account.error)}</p>` : ""}`).join("");
+  const alerts = model.accountAlerts.map(renderAccountError).join("");
   if (model.status === "welcome") return welcome();
   const screens = {
     loading: () => skeletonList("inbox", "알림을 가져오고 있어요"),

@@ -23,8 +23,9 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     if (!button || button.disabled) return;
     const isOpening = button.getAttribute("aria-expanded") === "false";
     if (button.matches("a")) event.preventDefault();
-    const { segmentValue, olderAccount, workChildren, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
+    const { segmentValue, retryAccount, olderAccount, workChildren, workReferences, workExpand, timelineRetry, workUrl, group, bundle, bundleRead, read, open, remove, account, action } = button.dataset;
     if (segmentValue && button.closest('[data-segmented-control="work"]')) work.selectMode(segmentValue);
+    else if (retryAccount) void session.retryAccount(retryAccount);
     else if (olderAccount) void notifications.loadOlder(olderAccount);
     else if (workChildren) work.toggleChildren(workChildren);
     else if (workReferences) work.toggleReferences(workReferences);
