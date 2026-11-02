@@ -19,6 +19,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 | 터미널에서 업무 조회 | [CLI](#cli) |
 | 알림이 남거나 갱신이 늦는 경우 | [문제 해결](#문제-해결), [조회 범위와 캐시](#조회-범위와-캐시) |
 | 개발, 구조, 검증 | [개발과 검증](#개발과-검증) |
+| Electron에서 Tauri와 Rust로 전환한 과정과 검증 범위 | [마이그레이션 기록](docs/tauri-migration.md) |
 
 ## 현재 앱의 주요 동작
 
@@ -53,8 +54,13 @@ npm start
 개발 실행도 기본적으로 nuuasify 계정 저장소를 사용합니다. 실제 계정과 분리한 빈 프로필로 실행하려면:
 
 ```sh
-NUUASIFY_TEST_USER_DATA="$(mktemp -d)" npm start
+nuuasify_profile="$(mktemp -d)"
+touch "$nuuasify_profile/noop.js"
+NUUASIFY_TEST_USER_DATA="$nuuasify_profile" \
+NUUASIFY_TEST_SCRIPT="$nuuasify_profile/noop.js" env -u NUUASIFY_TEST_FIXTURE npm start
 ```
+
+프로필과 스크립트는 모두 절대경로여야 합니다. `NUUASIFY_TEST_USER_DATA`만 지정하면 격리가 적용되지 않아 일반 계정 저장소를 사용합니다. 빈 스크립트와 별도 프로필로 실행하면 계정이 없는 실제 provider 경로를 사용하며, 합성 fixture를 자동으로 주입하지 않습니다. 임시 프로필은 앱 프로세스가 완전히 종료된 뒤 정리합니다.
 
 처음에는 계정 연결 화면이 나옵니다. ‘샘플 알림으로 둘러보기’는 실제 연결과 구분된 데모입니다.
 
