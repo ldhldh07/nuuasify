@@ -1,6 +1,9 @@
 use regex::{Captures, Regex, RegexBuilder};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, OnceLock},
+};
 use unicode_normalization::UnicodeNormalization;
 
 pub(crate) fn default_rules() -> Value {
@@ -320,15 +323,49 @@ pub(crate) fn preview(value: &Value, text: &str) -> Result<Value, String> {
     }
     Ok(format_comment(text, &compile_rules(value)?, &Value::Null))
 }
-pub(crate) fn format_items(items: &[Value], rules: &Value) -> Vec<Value> {
-    let compiled = compile_rules(rules).unwrap_or_default();
+struct CompiledRuleSet {
+    source: Value,
+    rules: Arc<Vec<CompiledRule>>,
+}
+
+// One service owns one successful configuration. Preview drafts stay independent,
+// and each caller matches outside the lock against its requested immutable set.
+#[derive(Default)]
+pub(crate) struct RuleFormatter {
+    current: Mutex<Option<CompiledRuleSet>>,
+}
+impl RuleFormatter {
+    fn compiled_for(&self, source: &Value) -> Arc<Vec<CompiledRule>> {
+        let mut current = self.current.lock().unwrap();
+        if let Some(cached) = current.as_ref().filter(|cached| cached.source == *source) {
+            return Arc::clone(&cached.rules);
+        }
+        let Ok(compiled) = compile_rules(source) else {
+            // Invalid inputs keep the original passthrough policy and cannot
+            // evict the valid configuration or retain an unbounded source key.
+            return Arc::default();
+        };
+        let rules = Arc::new(compiled);
+        *current = Some(CompiledRuleSet {
+            source: source.clone(),
+            rules: Arc::clone(&rules),
+        });
+        rules
+    }
+    pub(crate) fn format_items(&self, items: &[Value], source: &Value) -> Vec<Value> {
+        let compiled = self.compiled_for(source);
+        format_compiled_items(items, &compiled)
+    }
+}
+
+fn format_compiled_items(items: &[Value], compiled: &[CompiledRule]) -> Vec<Value> {
     items
         .iter()
         .filter_map(|item| {
             if item["product"] != "jira" || string(item, "commentText").is_empty() {
                 return Some(item.clone());
             }
-            let result = format_comment(string(item, "commentText"), &compiled, item);
+            let result = format_comment(string(item, "commentText"), compiled, item);
             if result["hidden"] == true {
                 return None;
             }
@@ -344,6 +381,10 @@ pub(crate) fn format_items(items: &[Value], rules: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn format_items(items: &[Value], source: &Value) -> Vec<Value> {
+        RuleFormatter::default().format_items(items, source)
+    }
+
     #[test]
     fn matches_javascript_policy_oracle() {
         let fixture: Value =
@@ -401,6 +442,130 @@ mod tests {
             vec![item]
         );
     }
+    #[test]
+    fn formatter_observes_every_configuration_change_and_fresh_item_body() {
+        let formatter = RuleFormatter::default();
+        let item = json!({"product":"jira","commentText":"Alice mentioned this issue in a commit of Team / App:\nfix: original"});
+        let items = std::slice::from_ref(&item);
+        let original = default_rules();
+        assert_eq!(
+            formatter.format_items(items, &original)[0]["title"],
+            "Alice님이 커밋에서 이 티켓을 언급했습니다"
+        );
+        let mut changed = original.clone();
+        changed[1]["titleTemplate"] = json!("새 제목 ${actor}");
+        assert_eq!(
+            formatter.format_items(items, &changed)[0]["title"],
+            "새 제목 Alice"
+        );
+        changed[1]["descriptionTemplate"] = json!("다른 설명 ${title}");
+        assert_eq!(
+            formatter.format_items(items, &changed)[0]["description"],
+            "다른 설명 fix: original"
+        );
+        changed[1]["enabled"] = json!(false);
+        assert_eq!(formatter.format_items(items, &changed), vec![item.clone()]);
+        changed = original.clone();
+        changed[1]["pattern"] = json!("^Bob$");
+        changed[1]["titleTemplate"] = json!("Bob");
+        changed[1]["descriptionTemplate"] = json!("");
+        assert_eq!(formatter.format_items(items, &changed), vec![item.clone()]);
+        changed = json!([{"pattern":"^alice", "flags":"i", "titleTemplate":"case matched"}]);
+        assert_eq!(
+            formatter.format_items(items, &changed)[0]["title"],
+            "case matched"
+        );
+        changed[0]["flags"] = json!("");
+        assert_eq!(formatter.format_items(items, &changed), vec![item.clone()]);
+        changed = original.clone();
+        changed[1]["actorFilter"] = json!({"mode":"blocklist", "names":["Alice"]});
+        assert!(formatter.format_items(items, &changed).is_empty());
+        changed[1]["actorFilter"]["names"] = json!(["Bob"]);
+        assert_eq!(formatter.format_items(items, &changed).len(), 1);
+        changed[1]["actorFilter"]["mode"] = json!("allowlist");
+        assert!(formatter.format_items(items, &changed).is_empty());
+        assert_eq!(
+            formatter.format_items(items, &json!([])),
+            vec![item.clone()]
+        );
+        assert_eq!(
+            formatter.format_items(items, &original)[0]["title"],
+            "Alice님이 커밋에서 이 티켓을 언급했습니다"
+        );
+        assert_eq!(
+            formatter.format_items(items, &json!([{"pattern":"("}])),
+            vec![item.clone()]
+        );
+        let mut updated = item.clone();
+        updated["commentText"] =
+            json!("Bob mentioned this issue in a commit of Team / App:\nfix: latest");
+        let formatted = formatter.format_items(&[updated], &original);
+        assert_eq!(
+            formatted[0]["title"],
+            "Bob님이 커밋에서 이 티켓을 언급했습니다"
+        );
+        assert_eq!(formatted[0]["description"], "fix: latest / Team / App");
+        let mut reordered = json!([
+            {"id":"first", "pattern":"(?<actor>.+) mentioned", "titleTemplate":"first"},
+            {"id":"second", "pattern":"(?<actor>.+) mentioned", "titleTemplate":"second"}
+        ]);
+        assert_eq!(
+            formatter.format_items(items, &reordered)[0]["title"],
+            "first"
+        );
+        reordered.as_array_mut().unwrap().reverse();
+        assert_eq!(
+            formatter.format_items(items, &reordered)[0]["title"],
+            "second"
+        );
+    }
+    #[test]
+    fn compiled_rules_reuse_one_configuration_per_owner_and_release_replaced_sets() {
+        let formatter = RuleFormatter::default();
+        let original = default_rules();
+        let first = formatter.compiled_for(&original);
+        let same = formatter.compiled_for(&original.clone());
+        assert!(Arc::ptr_eq(&first, &same));
+        let other_owner = RuleFormatter::default().compiled_for(&original);
+        assert!(!Arc::ptr_eq(&first, &other_owner));
+        assert!(formatter.compiled_for(&json!([{"pattern":"("}])).is_empty());
+        assert!(Arc::ptr_eq(&first, &formatter.compiled_for(&original)));
+        let replaced = Arc::downgrade(&first);
+        drop(first);
+        drop(same);
+        let mut changed = original.clone();
+        changed[1]["titleTemplate"] = json!("updated ${actor}");
+        let updated = formatter.compiled_for(&changed);
+        assert!(replaced.upgrade().is_none());
+        assert!(Arc::ptr_eq(&updated, &formatter.compiled_for(&changed)));
+        for index in 0..30 {
+            changed[1]["titleTemplate"] = json!(format!("updated {index} ${{actor}}"));
+            formatter.compiled_for(&changed);
+        }
+        let current = formatter.current.lock().unwrap();
+        assert_eq!(current.as_ref().unwrap().source, changed);
+        assert_eq!(current.as_ref().unwrap().rules.len(), 2);
+    }
+
+    #[test]
+    fn simultaneous_configuration_changes_never_match_against_another_callers_rules() {
+        let formatter = Arc::new(RuleFormatter::default());
+        let threads: Vec<_> = (0..4).map(|index| {
+            let formatter = Arc::clone(&formatter);
+            std::thread::spawn(move || {
+                let rules = json!([{"pattern":"^sample$","titleTemplate":format!("configuration {index}")}]);
+                let item = json!({"product":"jira","commentText":"sample"});
+                for _ in 0..30 {
+                    let output = formatter.format_items(std::slice::from_ref(&item), &rules);
+                    assert_eq!(output[0]["title"], rules[0]["titleTemplate"]);
+                }
+            })
+        }).collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
+
     #[test]
     fn invalid_settings_fail_and_repeated_input_stays_bounded() {
         for patch in [

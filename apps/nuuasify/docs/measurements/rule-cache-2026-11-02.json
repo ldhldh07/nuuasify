@@ -1,0 +1,228 @@
+{
+  "metric": "optimized Rust wall-clock pure formatting including compilation, synthetic input, no app or network",
+  "beforeSource": "299d37f92610b5aeb129e7f812e1169b138f702e",
+  "afterSource": "ca1fe892e97cb534c40b708ceb9f490728eab1b7",
+  "conditions": {
+    "optimizedRust": true,
+    "defaultRules": 2,
+    "warmupIterations": 10,
+    "iterationsPerRepetition": 200,
+    "repetitions": 7,
+    "synthetic": true,
+    "order": "before then after, not interleaved",
+    "otherVerificationMayHaveOverlapped": true
+  },
+  "summary": {
+    "1": {
+      "beforeMedianMilliseconds": 0.08192958500000001,
+      "afterMedianMilliseconds": 0.002458335,
+      "beforeRangeMilliseconds": [
+        0.08152896000000001,
+        0.181839165
+      ],
+      "afterRangeMilliseconds": [
+        0.002434165,
+        0.002650415
+      ],
+      "descriptiveReductionPercent": 96.99945386028746,
+      "improvementEstablished": true
+    },
+    "501": {
+      "beforeMedianMilliseconds": 1.17846208,
+      "afterMedianMilliseconds": 1.1759314550000002,
+      "beforeRangeMilliseconds": [
+        1.17549667,
+        1.258571875
+      ],
+      "afterRangeMilliseconds": [
+        1.15915021,
+        1.253683955
+      ],
+      "descriptiveReductionPercent": 0.21473962064183505,
+      "improvementEstablished": false
+    }
+  },
+  "before": {
+    "metric": "optimized Rust wall-clock pure formatting including compilation, synthetic input, no app or network",
+    "runs": [
+      {
+        "elapsedNs": 36367833,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 0
+      },
+      {
+        "elapsedNs": 24742625,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 1
+      },
+      {
+        "elapsedNs": 18847291,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 2
+      },
+      {
+        "elapsedNs": 16305792,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 3
+      },
+      {
+        "elapsedNs": 16355041,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 4
+      },
+      {
+        "elapsedNs": 16385917,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 5
+      },
+      {
+        "elapsedNs": 16336042,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 6
+      },
+      {
+        "elapsedNs": 236767708,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 0
+      },
+      {
+        "elapsedNs": 235488417,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 1
+      },
+      {
+        "elapsedNs": 235099334,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 2
+      },
+      {
+        "elapsedNs": 235126500,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 3
+      },
+      {
+        "elapsedNs": 235692416,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 4
+      },
+      {
+        "elapsedNs": 251714375,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 5
+      },
+      {
+        "elapsedNs": 238815000,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 6
+      }
+    ]
+  },
+  "after": {
+    "metric": "optimized Rust wall-clock pure formatting including compilation, synthetic input, no app or network",
+    "runs": [
+      {
+        "elapsedNs": 530083,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 0
+      },
+      {
+        "elapsedNs": 504125,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 1
+      },
+      {
+        "elapsedNs": 496750,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 2
+      },
+      {
+        "elapsedNs": 488417,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 3
+      },
+      {
+        "elapsedNs": 488458,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 4
+      },
+      {
+        "elapsedNs": 491667,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 5
+      },
+      {
+        "elapsedNs": 486833,
+        "items": 1,
+        "iterations": 200,
+        "repetition": 6
+      },
+      {
+        "elapsedNs": 237890625,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 0
+      },
+      {
+        "elapsedNs": 235186291,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 1
+      },
+      {
+        "elapsedNs": 231830042,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 2
+      },
+      {
+        "elapsedNs": 239768458,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 3
+      },
+      {
+        "elapsedNs": 250736791,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 4
+      },
+      {
+        "elapsedNs": 232215833,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 5
+      },
+      {
+        "elapsedNs": 232925083,
+        "items": 501,
+        "iterations": 200,
+        "repetition": 6
+      }
+    ]
+  },
+  "limitations": [
+    "Pure function wall-clock timing, not whole app CPU, RAM or networking",
+    "501-item ranges overlap; no established batch speedup",
+    "Compiled rule retention can slightly increase memory"
+  ]
+}
