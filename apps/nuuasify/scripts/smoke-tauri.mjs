@@ -171,10 +171,10 @@ async function rendererChecks() {
     const validPattern = $("#comment-rule-1-pattern").value;
     setInput("#comment-rule-1-pattern", "[");
     click('[data-action="preview-comment-rules"]');
-    await wait(() => $(".comment-rule-error[role=alert]")?.textContent.trim().length > 0, "native rule validation error reaches accessible UI");
+    await wait(() => $("#commentRulePanel").getAttribute("aria-busy") === "false" && $(".comment-rule-error[role=alert]")?.textContent.trim().length > 0, "native rule validation error reaches accessible UI");
     setInput("#comment-rule-1-pattern", validPattern);
     click('[data-action="preview-comment-rules"]');
-    await wait(() => !$(".comment-rule-error") && $(".comment-rule-preview")?.textContent.includes("예시 작성자님이 커밋에서"), "rule preview recovers after validation failure");
+    await wait(() => $("#commentRulePanel").getAttribute("aria-busy") === "false" && !$(".comment-rule-error") && $(".comment-rule-preview")?.textContent.includes("예시 작성자님이 커밋에서"), "rule preview recovers after validation failure");
     click("#comment-rule-1-advanced > summary");
     checks.ruleValidationErrorAndRecovery = true;
     setInput("#comment-rule-1-mode", "blocklist");
