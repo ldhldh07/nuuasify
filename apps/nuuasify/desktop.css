@@ -696,6 +696,8 @@ h2 {
   border-radius: 4px;
   margin: 7px 0;
 }
+.account-error p { margin: 0; overflow-wrap: anywhere; }
+.account-error button { margin-top: 8px; padding: 4px 8px; border: 1px solid currentColor; border-radius: 4px; }
 .empty {
   display: grid;
   place-items: center;

@@ -5,13 +5,14 @@ const { registerDesktopBridge, ticketActivityResponse } = require("../desktop-br
 function setup() {
   const handlers = new Map(), listeners = new Map(), webContents = { mainFrame: {} };
   let reads = 0;
+  const retries = [];
   const dispose = registerDesktopBridge({
     ipcMain: { handle: (name, action) => handlers.set(name, action), on: (name, action) => listeners.set(name, action), removeHandler: name => handlers.delete(name), removeListener: name => listeners.delete(name) },
     getWebContents: () => webContents,
-    service: { snapshot() { reads++; return { accounts: [] }; }, refresh: async () => { throw new Error("request failed"); } },
+    service: { retryAccount: async id => { retries.push(id); return { accounts: [{ id }] }; }, snapshot() { reads++; return { accounts: [] }; }, refresh: async () => { throw new Error("request failed"); } },
     loadWork() {}, controlHandler() {}, desktop: { getLoginState: () => true },
   });
-  return { handlers, listeners, dispose, webContents, reads: () => reads, event: { sender: webContents, senderFrame: webContents.mainFrame } };
+  return { retries, handlers, listeners, dispose, webContents, reads: () => reads, event: { sender: webContents, senderFrame: webContents.mainFrame } };
 }
 test("IPC rejects another window and embedded frame before executing any action", async () => {
   const fixture = setup(), invoke = fixture.handlers.get("nuuasify:state");
@@ -44,5 +45,14 @@ test("comment rule preview validates inputs and returns the same display engine 
   assert.equal((await invoke(fixture.event, { text: "x".repeat(4001) })).ok, false);
   assert.equal((await invoke(fixture.event, null)).ok, false);
   await assert.rejects(invoke({ sender: {}, senderFrame: {} }, { text }), /허용하지/);
+  fixture.dispose();
+});
+
+test("account retry IPC passes only the target through the authorized desktop bridge", async () => {
+  const fixture = setup();
+  const invoke = fixture.handlers.get("nuuasify:account-retry");
+  assert.deepEqual(await invoke(fixture.event, "a"), { ok: true, value: { accounts: [{ id: "a" }] } });
+  await assert.rejects(invoke({ sender: {}, senderFrame: {} }, "b"), /허용하지/);
+  assert.deepEqual(fixture.retries, ["a"]);
   fixture.dispose();
 });

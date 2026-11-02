@@ -20,6 +20,15 @@ export function createSessionController({ api, store, work, accounts, notify, fo
       store.update(state => ({ products: isSelected ? [...state.products, product] : state.products.filter(value => value !== product) }));
     },
     clearProducts() { store.update({ products: [] }); },
+    async retryAccount(id) {
+      const state = store.getState();
+      if (state.demo || state.live.accounts.find(account => account.id === id)?.syncing) return;
+      const generation = state.accountGeneration;
+      try {
+        const snapshot = await api.retryAccount(id);
+        if (store.getState().accountGeneration === generation) store.applyServerSnapshot(snapshot);
+      } catch (cause) { notify(cause.message); }
+    },
     async refresh() {
       const state = store.getState();
       if (state.demo) return notify("데모에서는 자동으로 샘플을 갱신하지 않아요.");

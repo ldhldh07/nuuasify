@@ -431,3 +431,57 @@ test("captured-actor filtering covers snapshots and arrivals without deleting ca
   assert.deepEqual(arrivals[0].map(item => item.id), ["other"]);
   assert.deepEqual(service.snapshot().notifications.map(item => item.id), ["hidden", "other"]);
 });
+
+test("account retry bypasses ordinary backoff only for its target and coalesces requests", async () => {
+  const { store, providers } = fixture();
+  const originalAccounts = store.accounts;
+  store.accounts = () => [...originalAccounts(), { id: "b", provider: "gitlab" }];
+  store.credentials = id => ({ id, provider: "gitlab" });
+  providers.notifications = async account => ({ items: [{ id: account.id, accountId: account.id }] });
+  const service = new NotificationService(store, providers, { now: () => 100 });
+  await service.refresh();
+  providers.notifications = async () => { throw Object.assign(new Error("forbidden"), { status: 403 }); };
+  await service.syncAccount("a");
+  assert.equal(service.snapshot().accounts[0].error, "forbidden");
+  let calls = 0, finish;
+  providers.notifications = account => {
+    calls++;
+    assert.equal(account.id, "a");
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const first = service.retryAccount("a"), second = service.retryAccount("a");
+  await Promise.resolve();
+  assert.equal(service.snapshot().accounts[0].syncing, true);
+  assert.equal(service.snapshot().notifications.length, 2);
+  finish({ items: [{ id: "recovered", accountId: "a" }] });
+  await Promise.all([first, second]);
+  assert.equal(calls, 1);
+  const account = service.snapshot().accounts[0];
+  assert.equal(account.error, null);
+  assert.equal(account.syncing, false);
+  assert.equal(account.nextRetryAt, null);
+  assert.ok(service.snapshot().notifications.some(item => item.id === "recovered"));
+});
+
+test("retry preserves server waits, rejects offline/unknown accounts and retains data on repeated failure", async () => {
+  for (const failure of [{ status: 429 }, { status: 503, retryAfterMs: 120000 }]) {
+    const { store, providers } = fixture();
+    let now = 100, calls = 0;
+    const service = new NotificationService(store, providers, { now: () => now });
+    await service.refresh();
+    providers.notifications = async () => { calls++; throw Object.assign(new Error("server wait"), failure); };
+    await service.syncAccount("a");
+    await assert.rejects(service.retryAccount("a"), /재시도 대기/);
+    assert.equal(calls, 1);
+    now += 300001;
+    await service.retryAccount("a");
+    assert.equal(calls, 2);
+    assert.equal(service.snapshot().notifications.length, 1);
+    assert.equal(service.snapshot().accounts[0].error, "server wait");
+    service.setOnline(false);
+    await assert.rejects(service.retryAccount("a"), /오프라인/);
+    await assert.rejects(service.retryAccount({ id: "a" }), /계정/);
+    await assert.rejects(service.retryAccount("missing"), /계정/);
+    assert.equal(calls, 2);
+  }
+});
