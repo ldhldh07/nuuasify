@@ -16,9 +16,8 @@ const FEED_QUERY = `query NuuasifyNotifications($first: Int, $after: String, $si
   }
 }`;
 
-function createNotificationFeed({ request, graphql, routingAri }) {
+function createNotificationFeed({ request, graphql, routingAri, enrichJiraComments = createJiraCommentDetails(request) }) {
   const enrichJiraNotifications = createJiraNotificationDetails(request, plainText);
-  const enrichJiraComments = createJiraCommentDetails(request);
 
   async function readAtlassian(account, continuation) {
     const site = await routingAri(account);
