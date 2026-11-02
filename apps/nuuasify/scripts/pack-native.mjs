@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { swiftSDK } from "./swift-toolchain.mjs";
+import { demoSnapshot } from "../desktop/app/demo.js";
+import { buildWorkboard } from "../domain/workboard.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -58,6 +60,11 @@ export async function packNative() {
     ["assets/nuuasify.icns", "nuuasify.icns"], ["assets/trayTemplate.png", "trayTemplate.png"],
     ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"], ["scripts/install-cli.sh", "install-cli.sh"],
   ]) await fs.copyFile(path.join(root, source), path.join(contents, "Resources", destination));
+  const createdAt = Date.now();
+  const snapshot = demoSnapshot({});
+  const boards = Object.fromEntries(["mine", "reviews", "tickets"].map(mode =>
+    [mode, buildWorkboard(snapshot.work, snapshot.notifications, { mode, query: "" })]));
+  await fs.writeFile(path.join(contents, "Resources/demo.json"), JSON.stringify({ createdAt, snapshot, boards }));
   await run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", app]);
   await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
   console.log(`Native app: ${app}`);

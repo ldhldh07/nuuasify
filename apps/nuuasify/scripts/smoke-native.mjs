@@ -65,8 +65,27 @@ async function main() {
       ["settings", { notificationRules: blockedRules }], ["state"],
       ["settings", { notificationRules: rules }], ["state"],
       ["native-select", "settings"], ["native-capture"],
+      ["native-presentation", "rules"], ["native-capture"],
+      ["native-presentation", "rule-first"], ["native-capture"],
+      ["native-presentation", "rules-preview"], ["native-capture"],
       ["install-cli"], ["native-wait", 4000],
       ["native-select", "inbox"], ["native-capture"],
+      ["native-presentation", "search"], ["native-capture"],
+      ["native-presentation", "search"],
+      ["native-select", "filters"], ["native-capture"],
+      ["native-select", "accounts"], ["native-presentation", "account-dialog"], ["native-capture"],
+      ["native-presentation", "cancel-dialog"], ["native-select", "inbox"],
+      ["native-presentation", "demo"], ["native-capture"],
+      ["native-select", "work"], ["native-capture"],
+      ["native-presentation", "end-demo"], ["native-select", "inbox"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "bundle-sample", provider: "atlassian", name: "합성 계정" }], online: true,
+        notifications: [0, 1, 2].map(index => ({ id: `bundle-${index}`, accountId: "bundle-sample", product: "jira",
+          actorName: "예시 작성자", title: "예시 작성자님이 업무 항목에 댓글을 추가했습니다",
+          subjectTitle: "합성 묶음 알림 검증", description: `합성 댓글 ${index + 1}`, read: index === 0,
+          url: `https://team.atlassian.net/browse/DEMO-2?focusedCommentId=${index}`,
+          timestamp: new Date(Date.now() - 60000 + index * 5000).toISOString() })),
+      }], ["native-capture"], ["native-presentation", "end-demo"],
     ].map(([method, input]) => ({ method, args: input === undefined ? [] : [input] }));
     await fs.writeFile(script, JSON.stringify(commands), { mode: 0o600 });
     const env = { ...process.env, NUUASIFY_TEST_USER_DATA: profile, NUUASIFY_TEST_SCRIPT: script, NUUASIFY_TEST_FIXTURE: fixture, NUUASIFY_NATIVE_SMOKE_COMMANDS: script, NUUASIFY_SOCKET_PATH: socket };
@@ -117,7 +136,8 @@ async function main() {
       assert.ok(data.readUInt32BE(16) >= 500 && data.readUInt32BE(20) >= 400);
     }
     const metrics = JSON.parse(await fs.readFile(path.join(profile, "metrics.json"), "utf8"));
-    assert.equal(metrics.gitlabAttempts, 3); assert.ok(metrics.contextReads >= 1); assert.equal(metrics.unexpectedNetwork, 0);
+    // Further inbox activations may legitimately refresh the recovered account.
+    assert.ok(metrics.gitlabAttempts >= 3); assert.ok(metrics.contextReads >= 1); assert.equal(metrics.unexpectedNetwork, 0);
     const cipher = await checkNativeCipher(executable);
     await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");

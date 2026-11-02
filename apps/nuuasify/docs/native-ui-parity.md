@@ -1,0 +1,63 @@
+# 기존 화면을 유지하는 Swift 네이티브 UI
+
+SwiftUI 기본 스타일로 다시 만든 화면은 기존 Tauri 앱과 레이아웃과 정보 밀도가 달랐습니다. 네이티브 전환의 목표는 메모리와 번들 비용을 낮추는 것이므로, 기존 화면을 유지하도록 SwiftUI와 AppKit의 표현을 직접 구현했습니다. WebView를 넣거나 Tauri 화면을 감싸는 방식은 사용하지 않습니다. 기본 배포 경로는 여전히 Tauri이며 회사 설치 앱도 이번 작업으로 교체하지 않았습니다.
+
+## 디자인 계약
+
+원본은 `desktop.css`, `desktop/shared/theme.css`, `desktop/shared/ui/icons.js`와 각 feature의 표시 모델입니다. 새 디자인을 정하지 않고 아래 값을 옮겼습니다.
+
+| 영역 | 유지하는 계약 |
+| --- | --- |
+| 창 | 500×400, 반지름 9, 메뉴바 기준 배치 |
+| 공통 프레임 | 너비 46 사이드바, 높이 46 헤더, 높이 28 푸터 |
+| 표현 | 기존 밝은 팔레트, SVG 좌표 기반 아이콘, 작은 글꼴, 버튼과 입력 외형 |
+| 인박스 | 전체/미읽음, 검색, 제품 필터, 계정 그룹, 제품별 접기, 읽음 버튼과 링크 |
+| 묶음 알림 | 작성자/대상 요약과 최신 시각, 자식 왼쪽 28/오른쪽 12/아래 12 여백, 반지름 6 |
+| 업무 | 상태 그룹, 티켓 계층, MR 관계, 활동, 펼침과 최소 스크롤 이동 |
+| 계정 | 작은 아바타와 계정 행, 370 너비 대화상자, 기존 필드 간격 |
+| 설정 | 작은 스위치, 접힌 규칙 폼, 초안과 미리보기 |
+| 로딩 | 기존 크기의 skeleton과 reduced-motion 대안 |
+
+레이아웃과 의미를 맞추는 작업이며 브라우저와 네이티브의 글꼴 안티앨리어싱까지 PNG 바이트가 같다는 주장은 아닙니다. 필드 높이와 스크롤 여백은 CSS 값만 옮겼을 때 실제 출력이 달라, 실제 패키지 캡처를 보고 다시 맞췄습니다.
+
+## 책임과 상태 수명
+
+- `Theme.swift`, `LoadingViews.swift`, `NotificationTitle.swift`는 표현을 소유합니다. GitLab 종류 배지는 네이티브 그리기를 인라인 텍스트에 넣어 줄바꿈과 접근성 이름을 유지합니다.
+- `Models.swift`의 Rust snapshot이 서버 원본입니다. 필터, 선택, 펼침, 데모, 폼 초안은 화면 상태이며 표시 목록과 로딩/빈 결과/오류/연결 상태는 파생 값입니다.
+- 읽음은 요청 순서와 계정 generation으로 보호한 낙관적 intent를 원본 위에 투영합니다. 이전 요청이 실패해도 뒤의 선택을 덮지 않으며 최신 요청 실패는 원본 상태로 되돌립니다. 성공 뒤 순서 있는 snapshot이 반영될 때 intent를 제거합니다.
+- 인박스는 평평한 행 투영과 `LazyVStack`을 유지합니다. 묶음 자식의 장식 정보만 계산해 같은 행 ID와 키보드 순서를 보존합니다.
+- `WorkPresentation.swift`는 기존 업무 순서와 계층의 순수 표시 정책입니다. provider 조회나 Rust 서비스 상태를 다시 구현하지 않습니다.
+- `NativeScrollPosition`은 페이지 전환 위에서 수명을 유지합니다. AppKit observer는 외부 스크롤 위젯만 구독하며 해제하고, 픽셀마다 목록 전체를 갱신하지 않습니다.
+- 데모는 기존 JS 샘플을 패키징할 때 JSON으로 만드는 경로입니다. 실행 시 JS 엔진을 쓰지 않으며 실제 계정, 읽음, 상세 조회와 외부 링크를 호출하지 않습니다. 데모에서도 계정/설정 화면은 실제 연결 설정을 다룹니다.
+- 계정 대화상자의 비밀이 아닌 초안은 창 재열기 동안 유지하고 토큰은 닫거나 제출을 마친 뒤 비웁니다. 네이티브 popup의 메뉴/키보드/접근성 의미를 유지하면서 닫힌 필드 외형을 맞췄습니다.
+
+## 검증 경계
+
+최종 소스에서 JavaScript 270개, Swift 상태/모델 110개, 업무 표시 26개, 실제 숨김 스크롤 GUI 28개와 bridge/종료 검사를 통과했습니다. Rust release 정적 링크와 Swift 최적화 패키징, 엄격한 ad-hoc 서명 검사도 통과했습니다. 양쪽 실제 패키지 합성 스모크에서 예상 밖 네트워크 요청은 없었고, 만든 앱/소켓/프로필 정리를 확인했습니다. 독립 소스 리뷰는 기능, 선언적 설계, 책임/상태/수명, 네이밍, 아키텍처, 일관성과 접근성의 확인 범위를 나누어 검토했습니다.
+
+실제 패키지의 격리된 합성 프로필과 provider로 알림, 업무, 계정, 설정, 규칙 편집/미리보기, 검색/필터, 계정 대화상자, 데모와 펼친 묶음을 캡처합니다. 원본 Tauri도 같은 합성 계정과 창 크기로 캡처합니다. 프로그램 명령으로 상태와 표시를 바꾸는 검증이며 물리 키보드나 VoiceOver 조작을 수행했다는 의미가 아닙니다.
+
+상태 회귀 검사는 검색/필터/묶음/키보드 투영, 낙관적 읽음의 순서와 실패/계정 교체, 데모 격리, 초기 동기화와 오류를 포함합니다. 업무 계층은 별도 순수 검사로, 스크롤은 숨겨진 실제 NSWindow/NSScrollView에서 오프셋과 observer 수명을 검사합니다. 합성 패키지 검사에서 만든 프로세스와 소켓/프로필은 종료 시 정리합니다. 사용자 기존 앱과 상시 서버는 유지합니다.
+
+렌더링 증거와 UI 보정 뒤의 자원 재측정은 [네이티브 마이그레이션 기록](swift-native-migration.md)에 연결합니다. 최초 전환 측정과 이번 UI 보정 측정은 별도로 보존합니다. 회사 실계정, 회사 키체인과 알림 권한/배너/소리, IME/물리 키보드/VoiceOver, 다중 모니터 실기기 확인과 설치는 남은 단계입니다.
+
+UI 복원 후 각 호스트 3회 비교에서 네이티브 번들은 Tauri보다 30.2%, 커널 청구 메모리 중앙값은 숨김 52.4%/표시 54.6% 작았습니다. [재측정 조건과 한계](swift-native-migration.md#기존-ui-복원-후-재측정)를 함께 봅니다.
+
+## 같은 크기의 실제 패키지 화면
+
+모두 합성 계정이며 500×400 논리 크기입니다. 원본 2배율 캡처는 같은 크기로 축소했습니다. 시각의 경과와 네이티브 포커스 링, 글꼴 rasterization 차이가 있어 픽셀 동일성 검사를 통과했다는 뜻은 아닙니다. 업무는 양쪽 모두 활동을 접은 상태로 맞췄습니다. Tauri 참조 패키지는 기존 UI에 macOS 알림 플러그인 초기화 수정이 들어간 보존본이며, 아래 자원 비교에는 별도로 보존한 동일 Rust 서비스의 기준 패키지를 사용합니다.
+
+| 화면 | Tauri 기준 | Swift 네이티브 |
+| --- | --- | --- |
+| 알림 | ![Tauri 합성 알림](images/tauri-parity-inbox.png) | ![Swift 합성 알림](images/swift-native-parity-inbox.png) |
+| 업무 | ![Tauri 합성 업무](images/tauri-parity-work.png) | ![Swift 합성 업무](images/swift-native-parity-work.png) |
+| 계정 | ![Tauri 합성 계정](images/tauri-parity-accounts.png) | ![Swift 합성 계정](images/swift-native-parity-accounts.png) |
+| 설정 | ![Tauri 합성 설정](images/tauri-parity-settings.png) | ![Swift 합성 설정](images/swift-native-parity-settings.png) |
+| 계정 연결 | ![Tauri 합성 계정 연결](images/tauri-parity-account-dialog.png) | ![Swift 합성 계정 연결](images/swift-native-parity-account-dialog.png) |
+
+펼친 묶음과 입력 화면도 보존합니다.
+
+![Swift 합성 묶음 알림](images/swift-native-parity-bundle.png)
+![Swift 합성 규칙 폼](images/swift-native-parity-rule-form.png)
+![Swift 합성 검색](images/swift-native-parity-search.png)
+![Swift 합성 제품 필터](images/swift-native-parity-filters.png)

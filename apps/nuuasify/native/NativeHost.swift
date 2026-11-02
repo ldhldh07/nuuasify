@@ -142,10 +142,14 @@ private final class MenuPanel: NSPanel {
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.hidesOnDeactivate = false
     panel.isMovable = false
-    panel.onCancel = { [weak self] in self?.hide() }
+    panel.onCancel = { [weak self] in
+      if self?.dialogOpen == true {
+        NotificationCenter.default.post(name: .nativeCancelDialog, object: nil)
+      } else { self?.hide() }
+    }
     let hosting = NSHostingView(rootView: RootView(store: store))
     hosting.wantsLayer = true
-    hosting.layer?.cornerRadius = 16
+    hosting.layer?.cornerRadius = 9
     hosting.layer?.masksToBounds = true
     panel.contentView = hosting
     panel.setContentSize(NSSize(width: 500, height: 400))
@@ -518,6 +522,22 @@ private final class MenuPanel: NSPanel {
             try capture(output.appendingPathComponent(name))
             results.append(["method": method, "capture": name])
             continue
+          } else if method == "native-demo-fixture", let fixture = args.first {
+            store?.startDemo(NativeDemoContent(snapshot: fixture, boards: [:]))
+            store?.setInboxMode(false)
+            store?.collapsedProducts = []
+            if let store {
+              store.expandedBundleIDs = Set(bundleInbox(store.notifications).filter { $0.items.count > 1 }.map(\.id))
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
+          } else if method == "native-presentation" {
+            let action = args.first?.string ?? ""
+            if action == "cancel-dialog" {
+              NotificationCenter.default.post(name: .nativeCancelDialog, object: nil)
+            } else {
+              NotificationCenter.default.post(name: .nativePresentation, object: action)
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
           } else if method == "native-wait" {
             let milliseconds = min(
               max((args.first?.foundationValue as? NSNumber)?.intValue ?? 0, 0), 10000)

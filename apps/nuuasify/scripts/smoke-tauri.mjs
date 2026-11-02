@@ -118,6 +118,13 @@ async function rendererChecks({ verifyNotification = false } = {}) {
     const recovered = await api.getState();
     check(recovered.notifications.some(item => item.id === "sample-comment" && item.url === comment.url && item.read === comment.read), "Other account state changed during retry");
     checks.retrySuccessAndAccountIsolation = true;
+    await capture("tauri-accounts.png");
+    click('[data-action="connect"]');
+    await wait(() => $("#accountDialog").open, "account connection dialog");
+    await capture("tauri-account-dialog.png");
+    click("#cancelDialogButton");
+    click('[data-view="filters"]');
+    await capture("tauri-filters.png");
     click('[data-view="inbox"]');
     await wait(() => $('[data-item-id="sample-todo"]'), "GitLab inbox row");
     for (const button of document.querySelectorAll('[data-group][aria-expanded="false"]')) button.click();
@@ -131,6 +138,7 @@ async function rendererChecks({ verifyNotification = false } = {}) {
     stage = "rule editor preview and save";
     click('[data-view="settings"]');
     await wait(() => $('[data-action="toggle-comment-rules"]'), "settings view");
+    await capture("tauri-settings-initial.png");
     check(!$(".exit-ghost"), "Inbox animations outlived the inbox view");
     click('[data-action="toggle-comment-rules"]');
     await wait(() => $("#commentRulePanel") && !$("#commentRulePanel").hidden, "rule editor");
@@ -236,6 +244,7 @@ async function rendererChecks({ verifyNotification = false } = {}) {
     click('[data-view="work"]');
     await wait(() => $(".work-card")?.textContent.includes("합성 Tauri 마이그레이션 검증"), "work card rendering");
     check(!$(".exit-ghost"), "Inbox animations leaked into the work view");
+    await capture("tauri-work-collapsed.png");
     click("[data-work-expand]");
     await wait(() => $(".work-timeline") && $(".work-timeline").getAttribute("aria-busy") === "false", "ticket context timeline");
     check(!$(".timeline-warning"), "Synthetic context returned a timeline error");

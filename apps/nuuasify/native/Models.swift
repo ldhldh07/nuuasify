@@ -79,12 +79,13 @@ public enum JSONValue: Codable, Sendable, Equatable {
 }
 
 enum AppPage: String, CaseIterable, Identifiable {
-  case inbox, work, accounts, settings
+  case inbox, work, filters, accounts, settings
   var id: String { rawValue }
   var title: String {
     switch self {
     case .inbox: return "알림"
     case .work: return "업무"
+    case .filters: return "필터"
     case .accounts: return "계정"
     case .settings: return "설정"
     }
@@ -93,6 +94,7 @@ enum AppPage: String, CaseIterable, Identifiable {
     switch self {
     case .inbox: return "tray"
     case .work: return "checklist"
+    case .filters: return "line.3.horizontal.decrease"
     case .accounts: return "person.crop.circle"
     case .settings: return "gearshape"
     }
@@ -109,6 +111,9 @@ struct ConnectedAccount: Identifiable {
   var syncing: Bool { raw["syncing"].bool }
   var hasOlder: Bool { raw["hasOlder"].bool }
 }
+enum InboxPresentationStatus { case loading, welcome, ready, error, empty }
+enum ConnectionDotStatus { case neutral, connected, error }
+
 struct InboxNotification: Identifiable {
   let raw: JSONValue
   var id: String { accountID + ":" + raw["id"].string }
@@ -120,6 +125,22 @@ struct InboxNotification: Identifiable {
   var isRead: Bool { raw["read"].bool }
   var url: String { raw["url"].string }
   var timestamp: String { raw["timestamp"].string }
+  var eventLabel: String {
+    guard product == "gitlab" else { return "" }
+    return Self.gitlabEventLabels[raw["eventType"].string] ?? "GitLab 알림"
+  }
+  private static let gitlabEventLabels = [
+    "assigned": "담당 지정", "mentioned": "멘션", "directly_addressed": "직접 멘션",
+    "review_requested": "리뷰 요청", "review_submitted": "리뷰 제출",
+    "approval_required": "승인 필요", "added_approver": "승인자 지정",
+    "build_failed": "빌드 실패", "unmergeable": "병합 불가", "marked": "할 일 추가",
+    "merge_train_removed": "병합 대기열 제외", "member_access_requested": "접근 권한 요청",
+    "okr_checkin_requested": "목표 체크인 요청", "ssh_key_expired": "SSH 키 만료",
+    "ssh_key_expiring_soon": "SSH 키 만료 예정", "duo_pro_access_granted": "Duo Pro 권한 부여",
+    "duo_enterprise_access_granted": "Duo Enterprise 권한 부여",
+    "duo_core_access_granted": "Duo Core 권한 부여", "duo_workflow_input_required": "Duo 입력 필요",
+    "transfer_failed": "이전 실패",
+  ]
   var destination: String {
     let event = [raw["eventType"].string, raw["category"].string, title].joined(separator: " ")
     guard product == "confluence",
@@ -193,11 +214,18 @@ struct CommentRuleDraft: Identifiable {
 }
 
 @MainActor public final class AppStore: ObservableObject {
+  private struct ReadIntent {
+    let sequence: Int
+    let isRead: Bool
+    var startedAtRevision: Int?
+    var requestSucceeded = false
+  }
   public typealias Request = @Sendable (String, [JSONValue]) async throws -> JSONValue
   private let request: Request
   let openURL: (String, Bool) -> Void
   public var onSnapshot: ((JSONValue) -> Void)?
   @Published public private(set) var snapshot: JSONValue = .object([:])
+  @Published var demo: NativeDemoContent?
   @Published var page: AppPage = .inbox
   @Published var query = ""
   @Published var unreadOnly = true
@@ -206,6 +234,7 @@ struct CommentRuleDraft: Identifiable {
   @Published var collapsedProducts: Set<String> = []
   @Published var inboxNavigationRevision = 0
   @Published var product = "all"
+  @Published var selectedProducts: Set<String> = []
   @Published var accountFilter = "all"
   @Published var error = ""
   @Published var message = ""
@@ -234,37 +263,96 @@ struct CommentRuleDraft: Identifiable {
   private var contextRecency: [String] = []
   private var readQueue: Task<Void, Never>?
   private var readSequence = 0
+  private var activeReadSequences: Set<Int> = []
+  @Published private var pendingReads: [String: ReadIntent] = [:]
   public init(request: @escaping Request, openURL: @escaping (String, Bool) -> Void) {
     self.request = request
     self.openURL = openURL
   }
-  var accounts: [ConnectedAccount] { snapshot["accounts"].array.map(ConnectedAccount.init) }
+  var isDemo: Bool { demo != nil }
+  var connectedAccounts: [ConnectedAccount] { snapshot["accounts"].array.map(ConnectedAccount.init) }
+  var accounts: [ConnectedAccount] { (demo?.snapshot ?? snapshot)["accounts"].array.map(ConnectedAccount.init) }
   var notifications: [InboxNotification] {
-    snapshot["notifications"].array.map(InboxNotification.init)
+    (demo?.snapshot ?? snapshot)["notifications"].array.map { raw in
+      let item = InboxNotification(raw: raw)
+      guard !isDemo, let intent = pendingReads[item.id] else { return item }
+      var projection = raw.object
+      projection["read"] = .bool(intent.isRead)
+      return InboxNotification(raw: .object(projection))
+    }
   }
   var settings: JSONValue { snapshot["settings"] }
-  var online: Bool { snapshot["online"] != .bool(false) }
+  var online: Bool { (demo?.snapshot ?? snapshot)["online"] != .bool(false) }
   var unreadCount: Int { notifications.filter { !$0.isRead }.count }
+  var isInitialInboxLoading: Bool {
+    !isDemo && (!loaded || (online && accounts.contains { !hasSynced($0) && $0.error.isEmpty }))
+  }
+  var hasInboxFilters: Bool {
+    !query.isEmpty || !selectedProducts.isEmpty || product != "all" || accountFilter != "all"
+  }
+  var inboxPresentationStatus: InboxPresentationStatus {
+    if accounts.isEmpty { return isInitialInboxLoading ? .loading : .welcome }
+    if !visibleNotifications.isEmpty { return .ready }
+    if accounts.contains(where: { !$0.error.isEmpty }) { return .error }
+    return isInitialInboxLoading ? .loading : .empty
+  }
+  var connectionDotStatus: ConnectionDotStatus {
+    if !isDemo && !accounts.isEmpty && online
+      && accounts.allSatisfy({ hasSynced($0) && $0.error.isEmpty }) { return .connected }
+    return !online || accounts.contains(where: { !$0.error.isEmpty }) ? .error : .neutral
+  }
+  private func hasSynced(_ account: ConnectedAccount) -> Bool {
+    let timestamp = account.raw["lastSyncAt"].string
+    return !timestamp.isEmpty && timestamp != "0"
+  }
+  var olderAccounts: [ConnectedAccount] {
+    accounts.filter { account in
+      account.hasOlder && (selectedProducts.isEmpty || selectedProducts.contains { product in
+        account.provider == "gitlab" ? product == "gitlab" : product != "gitlab"
+      })
+    }
+  }
   var visibleNotifications: [InboxNotification] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     return notifications.filter { item in
       (!unreadOnly || !item.isRead) && (product == "all" || item.product == product)
+        && (selectedProducts.isEmpty || selectedProducts.contains(item.product))
         && (accountFilter == "all" || item.accountID == accountFilter)
         && (needle.isEmpty
           || [
-            item.title, item.description, item.raw["subjectTitle"].string,
-            item.raw["project"].string,
+            item.eventLabel, item.title, item.description, productName(item.product), item.url,
           ].joined(separator: " ").localizedCaseInsensitiveContains(needle))
     }
   }
-  var cards: [WorkCard] { board["cards"].array.map(WorkCard.init) }
+  var displayedWork: JSONValue { demo?.snapshot["work"] ?? work }
+  var displayedBoard: JSONValue { demo?.board(mode: workMode, query: query) ?? board }
+  var cards: [WorkCard] { displayedBoard["cards"].array.map(WorkCard.init) }
+  func startDemo(_ content: NativeDemoContent? = NativeDemoContent.bundled()) {
+    guard let content else {
+      message = "샘플 알림을 불러오지 못했어요."
+      return
+    }
+    demo = content
+    page = .inbox
+    setInboxMode(true, reset: true)
+    Task { _ = try? await request("inbox-selected", [.bool(false)]) }
+  }
+  func endDemo() {
+    demo = nil
+    setInboxMode(true, reset: true)
+    query = ""
+    selectedProducts = []
+    product = "all"
+    accountFilter = "all"
+    Task { _ = try? await request("inbox-selected", [.bool(page == .inbox)]) }
+  }
   public func start() async {
     let hydrationRevision = snapshotRevision
     do {
       let initial = try await request("state", [])
       if snapshotRevision == hydrationRevision { applySnapshot(initial) }
       loaded = true
-      _ = try await request("inbox-selected", [.bool(page == .inbox)])
+      _ = try await request("inbox-selected", [.bool(page == .inbox && !isDemo)])
       _ = try await request("ready", [])
     } catch {
       self.error = error.localizedDescription
@@ -282,13 +370,13 @@ struct CommentRuleDraft: Identifiable {
     case "navigation":
       let targets = frame["value"]["targets"].array
       let selected = targets.compactMap { target in
-        notifications.first {
+        snapshot["notifications"].array.map(InboxNotification.init).first {
           target["id"] == $0.serviceID && target["accountId"].string == $0.accountID
         }
       }.first
       navigateToUnreadInbox()
       if let item = selected {
-        unreadOnly = false
+        setInboxMode(false)
         focusedNotificationID = item.id
         collapsedProducts.remove(item.product)
         if let bundle = bundleInbox(notifications).first(where: {
@@ -311,29 +399,40 @@ struct CommentRuleDraft: Identifiable {
     }
   }
   public func navigateToUnreadInbox() {
+    demo = nil
     selectPage(.inbox)
-    unreadOnly = true
+    setInboxMode(true, reset: true)
     query = ""
     product = "all"
+    selectedProducts = []
     accountFilter = "all"
+  }
+  func setInboxMode(_ unreadOnly: Bool, reset: Bool = false) {
+    guard reset || self.unreadOnly != unreadOnly else { return }
+    self.unreadOnly = unreadOnly
+    collapsedProducts = unreadOnly ? [] : ["jira", "gitlab", "confluence"]
     focusedNotificationID = nil
   }
   // After hydration, only the ordered Rust event stream replaces server state.
   private func applySnapshot(_ value: JSONValue) {
     guard case .array = value["accounts"], case .array = value["notifications"] else { return }
-    if Set(accounts.map(\.id)) != Set(value["accounts"].array.map { $0["id"].string }) {
+    if Set(connectedAccounts.map(\.id)) != Set(value["accounts"].array.map { $0["id"].string }) {
       accountGeneration += 1
       contexts = [:]
       contextErrors = [:]
       contextRecency = []
       expandedContextIDs = []
+      pendingReads = [:]
+      activeReadSequences = []
+      busy.remove("read")
     }
     snapshotRevision += 1
     boardGeneration += 1
     snapshot = value
+    retireAcknowledgedReadIntents()
     loaded = true
     onSnapshot?(value)
-    if page == .work { Task { await loadBoard() } }
+    if page == .work && !isDemo { Task { await loadBoard() } }
   }
   @discardableResult func perform(_ method: String, _ input: JSONValue? = nil, key: String? = nil)
     async -> JSONValue?
@@ -349,16 +448,22 @@ struct CommentRuleDraft: Identifiable {
   }
   func selectPage(_ next: AppPage) {
     page = next
-    query = ""
+    focusedNotificationID = nil
+    guard !isDemo else { return }
     Task {
       _ = try? await request("inbox-selected", [.bool(next == .inbox)])
       if next == .work { await refreshWork() }
     }
   }
   func refresh() async {
+    guard !isDemo else {
+      message = "데모에서는 자동으로 샘플을 갱신하지 않아요."
+      return
+    }
     if page == .work { await refreshWork() } else { _ = await perform("refresh") }
   }
   func refreshWork() async {
+    guard !isDemo else { return }
     let initialWorkRevision = workRevision
     if let result = await perform("work", .bool(true)) {
       if work.isNull && workRevision == initialWorkRevision { work = result }
@@ -369,6 +474,7 @@ struct CommentRuleDraft: Identifiable {
     }
   }
   func loadBoard() async {
+    guard !isDemo else { return }
     boardGeneration += 1
     let generation = boardGeneration
     do {
@@ -376,7 +482,7 @@ struct CommentRuleDraft: Identifiable {
         "workboard", [.object(["mode": .string(workMode), "query": .string(query)])])
       if generation == boardGeneration {
         board = result
-        let visibleIDs = Set(cards.map(\.id))
+        let visibleIDs = Set(result["cards"].array.map { $0["id"].string })
         contexts = contexts.filter { visibleIDs.contains($0.key) }
         contextErrors = contextErrors.filter { visibleIDs.contains($0.key) }
         contextRecency.removeAll { !visibleIDs.contains($0) }
@@ -385,30 +491,55 @@ struct CommentRuleDraft: Identifiable {
     } catch { if generation == boardGeneration { self.error = error.localizedDescription } }
   }
   func markRead(_ items: [InboxNotification], read: Bool) async {
+    if isDemo {
+      demo?.markRead(items: items, read: read)
+      return
+    }
+    guard !items.isEmpty else { return }
     let generation = accountGeneration
     readSequence += 1
     let sequence = readSequence
+    var intents = pendingReads
+    for item in items { intents[item.id] = ReadIntent(sequence: sequence, isRead: read) }
+    pendingReads = intents
+    activeReadSequences.insert(sequence)
+    busy.insert("read")
     let previous = readQueue
     let task = Task { @MainActor [weak self] in
       await previous?.value
       guard let self = self, generation == self.accountGeneration else { return }
-      self.busy.insert("read")
-      defer { self.busy.remove("read") }
+      defer {
+        self.activeReadSequences.remove(sequence)
+        if self.activeReadSequences.isEmpty { self.busy.remove("read") }
+      }
       for account in Set(items.map(\.accountID)) {
-        let ids = items.filter { $0.accountID == account }.map(\.serviceID)
-        for offset in stride(from: 0, to: ids.count, by: 1000) {
+        let accountItems = items.filter { $0.accountID == account }
+        for offset in stride(from: 0, to: accountItems.count, by: 1000) {
           guard generation == self.accountGeneration else { return }
+          let batch = Array(accountItems[offset..<min(offset + 1000, accountItems.count)])
+          let keys = batch.map(\.id)
+          var intents = self.pendingReads
+          for key in keys where intents[key]?.sequence == sequence {
+            intents[key]?.startedAtRevision = self.snapshotRevision
+          }
+          self.pendingReads = intents
           do {
             _ = try await self.request(
               "read",
               [
                 .object([
                   "accountId": .string(account),
-                  "ids": .array(Array(ids[offset..<min(offset + 1000, ids.count)])),
+                  "ids": .array(batch.map(\.serviceID)),
                   "read": .bool(read),
                 ])
               ])
-          } catch { self.error = error.localizedDescription }
+            guard generation == self.accountGeneration else { return }
+            self.completeReadIntent(keys, sequence: sequence, succeeded: true)
+          } catch {
+            guard generation == self.accountGeneration else { return }
+            self.completeReadIntent(keys, sequence: sequence, succeeded: false)
+            self.error = error.localizedDescription
+          }
         }
       }
     }
@@ -416,7 +547,37 @@ struct CommentRuleDraft: Identifiable {
     await task.value
     if sequence == readSequence { readQueue = nil }
   }
+  private func completeReadIntent(_ keys: [String], sequence: Int, succeeded: Bool) {
+    var intents = pendingReads
+    for key in keys where intents[key]?.sequence == sequence {
+      if succeeded { intents[key]?.requestSucceeded = true }
+      else { intents[key] = nil }
+    }
+    pendingReads = intents
+    retireAcknowledgedReadIntents()
+  }
+  private func retireAcknowledgedReadIntents() {
+    guard !pendingReads.isEmpty else { return }
+    let authoritativeReads = snapshot["notifications"].array.reduce(into: [String: Bool]()) {
+      let item = InboxNotification(raw: $1)
+      $0[item.id] = item.isRead
+    }
+    // FFI events are polled independently of request completion. Keep successful
+    // intents until a later ordered snapshot acknowledges them, avoiding flicker.
+    pendingReads = pendingReads.filter { key, intent in
+      guard intent.requestSucceeded, let started = intent.startedAtRevision,
+        snapshotRevision > started else { return true }
+      return authoritativeReads[key].map { $0 != intent.isRead } ?? false
+    }
+  }
   func open(_ item: InboxNotification, original: Bool = false, background: Bool = false) async {
+    if let demo {
+      message = "샘플 알림이에요. 계정을 연결하면 원래 문서나 이슈를 열 수 있어요."
+      if demo.snapshot["settings"]["markAsReadOnOpen"].bool && !item.isRead {
+        await markRead([item], read: true)
+      }
+      return
+    }
     let target = original ? item.url : item.destination
     guard !target.isEmpty else {
       error = "이 알림에는 열 수 있는 링크가 없어요."
@@ -431,32 +592,49 @@ struct CommentRuleDraft: Identifiable {
   }
   func handleInboxKey(_ key: String, background: Bool) -> Bool {
     guard page == .inbox else { return false }
-    let items = inboxRows(
+    let rows = inboxRows(
       notifications: visibleNotifications, accounts: accounts,
       collapsedProducts: collapsedProducts, expandedBundleIDs: expandedBundleIDs
-    ).compactMap { row -> InboxNotification? in
-      if case .notification(let item) = row { return item }
-      return nil
+    ).filter { row in
+      switch row {
+      case .notification, .bundleHeader: return true
+      case .productHeader, .accountHeader: return false
+      }
     }
-    guard !items.isEmpty else { return false }
-    let current = items.firstIndex { $0.id == focusedNotificationID }
+    guard !rows.isEmpty else { return false }
+    let current = rows.firstIndex { $0.id == focusedNotificationID }
     if key == "j" || key == "down" || key == "k" || key == "up" {
       let next: Int
       if let index = current {
-        next = min(max(index + ((key == "j" || key == "down") ? 1 : -1), 0), items.count - 1)
+        next = min(max(index + ((key == "j" || key == "down") ? 1 : -1), 0), rows.count - 1)
       } else {
         next = 0
       }
-      focusedNotificationID = items[next].id
+      focusedNotificationID = rows[next].id
       return true
     }
     guard let index = current else { return false }
     if key == "enter" {
-      Task { await open(items[index], background: background) }
+      switch rows[index] {
+      case .bundleHeader(let bundle):
+        if expandedBundleIDs.contains(bundle.id) {
+          expandedBundleIDs.remove(bundle.id)
+        } else {
+          expandedBundleIDs.insert(bundle.id)
+        }
+      case .notification(let item): Task { await open(item, background: background) }
+      default: return false
+      }
       return true
     }
     if key == "e" {
-      Task { await markRead([items[index]], read: true) }
+      let items: [InboxNotification]
+      switch rows[index] {
+      case .bundleHeader(let bundle): items = bundle.items
+      case .notification(let item): items = [item]
+      default: return false
+      }
+      Task { await markRead(items, read: true) }
       return true
     }
     return false
@@ -478,6 +656,7 @@ struct CommentRuleDraft: Identifiable {
     return result.array.map(CommentRuleDraft.init)
   }
   func loadContext(_ card: WorkCard, refresh: Bool = false) async {
+    guard !isDemo else { return }
     guard !card.key.isEmpty else { return }
     let operation = "context-" + card.id
     guard !busy.contains(operation) else { return }
@@ -547,6 +726,22 @@ struct InboxBundle: Identifiable {
     items.count > 1 ? "bundle:" + (items.last?.id ?? identity) : (items.first?.id ?? identity)
   }
   var isRead: Bool { items.allSatisfy(\.isRead) }
+  var timestamp: String { items.first?.timestamp ?? "" }
+  var description: String {
+    guard let newest = items.first else { return "" }
+    let actor = newest.raw["actorName"].string
+    if newest.product == "confluence" {
+      let space = URL(string: newest.url)?.path.components(separatedBy: "/").dropFirst(3).first ?? ""
+      var pages: [String] = []
+      for item in items {
+        let title = item.raw["subjectTitle"].string
+        if !title.isEmpty && !pages.contains(title) { pages.append(title) }
+      }
+      return "\(space), \(pages.isEmpty ? "각 페이지를 펼쳐서 확인하세요" : pages.joined(separator: ", "))"
+    }
+    let subject = newest.raw["subjectTitle"].string
+    return "\(actor), \(subject.isEmpty ? "연속된 댓글 알림" : subject)"
+  }
   var title: String {
     guard let newest = items.first else { return "" }
     if newest.product == "confluence" {
