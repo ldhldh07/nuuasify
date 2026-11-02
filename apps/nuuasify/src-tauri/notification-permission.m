@@ -2,6 +2,25 @@
 #import <UserNotifications/UserNotifications.h>
 #import <WebKit/WebKit.h>
 
+bool nuuasify_tray_geometry(const void *pointer, double *geometry) {
+  if (![NSThread isMainThread] || !pointer || !geometry) return false;
+  NSStatusItem *item = (__bridge NSStatusItem *)pointer;
+  NSWindow *window = item.button.window;
+  NSScreen *screen = window.screen;
+  NSScreen *primary = NSScreen.screens.firstObject;
+  if (!window || !screen || !primary) return false;
+  NSRect frame = window.frame;
+  NSRect work = screen.visibleFrame;
+  if (NSIsEmptyRect(frame) || NSIsEmptyRect(work)) return false;
+  double top = NSMaxY(primary.frame);
+  double values[8] = {
+    NSMinX(frame), top - NSMaxY(frame), NSWidth(frame), NSHeight(frame),
+    NSMinX(work), top - NSMaxY(work), NSWidth(work), NSHeight(work)
+  };
+  for (int i = 0; i < 8; i++) geometry[i] = values[i];
+  return true;
+}
+
 void nuuasify_configure_window(void *pointer) {
   NSWindow *window = (__bridge NSWindow *)pointer;
   window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;

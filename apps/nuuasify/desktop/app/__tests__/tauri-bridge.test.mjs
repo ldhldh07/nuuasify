@@ -55,3 +55,17 @@ test("native command errors preserve the renderer Error.message contract", async
     api.dispose();
   }
 });
+
+
+test("external links keep foreground defaults and forward semantic background options", async () => {
+  const requests = [];
+  const api = await createTauriBridge({ event: { listen: async () => () => {} },
+    core: { invoke: async (_command, request) => requests.push(request) } });
+  await api.openExternal("https://example.test/plain");
+  await api.openExternal("https://example.test/background", { background: true });
+  assert.deepEqual(requests, [
+    { method: "open", args: ["https://example.test/plain", { background: false }] },
+    { method: "open", args: ["https://example.test/background", { background: true }] },
+  ]);
+  api.dispose();
+});

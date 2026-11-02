@@ -37,12 +37,12 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     else if (workReferences) work.toggleReferences(workReferences);
     else if (workExpand) work.toggleTimeline(workExpand);
     else if (timelineRetry) void work.loadTimeline(timelineRetry, true);
-    else if (workUrl) void work.open(workUrl);
+    else if (workUrl) void work.open(workUrl, { background: event.metaKey === true });
     else if (group) notifications.toggleGroup(group);
     else if (bundle) notifications.toggleBundle(account, bundle);
     else if (bundleRead) void notifications.markBundleRead(account, bundleRead);
     else if (read) void notifications.toggleRead(account, read);
-    else if (open) void notifications.open(account, open, { original: button.dataset.openOriginal === "true" });
+    else if (open) void notifications.open(account, open, { original: button.dataset.openOriginal === "true", background: event.metaKey === true });
     else if (remove) void accounts.remove(remove);
     else if (action === "connect") accounts.open();
     else if (action === "demo") session.enterDemo();
@@ -101,6 +101,11 @@ export function bindAppEvents({ document, api, store, session, notifications, wo
     if ($("#accountDialog").open) return;
     if (handleSegmentedKeydown(event)) return;
     if (event.key === "Escape") { api?.hide(); return; }
+    if (event.key === "Enter" && event.metaKey && event.target.matches("a[data-open], a[data-work-url]")) {
+      event.preventDefault();
+      if (!event.repeat) handleContentClick(event);
+      return;
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName) || store.getState().view !== "inbox") return;
     const key = event.key.toLowerCase();
     if (key === "e") void notifications.markFocusedRead();

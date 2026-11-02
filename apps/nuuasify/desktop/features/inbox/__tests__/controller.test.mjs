@@ -177,3 +177,24 @@ test("old account requests cannot clear a reconnected account's latest intent", 
   assert.equal(store.getState().pendingReads.size, 0);
   assert.equal(shownRead(store), true);
 });
+
+
+test("background history and original links preserve read-on-open ordering and failed opens never read", async () => {
+  const calls = [];
+  let fail = false;
+  const { store, controller } = setup({
+    openExternal: async (...args) => { calls.push(["open", ...args]); if (fail) throw Error("failed"); },
+    markRead: async (...args) => { calls.push(["read", ...args]); return store.getState().live; },
+  });
+  const url = "https://team.atlassian.net/wiki/spaces/OBT/pages/123/Example";
+  store.applyServerSnapshot({ notifications: [{ ...notification, product: "confluence", title: "Writer님이 페이지를 업데이트했습니다", url }], settings: { markAsReadOnOpen: true } });
+  await controller.open("a", "1", { background: true });
+  await controller.open("a", "1", { original: true, background: true });
+  assert.deepEqual(calls, [
+    ["open", "https://team.atlassian.net/wiki/spaces/OBT/history/123/Example", { background: true }],
+    ["read", "a", ["1"], true], ["open", url, { background: true }], ["read", "a", ["1"], true],
+  ]);
+  fail = true;
+  await controller.open("a", "1", { background: true });
+  assert.equal(calls.filter(([action]) => action === "read").length, 2);
+});
