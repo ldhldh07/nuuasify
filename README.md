@@ -17,7 +17,7 @@ Jira, Confluence, GitLab의 알림과 업무를 한곳에 모으는 개인용 ma
 
 ## 시작하기
 
-검증 환경은 macOS와 Node.js 22, Electron 44.9.0입니다.
+macOS 12 이상에서 Tauri 2와 WKWebView로 실행합니다. 화면은 Safari 16.4 이상에 해당하는 WebKit이 필요하므로 macOS와 Safari 업데이트를 적용해야 합니다. 개발에는 Node.js 22, Rust stable, Xcode Command Line Tools가 필요합니다. 설치 앱에는 동기화 서비스용 Node를 포함하므로 별도 Node 설치가 필요하지 않습니다.
 
 ```sh
 cd apps/nuuasify
@@ -65,8 +65,8 @@ PR마다 GitHub Actions가 main과 합쳐진 코드에서 다음을 검사합니
 
 - PR 브랜치와 제목 형식 및 type 일치 검사
 - Node.js 22에서 JavaScript 문법 검사와 `npm test`
-- macOS에서 네이티브 모듈을 포함한 arm64 앱 패키징과 임시 서명 검증
+- macOS에서 Rust 테스트·포맷·Clippy, Tauri 앱 패키징과 임시 서명 검증
 
 CI 결과는 PR의 Checks에서 확인합니다. 현재 필수 통과 조건으로 강제하지는 않습니다. 충돌이 있는 PR은 GitHub에서 먼저 해결해야 하며, CI 성공이 동작이나 요구사항 전체를 보장하지는 않습니다.
 
-실제 계정 연결, macOS 알림 권한, 키체인과 창 포커스는 로컬에서 확인합니다. `NUUASIFY_SMOKE_UI_ONLY=1 npm run smoke`로 합성 데이터 화면 검사를 실행할 수 있습니다. CI에서는 앱 설치, 공증, 릴리스 게시를 하지 않습니다. 버전 변경과 DMG 배포는 기능 PR과 별도로 처리합니다.
+실제 계정 연결, macOS 알림 권한, 키체인과 창 포커스는 설치한 Mac에서 확인합니다. `npm run pack:local` 후 `npm run smoke`로 실제 WKWebView와 CLI를 합성 계정으로 검사할 수 있습니다. CI에서는 앱 설치, 공증, 릴리스 게시를 하지 않습니다. 버전 변경과 DMG 배포는 기능 PR과 별도로 처리합니다.

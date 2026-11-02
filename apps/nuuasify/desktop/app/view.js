@@ -1,7 +1,7 @@
 import { disclosureScrollDelta } from "../shared/ui/disclosure-scroll.js";
 import { icon } from "../shared/ui/icons.js";
 import { renderInbox } from "../features/inbox/view.js";
-import { captureInboxLayout, animateInboxExits } from "../features/inbox/exit-animation.js";
+import { captureInboxLayout, animateInboxExits, clearInboxExits } from "../features/inbox/exit-animation.js";
 import { renderWorkboard } from "../features/work/view.js";
 import { renderSettings } from "../features/settings/view.js";
 import { renderAccounts } from "../features/accounts/view.js";
@@ -120,6 +120,7 @@ class AppView {
     const drafts = [...$("#content").querySelectorAll("input[data-preserve-draft], select[data-preserve-draft], textarea[data-preserve-draft], details[data-preserve-draft]")].map(element => ({ id: element.id, key: element.dataset.draftKey, value: element.value, checked: element.checked, open: element.open, height: element.style.height }));
     const scrollTop = $("#content").scrollTop;
     const nextPageMarkup = PAGE_VIEWS[model.page.kind](model.page.model);
+    if (model.page.kind !== this.#pageKind) clearInboxExits($("#content"));
     const isInboxUpdate = model.page.kind === "inbox" && this.#pageKind === "inbox" && nextPageMarkup !== this.#pageMarkup;
     const previousLayout = isInboxUpdate ? captureInboxLayout($("#content")) : null;
     if (nextPageMarkup !== this.#pageMarkup || model.page.kind === "settings") { $("#content").innerHTML = nextPageMarkup; this.#pageMarkup = nextPageMarkup; }
@@ -178,6 +179,6 @@ class AppView {
     row?.querySelector(".open-notification")?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "nearest" });
   };
-  dispose() { clearTimeout(this.#toastTimer); }
+  dispose() { clearTimeout(this.#toastTimer); clearInboxExits(this.#document.querySelector("#content")); }
 }
 export const createAppView = document => new AppView(document);

@@ -20,7 +20,7 @@
 }
 body {
   margin: 0;
-  overflow: hidden;
+  overflow: clip;
   user-select: none;
 }
 button,
@@ -58,7 +58,7 @@ summary:focus-visible {
 .app-shell {
   display: flex;
   height: 100vh;
-  overflow: hidden;
+  overflow: clip;
   border-radius: 9px;
 }
 .sidebar {

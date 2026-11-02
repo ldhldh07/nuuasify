@@ -28,21 +28,24 @@ export CSC_NAME='Developer ID Application: YOUR ORGANIZATION (TEAMID)'
 export APPLE_KEYCHAIN_PROFILE='nuuasify-notary'
 npm ci
 npm test
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run release
 ```
 
-`release`는 자격이 없거나 임시 서명으로 설정된 경우 빌드 전에 실패합니다. electron-builder 26의 설정을 사용해 hardened runtime + Developer ID 서명 + 공증을 수행하고 arm64/x64 DMG, ZIP을 만듭니다. 두 앱의 서명, 공증 티켓, Gatekeeper, 동봉 CLI를 검증하고 SHA256SUMS를 생성합니다. 업로드/공개는 자동으로 하지 않습니다.
+`release`는 자격이 없거나 임시 서명으로 설정된 경우 빌드 전에 실패합니다. Tauri가 arm64/x64 앱과 동봉 Node 실행 파일에 hardened runtime + Developer ID 서명을 적용합니다. 스크립트가 `CSC_NAME`을 Tauri의 `APPLE_SIGNING_IDENTITY`와 서명 설정으로 전달하며, 공증은 기존 `APPLE_KEYCHAIN_PROFILE`을 사용해 `notarytool`로 별도 수행합니다. 공증 결과가 `Accepted`인 경우에만 다음 단계로 진행합니다.
+
+먼저 앱의 공증 티켓을 staple하고 서명, Gatekeeper, 동봉 CLI/Node를 검증합니다. 그 앱으로 DMG와 ZIP을 만들며, DMG도 서명, 공증, staple 검사를 통과해야 합니다. 두 아키텍처가 모두 통과한 뒤 `dist/nuuasify-VERSION-{arm64,x64}.{dmg,zip}`과 SHA256SUMS를 생성합니다. 업로드/공개는 자동으로 하지 않습니다. `npm run pack:local`과 `npm run dist`는 이 릴리스 검증을 대신하지 않습니다.
 
 ```sh
-npm run release:check -- dist/mac-arm64/nuuasify.app
-npm run release:check -- dist/mac/nuuasify.app
+npm run release:check -- src-tauri/target/aarch64-apple-darwin/release/bundle/macos/nuuasify.app
+npm run release:check -- src-tauri/target/x86_64-apple-darwin/release/bundle/macos/nuuasify.app
 ```
 
 실제 공유 전에는 개발에 사용하지 않은 Mac에서 다운로드→설치→첫 실행→키체인 동의/임시 사용→CLI→업데이트를 확인합니다. Intel 빌드 생성과 실제 Intel Mac 실행 검증은 다릅니다. 회사의 별도 앱 허용 정책이 있다면 서명, 공증만으로 그 허용을 보장하지는 않습니다.
 
 ## 개인 데이터와 업데이트
 
-계정은 `~/Library/Application Support/nuuasify`에 있고 앱 번들 밖에 보관합니다. 이전 계정 파일은 최초 실행 때 암호문 그대로 새 경로에 복사하며 원본은 보존합니다. 기존 암호화 키, macOS 권한 식별자는 호환 설정으로 유지합니다. 업데이트 전 앱을 종료하고 같은 위치에서 앱 번들을 교체합니다. CLI 런처는 그 설치 경로를 재사용합니다. 설치 CLI는 이미 있는 다른 프로그램을 덮어쓰지 않습니다.
+계정은 `~/Library/Application Support/nuuasify`에 있고 앱 번들 밖에 보관합니다. 이전 계정 파일은 최초 실행 때 암호문 그대로 새 경로에 복사하며 원본은 보존합니다. 기존 암호화 키와 번들 ID를 유지하며, Rust 저장소 어댑터가 기존 Electron 암호화 형식을 읽고 씁니다. 새 서명의 앱이 키체인 접근 동의를 다시 요청할 수 있고, 이 승인과 실제 계정 동기화는 설치한 Mac에서 확인해야 합니다. 키체인을 읽지 못했다고 기존 키나 계정 파일을 초기화하지 않습니다. 업데이트 전 앱을 종료하고 같은 위치에서 앱 번들을 교체합니다. CLI 런처는 그 설치 경로를 재사용합니다. 설치 CLI는 이미 있는 다른 프로그램을 덮어쓰지 않습니다.
 
 배포 빌드에 계정 파일, `.env`, 인증서/개인 키, 캡처, 사내 실제 데이터나 로컬 workflow를 넣지 않습니다. 앱 패키지는 명시된 소스/정적 자원/CLI/설치 스크립트/서드파티 고지만 포함합니다.
 

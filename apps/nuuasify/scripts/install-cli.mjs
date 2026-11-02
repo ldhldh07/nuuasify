@@ -12,7 +12,7 @@ export async function installCli({ appPath = "/Applications/nuuasify.app", binDi
   binDirectory = path.resolve(binDirectory);
   if ([appPath, binDirectory].some(value => /[\r\n\0]/.test(value))) throw new Error("지원하지 않는 설치 경로예요.");
   const executable = path.join(appPath, "Contents/MacOS/nuuasify");
-  const cli = path.join(appPath, "Contents/Resources/cli/nuuasify.mjs");
+  const cli = path.join(appPath, "Contents/Resources/service/cli/nuuasify.mjs");
   await fs.access(executable, fs.constants.X_OK);
   await fs.access(cli);
   await fs.mkdir(binDirectory, { recursive: true });
@@ -20,13 +20,15 @@ export async function installCli({ appPath = "/Applications/nuuasify.app", binDi
   try {
     const existing = await fs.lstat(destination);
     if (existing.isSymbolicLink()) {
-      if (await fs.realpath(destination).catch(() => null) !== await fs.realpath(cli))
+      const target = path.resolve(path.dirname(destination), await fs.readlink(destination));
+      const managedTargets = [cli, path.join(appPath, "Contents/Resources/cli/nuuasify.mjs")];
+      if (!managedTargets.includes(target) && await fs.realpath(destination).catch(() => null) !== await fs.realpath(cli))
         throw new Error("다른 nuuasify 명령이 이미 있어요. 기존 명령을 확인한 뒤 다시 설치해 주세요.");
     } else if (!existing.isFile() || !(await fs.readFile(destination, "utf8")).startsWith(`#!/bin/sh\n${MARKER}\n`)) {
       throw new Error("다른 nuuasify 명령이 이미 있어요. 기존 명령을 덮어쓰지 않습니다.");
     }
   } catch (error) { if (error.code !== "ENOENT") throw error; }
-  const launcher = `#!/bin/sh\n${MARKER}\n# Uses the runtime shipped in the signed app; no system Node is required.\nexec /usr/bin/env -u NODE_OPTIONS -u NODE_REPL_EXTERNAL_MODULE ELECTRON_RUN_AS_NODE=1 ${quote(executable)} ${quote(cli)} "$@"\n`;
+  const launcher = `#!/bin/sh\n${MARKER}\n# Uses the runtime shipped in the signed app; no system Node is required.\nexec /usr/bin/env -u NODE_OPTIONS -u NODE_REPL_EXTERNAL_MODULE -u ELECTRON_RUN_AS_NODE ${quote(executable)} --cli "$@"\n`;
   const temporary = `${destination}.${randomUUID()}.tmp`;
   try {
     await fs.writeFile(temporary, launcher, { mode: 0o755, flag: "wx" });
@@ -58,6 +60,6 @@ async function main(args) {
   }
   console.log(JSON.stringify({ ok: true, result: await installCli(options) }));
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => null) === fileURLToPath(import.meta.url)) {
   await main(process.argv.slice(2)).catch(error => { console.error(JSON.stringify({ ok: false, error: error.message })); process.exitCode = 1; });
 }
