@@ -31,7 +31,7 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/nuuasify/package-lock.json
-      - name: Install locked dependencies without downloading Electron
+      - name: Install locked dependencies
         run: npm ci --ignore-scripts
       - name: Check JavaScript syntax
         run: git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -n 1 node --check
@@ -41,7 +41,7 @@ jobs:
   macos-build:
     name: macOS app build
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/nuuasify
@@ -55,10 +55,21 @@ jobs:
           cache: npm
           cache-dependency-path: apps/nuuasify/package-lock.json
       - run: npm ci
-      - name: Build arm64 app with ad-hoc signing
+      - name: Install Rust with formatting and lint tools
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Prepare bundled UI and service
+        run: node scripts/prepare-tauri.mjs
+      - name: Rust format, tests and lint
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+          cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Build app for the runner architecture with ad-hoc signing
         env:
           # No signing certificates or repository secrets are passed to PR jobs.
           CSC_FOR_PULL_REQUEST: 'true'
-        run: npm run pack:local -- --publish never
+        run: npm run pack:local
       - name: Verify app signature
-        run: codesign --verify --deep --strict dist/mac-arm64/nuuasify.app
+        run: |
+          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/nuuasify.app
+          test ! -d 'src-tauri/target/release/bundle/macos/nuuasify.app/Contents/Frameworks/Electron Framework.framework'

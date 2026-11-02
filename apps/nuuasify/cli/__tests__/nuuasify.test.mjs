@@ -155,6 +155,14 @@ test("doctor works with no running app and start reuses an existing app without 
   const offline = JSON.parse((await execute(process.execPath, [cli, "doctor"], { env })).stdout);
   assert.equal(offline.ok, true);
   assert.equal(offline.result.appRunning, false);
+  assert.equal(offline.result.standaloneRuntime, false);
+  const appPath = `${directory}/nuuasify.app`;
+  await fs.mkdir(`${appPath}/Contents/MacOS`, { recursive: true });
+  await fs.writeFile(`${appPath}/Contents/MacOS/nuuasify`, "fixture");
+  const packaged = JSON.parse((await execute(process.execPath, [cli, "doctor"], { env: { ...env, NUUASIFY_RUNTIME: "tauri", NUUASIFY_APP_PATH: appPath } })).stdout);
+  assert.equal(packaged.result.appInstalled, true);
+  assert.equal(packaged.result.standaloneRuntime, true);
+  assert.equal(packaged.result.appRunning, false);
   const server = await startControlServer(socketPath, async () => ({ version: "test-version", accounts: [{ token: "must-not-appear" }] }));
   t.after(() => server.close());
   const online = JSON.parse((await execute(process.execPath, [cli, "doctor"], { env })).stdout);

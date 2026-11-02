@@ -1,0 +1,23 @@
+{
+  "electron": "44.9.0",
+  "keychainPassword": "mock_password",
+  "fixtures": [
+    {
+      "plaintext": "synthetic-token",
+      "ciphertext": "djEw2CXZDkh443NRKFjQRbqu6w=="
+    },
+    {
+      "plaintext": "합성 토큰🔐\nsecond line",
+      "ciphertext": "djEwYUOMJ1egbil8rl8fqRXXndBbTK7JAp9K2DhBuRHQa3s="
+    },
+    {
+      "plaintext": "",
+      "ciphertext": ""
+    },
+    {
+      "plaintext": "1234567890123456",
+      "ciphertext": "djEwEBjcb3l59iggnJNhcsey8npfeTQiTB1oa2gNwf6GWjY="
+    }
+  ],
+  "source": "Electron 44.9.0 safeStorage.encryptString with --use-mock-keychain; no real Keychain access"
+}

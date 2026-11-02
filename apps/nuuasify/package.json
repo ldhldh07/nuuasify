@@ -4,88 +4,26 @@
   "version": "0.12.24",
   "private": true,
   "description": "NUUA 업무를 위한 Jira, Confluence, GitLab 메뉴바 인박스",
-  "main": "electron/main.cjs",
   "scripts": {
-    "start": "electron .",
-    "dev": "NUUASIFY_KEEP_OPEN=1 electron .",
-    "test": "node --test \"electron/**/__tests__/*.test.cjs\" \"desktop/**/__tests__/*.test.mjs\" \"domain/__tests__/*.test.mjs\" \"cli/__tests__/*.test.mjs\" \"scripts/__tests__/*.test.mjs\"",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder --mac",
-    "smoke": "node scripts/smoke-electron.mjs",
+    "start": "tauri dev",
+    "dev": "tauri dev",
+    "test": "node --test \"electron/**/__tests__/*.test.cjs\" \"desktop/**/__tests__/*.test.mjs\" \"domain/__tests__/*.test.mjs\" \"cli/__tests__/*.test.mjs\" \"scripts/__tests__/*.test.mjs\" \"runtime/__tests__/*.test.cjs\"",
+    "pack": "tauri build --bundles app",
+    "dist": "tauri build --bundles app,dmg",
+    "smoke": "node scripts/smoke-tauri.mjs",
     "icons": "node scripts/build-icons.mjs",
     "install-cli": "node scripts/install-cli.mjs",
     "release": "node scripts/release.mjs",
     "release:check": "node scripts/release-check.mjs",
-    "pack:local": "electron-builder --dir --mac --arm64 -c.mac.identity=- -c.mac.notarize=false",
-    "dmg:local": "electron-builder --mac dmg --arm64 -c.mac.identity=- -c.mac.notarize=false && node scripts/compress-dmg.mjs",
-    "native": "node scripts/build-native.mjs",
-    "prestart": "npm run native",
-    "predev": "npm run native",
-    "presmoke": "npm run native"
+    "pack:local": "tauri build --bundles app",
+    "dmg:local": "tauri build --bundles dmg",
+    "tauri": "tauri",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "check:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings"
   },
   "devDependencies": {
-    "electron": "44.9.0",
-    "electron-builder": "26.17.0",
-    "node-api-headers": "1.9.0",
+    "@tauri-apps/cli": "2.12.4",
     "playwright-core": "1.58.2"
-  },
-  "build": {
-    "appId": "com.doohyun.nudge",
-    "productName": "nuuasify",
-    "asar": true,
-    "files": [
-      "app.js",
-      "desktop.css",
-      "desktop.html",
-      "styles.css",
-      "electron/**/*",
-      "assets/**/*",
-      "desktop/**/*",
-      "THIRD_PARTY_NOTICES.md",
-      "native/*.node",
-      "identity.json",
-      "domain/**/*",
-      "!**/__tests__/**"
-    ],
-    "mac": {
-      "icon": "assets/nuuasify.icns",
-      "category": "public.app-category.productivity",
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "extendInfo": {
-        "LSUIElement": true
-      },
-      "hardenedRuntime": true,
-      "electronLanguages": [
-        "ko",
-        "en"
-      ]
-    },
-    "dmg": {
-      "title": "nuuasify ${version}"
-    },
-    "artifactName": "nuuasify-${version}-${arch}.${ext}",
-    "extraResources": [
-      {
-        "from": "cli/nuuasify.mjs",
-        "to": "cli/nuuasify.mjs"
-      },
-      {
-        "from": "scripts",
-        "to": "scripts",
-        "filter": [
-          "install-cli.mjs",
-          "install-cli.sh"
-        ]
-      }
-    ],
-    "beforePack": "scripts/before-pack.cjs",
-    "afterPack": "scripts/version-app-icon.cjs",
-    "asarUnpack": [
-      "native/*.node"
-    ]
   },
   "type": "module",
   "bin": {

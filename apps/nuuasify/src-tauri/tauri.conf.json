@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "nuuasify",
+  "version": "../package.json",
+  "identifier": "com.doohyun.nudge",
+  "build": {
+    "beforeDevCommand": "node scripts/prepare-tauri.mjs",
+    "beforeBuildCommand": "node scripts/prepare-tauri.mjs",
+    "frontendDist": "../.tauri-ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "macOSPrivateApi": true,
+    "windows": [{
+      "label": "main", "title": "nuuasify", "url": "desktop.html",
+      "width": 500, "height": 400, "visible": false, "decorations": false,
+      "resizable": false, "maximizable": false, "fullscreen": false,
+      "skipTaskbar": true, "alwaysOnTop": true, "visibleOnAllWorkspaces": true,
+      "backgroundColor": "#ffffff", "shadow": true
+    }],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'self'",
+      "capabilities": [{ "identifier": "main-window", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }]
+    }
+  },
+  "bundle": {
+    "active": true, "targets": ["app"], "category": "Productivity",
+    "icon": ["../assets/nuuasify.icns", "../assets/nuuasify.png"],
+    "externalBin": ["binaries/nuuasify-node"],
+    "resources": { "../.tauri-resources/service/": "service/" },
+    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-", "hardenedRuntime": true, "infoPlist": "Info.plist", "entitlements": "Entitlements.plist" }
+  }
+}

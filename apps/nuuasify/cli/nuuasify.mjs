@@ -194,7 +194,7 @@ export function sendCommand(request, socketPath, timeoutMs = 180000) {
 }
 
 const execute = promisify(execFile);
-const appPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const appPath = process.env.NUUASIFY_APP_PATH || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 async function connectionStatus(socketPath) {
   try {
     const status = await sendCommand({ command: "status", params: {} }, socketPath, 2000);
@@ -206,8 +206,8 @@ async function startApp(socketPath) {
   if (!appPath.endsWith(".app") || !existsSync(path.join(appPath, "Contents/MacOS/nuuasify")))
     throw new Error("Install the desktop app and its CLI first.");
   const launchEnvironment = { ...process.env };
-  // The CLI is running in Electron's Node mode. The GUI must not inherit it.
-  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_REPL_EXTERNAL_MODULE"])
+  // Launch the GUI without CLI runtime flags or inherited Node injection.
+  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_REPL_EXTERNAL_MODULE", "NUUASIFY_RUNTIME", "NUUASIFY_APP_PATH"])
     delete launchEnvironment[key];
   await execute("/usr/bin/open", ["-g", "-a", appPath, "--args", "--background"], { env: launchEnvironment });
   const deadline = Date.now() + 15000;
@@ -233,7 +233,7 @@ async function main() {
       );
     let result;
     if (request.command === "doctor") {
-      result = { platform: process.platform, appInstalled: appPath.endsWith(".app") && existsSync(path.join(appPath, "Contents/MacOS/nuuasify")), standaloneRuntime: Boolean(process.versions.electron), ...(await connectionStatus(socketPath)) };
+      result = { platform: process.platform, appInstalled: appPath.endsWith(".app") && existsSync(path.join(appPath, "Contents/MacOS/nuuasify")), standaloneRuntime: process.env.NUUASIFY_RUNTIME === "tauri", ...(await connectionStatus(socketPath)) };
     } else if (request.command === "start") result = await startApp(socketPath);
     else result = await sendCommand(request, socketPath);
     process.stdout.write(JSON.stringify({ ok: true, result }) + "\n");

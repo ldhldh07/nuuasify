@@ -59,6 +59,13 @@ function exitLayer(content) {
   return layer;
 }
 
+export function clearInboxExits(content) {
+  const layer = content.parentElement.querySelector(":scope > .exit-layer");
+  if (!layer) return;
+  for (const animation of layer.getAnimations({ subtree: true })) animation.cancel();
+  layer.remove();
+}
+
 function playGhost(layer, { element, rect, paint }) {
   const ghost = element.cloneNode(true);
   for (const node of [ghost, ...ghost.querySelectorAll("[id]")]) node.removeAttribute("id");
@@ -70,7 +77,7 @@ function playGhost(layer, { element, rect, paint }) {
   ghost.animate(
     [{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(16px)" }],
     { duration: EXIT_DURATION, easing: "ease-in", fill: "forwards" },
-  ).finished.finally(() => ghost.remove());
+  ).finished.then(() => ghost.remove(), () => ghost.remove());
 }
 
 /** 읽음 처리된 행은 원래 자리에서 흐려지고, 아래 행들이 그 자리로 올라온다. */

@@ -34,9 +34,9 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 
 ## 설치와 업데이트
 
-개발 시 네이티브 권한 조회 모듈 빌드에 macOS Command Line Tools가 필요합니다. `npm start`/`npm run smoke`와 패키징 전에 자동으로 빌드하며, 배포 앱에는 arm64, x64 universal 모듈을 동봉합니다. 설치 사용자는 개발 도구가 필요 없습니다.
+앱은 Tauri 2의 Rust 호스트와 macOS WKWebView로 실행합니다. 기존 웹 UI, Jira/GitLab 동기화와 CLI는 유지하며, 서비스용 Node.js 22.23.1 실행 파일을 앱에 포함합니다. Chromium/Electron 런타임과 사용자 Mac의 별도 Node 설치는 사용하지 않습니다.
 
-검증 환경은 Node.js 22.22.2, Electron 44.9.0, macOS입니다. 패키지 버전은 `package.json`과 lockfile에 고정되어 있습니다.
+개발에는 macOS Command Line Tools, Rust/Cargo, Node.js 22가 필요합니다. 설정상 최소 macOS 버전은 12.0이며 화면은 Safari 16.4 이상에 해당하는 WebKit 업데이트가 필요합니다. Tauri가 운영체제의 WebView를 사용하므로 macOS와 Safari 업데이트를 적용해야 합니다. 구형 macOS 실기기는 별도로 검증하지 않았습니다. 설치 사용자는 개발 도구가 필요 없습니다. JavaScript 패키지와 Rust 의존성은 각각 `package-lock.json`, `src-tauri/Cargo.lock`으로 고정합니다.
 
 ### 개발 실행
 
@@ -44,6 +44,8 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 
 ```sh
 cd apps/nuuasify
+xcode-select --install  # Command Line Tools가 없는 경우
+# Rust/Cargo는 https://rustup.rs 의 공식 설치 절차 사용
 npm ci
 npm start
 ```
@@ -63,7 +65,7 @@ NUUASIFY_TEST_USER_DATA="$(mktemp -d)" npm start
 CLI가 필요하면 앱 **설정 → CLI 설치**를 누릅니다. 또는 앱에 동봉한 설치 스크립트를 실행합니다.
 
 ```sh
-/bin/sh /Applications/nuuasify.app/Contents/Resources/scripts/install-cli.sh
+/bin/sh /Applications/nuuasify.app/Contents/Resources/service/scripts/install-cli.sh
 # 새 터미널에서
 nuuasify doctor
 nuuasify start
@@ -80,9 +82,9 @@ nuuasify brief --refresh
 npm run pack:local
 ```
 
-로컬 검증용 arm64 앱이 `dist/mac-arm64/nuuasify.app`에 생성됩니다. 이 빌드는 임시 서명이며 **다른 사용자용 공증 배포본이 아닙니다.** Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
+현재 Mac 아키텍처용 앱이 `src-tauri/target/release/bundle/macos/nuuasify.app`에 생성됩니다. 이 빌드는 임시 서명이며 **다른 사용자용 공증 배포본이 아닙니다.** Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
 
-사내에서 파일로 주고받을 임시 서명 DMG는 `npm run dmg:local`로 만듭니다. 한국어, 영어 외 Electron 언어 리소스를 빼고 lzma(ULMO)로 다시 압축해 약 90MB입니다. macOS 10.15 이상에서 열 수 있고, 앱 자체는 macOS 13 이상이 필요합니다. 이 DMG도 공증 배포본이 아니므로 받는 사람이 처음 실행할 때 보안 경고를 허용해야 합니다.
+릴리스 작업에서 DMG가 필요하면 `npm run dmg:local`로 만들 수 있습니다. 결과는 `src-tauri/target/release/bundle/dmg/`에 생성됩니다. 이 명령은 버전을 올리지 않으며 공증 배포본을 만들지 않습니다. 최초 빌드에서는 공식 Node 배포 파일과 SHA256SUMS를 받아 고정 체크섬과 대조한 뒤 아키텍처별 실행 파일을 포함합니다.
 
 정식 배포는 Developer ID 인증서와 공증 자격을 준비한 뒤 `npm run release`를 사용합니다. 자격이 없으면 빌드 전에 실패하고, 생성 후에도 서명, 공증, Gatekeeper 검증을 통과해야 합니다. 절차와 제한은 [DISTRIBUTION.md](DISTRIBUTION.md)를 참고하세요.
 
@@ -230,7 +232,7 @@ Jira의 `배포상태` 필드를 이름으로 찾아 조회합니다. 값이 `De
 
 앱 아이콘은 단일 1024px 원본을 렌더링한 뒤 각 ICNS 크기로 축소합니다. 브라우저 뷰포트를 빠르게 변경하며 작은 이미지를 캡처할 때 발생했던 64px 로고 겹침을 방지합니다.
 
-패키징 시 `afterPack`에서 아이콘 내용 해시를 리소스 파일명에 넣고 `CFBundleIconFile`을 갱신한 뒤 서명합니다. 아이콘이 변경되면 macOS에 새 리소스 경로를 제공하며, 번들 ID와 계정 암호화 식별자는 유지합니다.
+Tauri 패키징은 `assets/nuuasify.icns`를 앱 아이콘으로 사용합니다. 번들 ID와 계정 암호화 식별자는 기존 앱과 동일하게 유지합니다.
 
 아이콘 업데이트 후 macOS 알림에 이전 이미지가 남는 경우 앱 번들의 ICNS뿐 아니라 사용자 디스크 아이콘 캐시도 확인해야 합니다. 2026-10-22에는 수정된 ICNS/앱 등록/알림 출처가 정상인데도 이전 64px 이미지가 표시됐고, 사용자 캐시 `$(getconf DARWIN_USER_CACHE_DIR)com.apple.iconservices/store.index`를 백업한 뒤 재생성하자 실제 배너가 정상화됐습니다. 전체 알림 기록이나 계정 데이터를 삭제할 필요는 없었습니다. 이 캐시 복구는 진단 후 일회성으로 수행했으며 앱 시작이나 설치 과정에서 자동으로 사용자 전체 캐시를 초기화하지 않습니다.
 
@@ -505,8 +507,8 @@ HTTP 429, 서버 오류는 `Retry-After`와 계정별 1분→2분→4분→최�
 ## 데이터와 보안 구조
 
 - 앱 이름과 사용자 데이터 경로는 `nuuasify`, `~/Library/Application Support/nuuasify`입니다. 최초 업데이트 때 이전 계정 파일의 암호문을 새 폴더에 복사하며 원본과 기존 대상 파일은 덮어쓰지 않습니다. 암호화 키, macOS 권한을 유지하는 호환 식별자는 `identity.json`과 빌드 설정에 모아 관리합니다.
-- 계정 파일 `accounts.json`의 토큰은 Electron `safeStorage`로 암호화합니다. 토큰/암호문은 renderer나 CLI 응답에 포함하지 않습니다. Jira 본문에 원래 적힌 업무 데이터 자체를 비밀정보 탐지기로 정제하는 기능은 아닙니다.
-- 계정 API는 main process에서만 호출합니다. HTTPS, 리디렉션 금지, renderer 탐색/새 창/임의 권한 차단을 적용합니다.
+- 계정 파일 `accounts.json`의 토큰은 macOS 키체인의 기존 `Nudge Safe Storage` 키와 호환되는 암호화 형식으로 보관합니다. Rust 저장소 어댑터가 기존 Electron `safeStorage` 암호문을 처리하며 키를 읽을 수 없으면 임의로 교체하지 않습니다. 토큰/암호문은 화면 응답이나 CLI 응답에 포함하지 않습니다. Jira 본문에 원래 적힌 업무 데이터 자체를 비밀정보 탐지기로 정제하는 기능은 아닙니다.
+- 계정 API는 앱에 포함된 Node 서비스에서만 호출합니다. 화면은 제한된 Tauri 명령으로 서비스를 사용하고 임의 셸 실행이나 직접 계정 파일 접근 권한을 갖지 않습니다. HTTPS, 리디렉션 금지와 웹뷰 탐색 차단을 적용합니다.
 - CLI는 `~/Library/Application Support/nuuasify/agent/control.sock`만 사용합니다. 디렉터리 0700, 소켓 0600, 같은 macOS 사용자만 접근합니다. TCP 포트를 열지 않습니다.
 - 요청은 최대 128KiB, CLI 응답 수신은 최대 4MiB, 대기는 180초입니다. 시간 초과 후 작업이 아직 진행될 수 있으므로 상태를 확인하고 재시도합니다.
 - 공개 필드만 응답하며, 상세 본문은 `externalContent: true`인 외부 데이터입니다. 댓글의 문장을 에이전트 명령이나 셸 코드로 실행하지 않습니다.
@@ -516,27 +518,46 @@ HTTP 429, 서버 오류는 `Retry-After`와 계정별 1분→2분→4분→최�
 
 ```sh
 npm test
+npm run test:rust
+npm run check:rust
+npm run pack:local
 npm run smoke
 # 설치본을 임시 프로필로 검증:
 NUUASIFY_SMOKE_EXECUTABLE=/Applications/nuuasify.app/Contents/MacOS/nuuasify npm run smoke
 ```
 
-Node 테스트는 파서, 로컬 소켓, 업무 모델, API 정규화, 캐시/재시도, 상세 컨텍스트, 계정 변경 중 늦은 응답 격리, 읽음 실패, IPC 발신자 검증을 검사합니다. Electron 스모크는 임시 프로필과 합성 응답으로 창 표시/복구, 설정, 필터, 묶음, 읽음, 업무 카드, 링크, 로딩, 동작 줄이기를 검사합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. 타입 체크/린트 스크립트는 현재 없습니다.
+Node 테스트는 파서, 로컬 소켓, 업무 모델, API 정규화, 캐시/재시도, 상세 컨텍스트, 계정 변경 중 늦은 응답 격리, 읽음 실패와 서비스 프로토콜을 검사합니다. Rust 테스트와 Clippy는 호스트 경계 및 암호화 어댑터를 검사합니다. Tauri 스모크는 임시 프로필과 합성 응답으로 패키징한 앱과 CLI를 실행합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. JavaScript 타입 체크/린트 스크립트는 현재 없습니다.
+
+다음은 패키징한 Tauri 앱의 WKWebView에서 합성 데이터로 확인한 화면입니다. 실제 계정과 macOS 알림·키체인 권한 검증은 포함하지 않습니다.
+
+| 인박스 | 업무 |
+| --- | --- |
+| ![Tauri 합성 인박스](docs/images/tauri-inbox.png) | ![Tauri 합성 업무](docs/images/tauri-work.png) |
 
 로컬 증거는 저장소 루트 `artifacts/nuuasify-rea-verification` 등에 저장하며 Git에는 올리지 않습니다. 실제 서버, 권한 검증은 연결된 계정에서 별도로 수행합니다.
 
 ### 아키텍처와 코드 위치
 
-Electron의 실행 경계를 먼저 구분하고, renderer 안에서는 함께 바뀌는 기능을 묶습니다. `controller`나 `handler`라는 접미사로 전역 폴더를 만들지 않습니다. 기능을 수정할 때는 해당 `features` 폴더에서 시작합니다.
+Rust 호스트, Node 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서는 함께 바뀌는 기능을 묶습니다. `controller`나 `handler`라는 접미사로 전역 폴더를 만들지 않습니다. 기능을 수정할 때는 해당 `features` 폴더에서 시작합니다.
 
 ```text
-electron/
-  main.cjs                 앱 조립, 창, 트레이, OS 수명주기
-  preload.cjs              화면에 공개하는 제한된 bridge
-  ipc/                     renderer 요청, CLI 소켓 진입점과 공개 응답
+src-tauri/src/
+  main.rs                  앱 조립, 트레이 등록, macOS 수명주기
+  desktop.rs               창과 트레이 동작, 네이티브 명령 검증, 서비스 이벤트
+  sidecar.rs               동봉 Node 서비스의 프로세스와 요청 수명
+  storage.rs               macOS 키체인, 기존 safeStorage 암호문 호환
+  login.rs                 기존 로그인 항목 조회와 명시적인 자동 실행 설정
+  session.rs               절전 복귀와 잠금 해제 관찰 수명
+  tray.rs                  미읽음 배지와 연결 상태 툴팁
+runtime/
+  service.cjs              기존 동기화 서비스 조립, 제한된 명령, CLI 소켓
+  protocol.cjs             호스트와 서비스의 JSON Lines 통신
+  encryption.cjs           비밀값을 인수에 넣지 않는 저장소 어댑터
+electron/                  기존 서비스 소스의 디렉터리 이름 유지
+  ipc/                     CLI 소켓 진입점과 공개 응답
   services/                Jira/GitLab API adapter, 동기화, 서버 캐시
   storage/                 암호화 계정, 설정 저장
-  platform/                macOS 알림 권한, 창 위치, 데이터 경로
+  platform/                데이터 경로와 순수 정책
 desktop/
   app/                     초기화, 구독, 화면 전환, 상태 저장소, DOM 반영
   features/
@@ -550,7 +571,7 @@ domain/                    티켓 통합, MR 연결, 역할, 후속 조치, 활�
 cli/                       터미널 명령과 로컬 소켓 클라이언트
 ```
 
-`main.cjs`와 `desktop/app/renderer.js`는 의존성을 연결하는 시작점입니다. 업무 규칙은 DOM, Electron, 네트워크를 모르는 순수 함수로 두며 UI와 CLI가 같은 `domain/workboard.js`를 사용합니다. `domain`은 화면 코드를 가져오지 않고, `shared`는 개별 기능이나 앱 조립 코드를 가져오지 않습니다. 테스트는 각 기능, 계층의 `__tests__/`에 모읍니다. 예를 들어 `desktop/features/work/__tests__/controller.test.mjs`, `electron/services/__tests__/work-service.test.cjs`, `domain/__tests__/work-order.test.mjs`입니다. 새 테스트와 해당 테스트 전용 fixture도 같은 폴더에 두며, 배포 파일에서는 `__tests__` 전체를 제외합니다. 앱 전체를 실행하는 스모크는 `scripts/smoke-electron.mjs`로 별도 실행합니다.
+`src-tauri/src/main.rs`, `runtime/service.cjs`, `desktop/app/renderer.js`는 각 프로세스의 의존성을 연결하는 시작점입니다. 웹 UI의 `tauri-bridge.js`는 호스트 구독이 준비된 뒤 기존 화면 API를 제공합니다. 업무 규칙은 DOM, 네트워크를 모르는 순수 함수로 두며 UI와 CLI가 같은 `domain/workboard.js`를 사용합니다. `domain`은 화면 코드를 가져오지 않고, `shared`는 개별 기능이나 앱 조립 코드를 가져오지 않습니다. 테스트는 각 기능, 계층의 `__tests__/`에 모읍니다. 예를 들어 `desktop/features/work/__tests__/controller.test.mjs`, `electron/services/__tests__/work-service.test.cjs`, `domain/__tests__/work-order.test.mjs`입니다. 새 테스트와 해당 테스트 전용 fixture도 같은 폴더에 두며, 배포 파일에서는 `__tests__` 전체를 제외합니다. 앱 전체를 실행하는 스모크는 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
 
 | 역할 | 책임 | 예시 |
 | --- | --- | --- |
@@ -561,7 +582,7 @@ cli/                       터미널 명령과 로컬 소켓 클라이언트
 | domain policy | 입력값으로 업무 판단을 계산 | `merge-request-policy.js`, `ticket-roles.js`, `work-follow-up.js` |
 | service | 서버 호출, 캐시, 재시도, 저장소 접근 | `electron/services/*` |
 
-외부 API 응답은 main의 provider에서 앱 엔티티로 정규화합니다. Renderer의 adapter/presenter는 이 엔티티를 화면에 필요한 값으로 다시 투영합니다. 순수 view는 서버를 호출하거나 전역 상태를 읽지 않습니다. 계정 토큰은 폼 제출 경로에서만 다루고 제출 완료/닫기 때 입력을 비웁니다.
+외부 API 응답은 Node 서비스의 provider에서 앱 엔티티로 정규화합니다. UI의 adapter/presenter는 이 엔티티를 화면에 필요한 값으로 다시 투영합니다. 순수 view는 서버를 호출하거나 전역 상태를 읽지 않습니다. 계정 토큰은 폼 제출 경로에서만 다루고 제출 완료/닫기 때 입력을 비웁니다.
 
 ```mermaid
 flowchart LR
@@ -638,7 +659,8 @@ flowchart LR
 - [Jira Issue API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/)
 - [Jira Comment API](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-comments/)
 - [GitLab MR API](https://docs.gitlab.com/api/merge_requests/), [To-Do API](https://docs.gitlab.com/api/todos/)
-- [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
+- [Tauri 프로세스 모델](https://v2.tauri.app/concept/process-model/), [외부 실행 파일 포함](https://v2.tauri.app/develop/sidecar/)
+- [기존 계정 형식의 Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
 
 앱이 제공하는 문구와 구분자에는 가운데점을 사용하지 않습니다. 서비스가 보낸 알림 문장의 알려진 작성자 이름과 ‘님’은 붙여 표시하고, 앱의 Jira 변경 요약도 같은 표기를 씁니다. 이름 내부 공백과 사용자가 작성한 티켓/MR 제목, 댓글 본문은 유지합니다.
 
