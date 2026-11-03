@@ -592,12 +592,31 @@ private final class MenuPanel: NSPanel {
             defer { applySnapshot(original) }
             let name = "tray-\(index).png"
             try capture(output.appendingPathComponent(name), view: button)
-            let bitmap = button.image?.representations.compactMap { $0 as? NSBitmapImageRep }.first
+            let bitmap = button.image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+              .map(NSBitmapImageRep.init(cgImage:))
             let expectedPath = Bundle.main.path(forResource: fixture["expectedImage"].string, ofType: "png")
             let expectedBitmap = expectedPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
               .flatMap(NSBitmapImageRep.init(data:))
-            let renderedPixels = bitmap?.representation(using: .png, properties: [:])
-            let expectedPixels = expectedBitmap?.representation(using: .png, properties: [:])
+            var matchesCroppedArtwork = false
+            if let bitmap, let expectedBitmap,
+              bitmap.pixelsWide == 40, bitmap.pixelsHigh == 36,
+              expectedBitmap.pixelsWide == 48, expectedBitmap.pixelsHigh == 36
+            {
+              matchesCroppedArtwork = (0..<36).allSatisfy { y in
+                (0..<48).allSatisfy { x in
+                  guard let expected = expectedBitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                  else { return false }
+                  guard (4..<44).contains(x) else { return expected.alphaComponent == 0 }
+                  guard let actual = bitmap.colorAt(x: x - 4, y: y)?.usingColorSpace(.deviceRGB)
+                  else { return false }
+                  let alphaMatches = abs(actual.alphaComponent - expected.alphaComponent) < 0.005
+                  return alphaMatches && (expected.alphaComponent == 0
+                    || (abs(actual.redComponent - expected.redComponent) < 0.005
+                      && abs(actual.greenComponent - expected.greenComponent) < 0.005
+                      && abs(actual.blueComponent - expected.blueComponent) < 0.005))
+                }
+              }
+            }
             var redPixels = 0
             if let bitmap {
               for y in 0..<bitmap.pixelsHigh {
@@ -612,8 +631,9 @@ private final class MenuPanel: NSPanel {
               "method": method, "capture": name, "title": button.title,
               "tooltip": button.toolTip ?? "", "template": button.image?.isTemplate ?? true,
               "width": button.image?.size.width ?? 0, "height": button.image?.size.height ?? 0,
+              "buttonWidth": button.frame.width,
               "redPixels": redPixels,
-              "matchesOriginal": renderedPixels != nil && renderedPixels == expectedPixels,
+              "matchesCroppedArtwork": matchesCroppedArtwork,
             ])
             continue
           } else if method == "native-demo-fixture", let fixture = args.first {

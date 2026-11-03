@@ -103,12 +103,12 @@ async function main() {
     const trayFixtures = [
       { unread: 0, showCount: true, image: "trayTemplate" },
       { unread: 0, showCount: true, noAccounts: true, image: "trayTemplate" },
-      { unread: 1, showCount: true, image: "tray-badges/1" },
-      { unread: 9, showCount: true, image: "tray-badges/9" },
-      { unread: 12, showCount: true, image: "tray-badges/9plus" },
+      { unread: 1, showCount: true, image: "tray-badges/dot" },
+      { unread: 9, showCount: true, image: "tray-badges/dot" },
+      { unread: 12, showCount: true, image: "tray-badges/dot" },
       { unread: 12, showCount: false, image: "tray-badges/dot" },
-      { unread: 12, showCount: true, error: true, image: "tray-badges/9plus" },
-      { unread: 12, showCount: true, offline: true, image: "tray-badges/9plus" },
+      { unread: 12, showCount: true, error: true, image: "tray-badges/dot" },
+      { unread: 12, showCount: true, offline: true, image: "tray-badges/dot" },
     ];
     commands.push(...trayFixtures.map(({ unread, showCount, image, error = false, offline = false, noAccounts = false }) => [
       "native-tray-fixture", {
@@ -182,13 +182,15 @@ async function main() {
     assert.equal(trayResults.length, trayFixtures.length);
     for (const [index, action] of trayResults.entries()) {
       const fixture = trayFixtures[index];
-      assert.equal(action.title, fixture.error ? "!" : "", "Unread count must be inside the badge");
+      assert.equal(action.title, fixture.error ? "!" : "", "Unread count must not add menu bar text");
       assert.equal(action.template, false, "Template rendering strips the red badge color");
-      assert.equal(action.matchesOriginal, true, "Actual selected image must match the original count/dot/overflow artwork");
-      assert.equal(action.width, 24); assert.equal(action.height, 18);
+      assert.equal(action.matchesCroppedArtwork, true, "Transparent trimming must preserve every original artwork pixel");
+      assert.equal(action.width, 20); assert.equal(action.height, 18);
       assert.equal(action.redPixels > 10, fixture.unread > 0, "Badge must retain actual red pixels");
       assert.equal(action.tooltip, `nuuasify, ${fixture.offline ? "오프라인" : fixture.error ? "연결 확인 필요" : fixture.noAccounts ? "계정을 연결해 주세요" : `${fixture.unread}개 읽지 않음`}`);
     }
+    assert.equal(new Set(trayResults.filter((_, index) => !trayFixtures[index].error)
+      .map(action => action.buttonWidth)).size, 1, "Normal menu bar width must stay stable across unread counts and legacy settings");
     for (const name of ["trayTemplate.png", ...["dot", "1", "2", "3", "4", "5", "6", "7", "8", "9", "9plus"].map(badge => `tray-badges/${badge}.png`)]) {
       assert.deepEqual(await fs.readFile(path.join(app, "Contents/Resources", name)), await fs.readFile(path.join(root, "assets", name)), "Packaged tray assets must match Electron/Tauri originals");
     }

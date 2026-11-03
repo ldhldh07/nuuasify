@@ -2,23 +2,19 @@ import AppKit
 
 struct NativeTrayPresentation {
   let unreadCount: Int
-  let showsCount: Bool
   let hasErrors: Bool
   let hasAccounts: Bool
   let online: Bool
 
   init(_ snapshot: JSONValue) {
     unreadCount = snapshot["notifications"].array.filter { !$0["read"].bool }.count
-    showsCount = snapshot["settings"]["showUnreadCount"].bool
     hasAccounts = !snapshot["accounts"].array.isEmpty
     hasErrors = snapshot["accounts"].array.contains { !$0["error"].string.isEmpty }
     online = snapshot["online"].bool
   }
 
   var imageResource: String {
-    guard unreadCount > 0 else { return "trayTemplate" }
-    let badge = showsCount ? (unreadCount > 9 ? "9plus" : String(unreadCount)) : "dot"
-    return "tray-badges/" + badge
+    unreadCount > 0 ? "tray-badges/dot" : "trayTemplate"
   }
   var title: String { hasErrors ? "!" : "" }
   var status: String {
@@ -29,7 +25,7 @@ struct NativeTrayPresentation {
   var tooltip: String { "nuuasify, " + status }
 }
 
-// Reuse the original Electron/Tauri 2x assets; the finite cache holds at most 12 images.
+// The original 2x artwork stays intact; only transparent horizontal margins are removed.
 @MainActor final class NativeTrayImages {
   private var images: [String: NSImage] = [:]
 
@@ -37,9 +33,11 @@ struct NativeTrayPresentation {
     let resource = presentation.imageResource
     if images[resource] == nil,
       let path = Bundle.main.path(forResource: resource, ofType: "png"),
-      let image = NSImage(contentsOfFile: path)
+      let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+      let original = NSBitmapImageRep(data: data)?.cgImage,
+      let cropped = original.cropping(to: CGRect(x: 4, y: 0, width: 40, height: 36))
     {
-      image.size = NSSize(width: 24, height: 18)
+      let image = NSImage(cgImage: cropped, size: NSSize(width: 20, height: 18))
       image.isTemplate = false
       images[resource] = image
     }
