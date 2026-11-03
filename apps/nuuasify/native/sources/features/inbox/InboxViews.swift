@@ -201,14 +201,23 @@ struct InboxBundleHeader: View {
     HStack(alignment: .top, spacing: 9) {
       ProductIcon(product: bundle.items.first?.product ?? "jira", size: 17).padding(.top, 2)
       Button {
-        store.inbox.toggleBundle(bundle.id)
+        let background = NSEvent.modifierFlags.contains(.command)
+        Task { await store.inbox.open(bundle, background: background) }
       } label: {
         VStack(alignment: .leading, spacing: 4) {
-          HStack(spacing: 6) { Text(bundle.title).font(.system(size: 11, weight: .semibold)); AppIcon(name: "chevron", size: 11).rotationEffect(.degrees(expanded ? 90 : 0)) }
+          Text(bundle.title).font(.system(size: 11, weight: .semibold))
+            .multilineTextAlignment(.leading)
           Text(bundle.description).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineLimit(1)
           Text(bundle.isRead ? "모두 읽음" : "읽지 않음 \(bundle.items.filter { !$0.isRead }.count)개").font(.system(size: 9)).foregroundColor(AppTheme.muted)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel(bundle.title).accessibilityValue(expanded ? "펼쳐짐" : "접힘")
+      }.buttonStyle(.plain).accessibilityLabel(bundle.title)
+        .help("묶음 열기, Command 클릭으로 창 유지")
+      Button { store.inbox.toggleBundle(bundle.id) } label: {
+        AppIcon(name: "chevron", size: 11).rotationEffect(.degrees(expanded ? 90 : 0))
+          .frame(width: 24, height: 24).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "알림 묶음 접기" : "알림 묶음 펼치기")
+        .accessibilityValue(expanded ? "펼쳐짐" : "접힘")
       VStack(spacing: 4) {
         Text(parsedNotificationDate(bundle.timestamp).map { relativeTime($0) } ?? "")
           .font(.system(size: 8)).foregroundColor(AppTheme.muted).lineLimit(1)
@@ -255,7 +264,7 @@ struct InboxKeyboardHandler: NSViewRepresentable {
       case 36, 76: key = "enter"
       default: key = event.charactersIgnoringModifiers?.lowercased() ?? ""
       }
-      if key == "enter", window.firstResponder is NSButton { return event }
+      if ["enter", " "].contains(key), window.firstResponder is NSButton { return event }
       if modifiers.contains(.command) && key != "enter" { return event }
       return store.inbox.handleInboxKey(key, background: modifiers.contains(.command)) ? nil : event
     }

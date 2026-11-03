@@ -1,16 +1,15 @@
 import Foundation
 
 enum NotificationOpenDecision {
-  case sample(markRead: Bool)
+  case sample
   case open(url: String)
   case unavailable
 }
 
 func notificationOpenDecision(
-  _ item: InboxNotification, original: Bool, isDemo: Bool, settings: JSONValue
+  _ item: InboxNotification, original: Bool, isDemo: Bool
 ) -> NotificationOpenDecision {
-  let markRead = shouldMarkNotificationReadOnOpen(item, settings: settings)
-  if isDemo { return .sample(markRead: markRead) }
+  if isDemo { return .sample }
   let target = original ? item.url : item.destination
   return target.isEmpty ? .unavailable : .open(url: target)
 }
@@ -37,6 +36,7 @@ func notificationReadBatches(_ items: [InboxNotification]) -> [NotificationReadB
 enum InboxKeyboardAction {
   case focus(String)
   case toggleBundle(String)
+  case openBundle(InboxBundle)
   case open(InboxNotification)
   case markRead([InboxNotification])
 }
@@ -57,7 +57,8 @@ func inboxKeyboardAction(_ key: String, focusedID: String?, rows: [InboxRow]) ->
   }
   guard let current else { return nil }
   switch (key, selectableRows[current]) {
-  case ("enter", .bundleHeader(let bundle)): return .toggleBundle(bundle.id)
+  case ("enter", .bundleHeader(let bundle)): return .openBundle(bundle)
+  case (" ", .bundleHeader(let bundle)): return .toggleBundle(bundle.id)
   case ("enter", .notification(let item)): return .open(item)
   case ("e", .bundleHeader(let bundle)): return .markRead(bundle.items)
   case ("e", .notification(let item)): return .markRead([item])

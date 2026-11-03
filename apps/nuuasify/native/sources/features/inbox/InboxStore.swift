@@ -172,24 +172,39 @@ import SwiftUI
     }
   }
   func open(_ item: InboxNotification, original: Bool = false, background: Bool = false) async {
-    let decision = notificationOpenDecision(item, original: original, isDemo: isDemo,
-      settings: session.displayedSnapshot["settings"])
+    await open(item, original: original, background: background, readItems: [item])
+  }
+  func open(_ bundle: InboxBundle, background: Bool = false) async {
+    guard let target = bundle.openTarget else {
+      operations.error = "이 알림에는 열 수 있는 링크가 없어요."
+      return
+    }
+    await open(target, original: false, background: background, readItems: bundle.items)
+  }
+  private func open(_ item: InboxNotification, original: Bool, background: Bool,
+    readItems: [InboxNotification]) async
+  {
+    let decision = notificationOpenDecision(item, original: original, isDemo: isDemo)
     switch decision {
-    case .sample(let shouldMarkRead):
+    case .sample:
       operations.message = "샘플 알림이에요. 계정을 연결하면 원래 문서나 이슈를 열 수 있어요."
-      if shouldMarkRead { await markRead([item], read: true) }
     case .unavailable:
       operations.error = "이 알림에는 열 수 있는 링크가 없어요."
+      return
     case .open(let target):
       let generation = session.accountGeneration
       do {
         _ = try await operations.request("open", [.string(target), .object(["background": .bool(background)])])
         guard generation == session.accountGeneration else { return }
-        if shouldMarkNotificationReadOnOpen(item, settings: session.settings) {
-          await markRead([item], read: true)
-        }
-      } catch { if generation == session.accountGeneration { operations.error = error.localizedDescription } }
+      } catch {
+        if generation == session.accountGeneration { operations.error = error.localizedDescription }
+        return
+      }
     }
+    let itemsToRead = readItems.filter {
+      shouldMarkNotificationReadOnOpen($0, settings: session.displayedSnapshot["settings"])
+    }
+    if !itemsToRead.isEmpty { await markRead(itemsToRead, read: true) }
   }
   var rows: [InboxRow] {
     inboxRows(notifications: visibleNotifications, accounts: accounts,
@@ -202,6 +217,7 @@ import SwiftUI
     switch action {
     case .focus(let id): focusedNotificationID = id
     case .toggleBundle(let id): toggleBundle(id)
+    case .openBundle(let bundle): Task { await open(bundle, background: background) }
     case .open(let item): Task { await open(item, background: background) }
     case .markRead(let items): Task { await markRead(items, read: true) }
     }

@@ -38,6 +38,13 @@ struct InboxArrivalPresentation {
 struct InboxBundle: Identifiable {
   let items: [InboxNotification]
   let identity: String
+  var openTarget: InboxNotification? {
+    // Attachments can arrive after their comment; keep the comment anchor when available.
+    items.first { item in
+      item.product == "jira" && URLComponents(string: item.destination)?.queryItems?
+        .contains { $0.name == "focusedCommentId" && !($0.value ?? "").isEmpty } == true
+    } ?? items.first { !$0.destination.isEmpty }
+  }
   var id: String {
     guard items.count > 1 else { return items.first?.id ?? identity }
     return "bundle:" + (items.first.flatMap { jiraActivityIdentity($0.raw) } ?? items.last?.id ?? identity)
