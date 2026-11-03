@@ -82,9 +82,9 @@ flowchart TD
 | 파일 | 책임 |
 | --- | --- |
 | [`desktop.rs`](../src-tauri/src/desktop.rs) | WebView 명령 승인, 창 상태/배치, 트레이, 외부 링크와 native 기능 연결 |
-| [`runtime.rs`](../src-tauri/src/runtime.rs) | 서비스 시작/ready/종료, 요청 상한, 이벤트 발행, UI/CLI가 공유하는 상세 조회 조합 |
+| [`runtime/mod.rs`](../src-tauri/src/runtime/mod.rs) | 서비스 시작/ready/종료, 요청 상한, 이벤트 발행, UI/CLI가 공유하는 상세 조회 조합 |
 | [`native_service.rs`](../src-tauri/src/native_service.rs) | 계정별 알림과 별도 업무 polling, 읽음/이전 페이지/재시도 조합, snapshot과 세대 경계 |
-| [`providers.rs`](../src-tauri/src/providers.rs), [`work_provider.rs`](../src-tauri/src/work_provider.rs) | HTTP 요청, 페이지 처리, 응답 제한, 상세 조회와 캐시/서버 backoff |
+| [`providers/mod.rs`](../src-tauri/src/providers/mod.rs), [`providers/work.rs`](../src-tauri/src/providers/work.rs) | HTTP 요청, 페이지 처리, 응답 제한, 상세 조회와 캐시/서버 backoff |
 | [`notification_model.rs`](../src-tauri/src/notification_model.rs), [`rules.rs`](../src-tauri/src/rules.rs), [`workboard.rs`](../src-tauri/src/workboard.rs) | 입력 데이터의 정규화, 제한된 정규식과 표시 규칙, 업무 분류 정책 |
 | [`context_presenter.rs`](../src-tauri/src/context_presenter.rs) | 전달받은 상세 데이터를 공개 응답으로 변환. Runtime/소켓/캐시를 직접 조회하지 않는 순수 경계 |
 | [`service_models.rs`](../src-tauri/src/service_models.rs) | 정규화 feed/업무 snapshot과 검증된 상세 요청의 타입 계약 |

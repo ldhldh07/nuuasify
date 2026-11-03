@@ -579,42 +579,51 @@ npm run smoke
 
 ### 아키텍처와 코드 위치
 
-현재 화면 진입점은 `native/App.swift`와 `NativeHost.swift`입니다. View는 화면을 선언하고 의미 있는 동작을 전달합니다. 기능별 store가 사용자 선택과 요청 절차를 소유하고, 순수 정책·표시 모델이 필터·정렬·허용 여부를 계산합니다. Rust가 provider API, 서버 원본과 저장소를 소유합니다.
+현재 화면 진입점은 `native/sources/app/App.swift`와 `native/sources/platform/NativeHost.swift`입니다. View는 화면을 선언하고 의미 있는 동작을 전달합니다. 기능별 store가 사용자 선택과 요청 절차를 소유하고, 순수 정책·표시 모델이 필터·정렬·허용 여부를 계산합니다. Rust가 provider API, 서버 원본과 저장소를 소유합니다.
+
+폴더는 **기능 소유권을 먼저**, 기능 안에서는 모델·정책·상태·화면을 가까이 둡니다. 앱 조립은 `app`, 실제 공용 요소만 `shared`, macOS 연동은 `platform`, Rust 전송 경계는 `runtime`에 둡니다. 서로 다른 기능의 모델이나 화면을 한 `Models.swift`/`Views.swift`에 계속 쌓지 않습니다. Swift 소스는 여전히 단일 모듈이며 이 디렉터리가 접근 제어나 의존 방향을 컴파일러로 강제하지는 않습니다.
 
 ```text
 native/
-  App.swift                 프로세스 진입, CLI/storage 분기
-  NativeHost.swift          AppKit 패널, 메뉴바와 창/종료 수명
-  NativeTrayIcon.swift      작은 빨간 점 선택과 두 이미지 캐시
-  NativeWindowLifecycle.swift 창 위치/포커스 재검사 정책과 타이머
-  NativeSystem.swift        외부 링크, 알림, 로그인/절전 연결
-  CoreBridge.swift          비동기 C ABI 요청/이벤트와 메모리 수명
-  AppStore.swift            기능 조합, 탐색과 이벤트 배분
-  NativeSession.swift       서버 snapshot, 계정 세대, 공유 읽음 intent와 데모
-  NativeOperations.swift    요청 실행, 중복 방지와 피드백 수명
-  InboxStore.swift          필터/펼침/포커스와 읽음 직렬 요청
-  WorkStore.swift           업무 조회, 펼침과 상세 UI 캐시
-  SettingsStore.swift       설정 변경과 권한 요청 실행
-  CommentRulesStore.swift   안정된 규칙 초안과 저장/미리보기
-  AccountConnectionStore.swift 연결 대화상자, 제출과 비밀 입력
-  *Policy.swift             I/O 없는 열기/읽음/설정 정책
-  *Presentation.swift       행/업무/퇴장 표시 모델
-  *Views.swift, Views.swift  SwiftUI 컨트롤 조합과 이벤트 전달
-  InboxScrollView.swift     실제 스크롤과 observer/이동 수명
+  sources/
+    app/                    App, AppStore, NativeSession, NativeOperations,
+                            RootView, AppPage, NativeNotifications, DemoContent
+    features/
+      inbox/                InboxStore, InboxPolicy, InboxModels, InboxPresentation,
+                            InboxExitPresentation, InboxViews, FiltersView, NotificationTitle
+      work/                 WorkStore, WorkCard, WorkPresentation, WorkViews
+      settings/             SettingsStore, SettingsPolicy, CommentRulesStore,
+                            CommentRuleDraft, SettingsViews
+      accounts/             AccountConnectionStore, AccountViews, AccountErrorView
+    shared/
+      models/               ConnectedAccount, ConnectionDotStatus
+      ui/                   Theme, LoadingViews, FeedbackViews, NativeScrollView
+      DatePresentation.swift
+    platform/               NativeHost, NativeSystem, NativeTrayIcon, NativeWindowLifecycle
+    runtime/                CoreBridge, JSONValue
+  tests/                    app/features/shared/platform/runtime별 회귀 테스트
+  include/                  Rust C ABI 헤더
+  build/                    패키징 산출물 (소스 검색 대상에서 제외)
 src-tauri/src/
   lib.rs, ffi.rs            호스트 독립 Rust 코어와 C ABI
-  runtime.rs                UI/CLI 요청 조합과 서비스 수명
+  runtime/
+    mod.rs                  UI/CLI 요청 조합과 서비스 수명
+    tests.rs                runtime 단위 테스트
+  providers/
+    mod.rs                  인증 HTTP/GraphQL과 알림 상세 캐시
+    diagnostics.rs          제한된 provider 진단
+    work.rs                 Jira/GitLab 업무와 context 조회
   native_service.rs         알림/업무 원본, 동기화와 요청 병합
-  providers.rs              인증 HTTP/GraphQL과 알림 상세 캐시
-  work_provider.rs          Jira/GitLab 업무와 context 조회
   rules.rs                  제한된 정규식, 컴파일 캐시와 주체 필터
   notification_model.rs     외부 알림과 변경 이력 정규화
-  workboard.rs               공유 업무/활동 정책
+  workboard.rs              공유 업무/활동 정책
   context_presenter.rs      상세 응답의 순수 공개 필드 투영
   account_store.rs, storage.rs 원자 저장과 키체인/암호문 호환
   control.rs, cli.rs        사용자 전용 소켓과 동일 바이너리 CLI
   desktop_notifications.rs macOS 알림 요청/결과와 제한된 진단
 ```
+
+`pack:native`는 `native/sources` 안의 `.swift`만 재귀 수집합니다. `native/tests`의 별도 진입점이나 `native/build` 산출물은 포함하지 않습니다. Rust의 `providers`와 `runtime`도 기존 모듈 경계를 유지한 채 부모·자식 파일을 모았으며, 억지로 새 계층이나 crate를 추가하지 않습니다.
 
 `src-tauri`라는 경로 이름과 달리 Rust 코어는 Swift에서도 그대로 사용합니다. `native-core` feature는 Tauri 호스트 없이 정적 라이브러리로 연결됩니다. `desktop/`의 웹 View/controller와 `src-tauri/src/main.rs`·`desktop.rs`는 Tauri 비교 호스트이며, `electron/`, `runtime/`, `cli/`, `domain/`의 JS는 기존 계약의 비교 기준입니다. 현재 Swift 패키지는 JS 실행 엔진이나 웹 UI를 동봉하지 않습니다. 웹 구현의 상세 경계는 [Tauri 전환 기록](docs/tauri-migration.md)에 보존합니다.
 

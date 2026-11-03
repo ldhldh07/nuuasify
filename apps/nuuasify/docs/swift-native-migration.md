@@ -90,25 +90,33 @@ flowchart TD
 
 | 위치 | 소유하는 책임 |
 | --- | --- |
-| [`native/App.swift`](../native/App.swift) | 프로세스 진입점, CLI/storage/install-cli 분기와 앱 delegate 연결 |
-| [`native/NativeHost.swift`](../native/NativeHost.swift) | AppKit 패널/메뉴바, 표시와 포커스, 창 위치, 종료와 합성 실행 경계 |
-| [`native/NativeSystem.swift`](../native/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
-| [`native/CoreBridge.swift`](../native/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
-| [`native/AppStore.swift`](../native/AppStore.swift) | 기능 조합, 공유 검색/페이지 탐색, 초기 hydration과 순서 있는 이벤트 배분 |
-| [`native/NativeSession.swift`](../native/NativeSession.swift) | 실제 서버 snapshot, 공유 읽음 intent, 독립된 데모 데이터와 계정 generation |
-| [`native/InboxStore.swift`](../native/InboxStore.swift) | 알림 필터/펼침/포커스, 공유 읽음 intent를 적용하는 직렬 요청 큐 |
-| [`native/WorkStore.swift`](../native/WorkStore.swift) | 업무 조회/보기/접힘, 최신 board 보호, 상세 조회와 최근 25개 캐시 |
-| [`native/SettingsStore.swift`](../native/SettingsStore.swift), [`CommentRulesStore.swift`](../native/CommentRulesStore.swift) | 설정 실행 절차, 규칙 편집 세션과 저장/미리보기 |
-| [`native/AccountConnectionStore.swift`](../native/AccountConnectionStore.swift) | 대화상자 수명의 연결 제출/비밀 입력, 토큰 발급 URL과 credentials 변환 |
-| [`native/NativeOperations.swift`](../native/NativeOperations.swift) | 요청 중복 방지, 진행/오류/메시지와 타이머 수명. 허용 정책은 실행하지 않음 |
-| [`native/Models.swift`](../native/Models.swift), [`JSONValue.swift`](../native/JSONValue.swift) | 명명된 표시 모델과 Rust JSON 전송 경계 |
-| [`native/InboxPolicy.swift`](../native/InboxPolicy.swift), [`InboxPresentation.swift`](../native/InboxPresentation.swift), [`WorkPresentation.swift`](../native/WorkPresentation.swift), [`SettingsPolicy.swift`](../native/SettingsPolicy.swift) | I/O 없는 열기/묶음/키보드/읽음 배치/업무 표시/설정 선행 조건 판단 |
-| [`native/Views.swift`](../native/Views.swift), [`WorkViews.swift`](../native/WorkViews.swift), [`SettingsViews.swift`](../native/SettingsViews.swift), [`AccountViews.swift`](../native/AccountViews.swift) | 네이티브 컨트롤 조합과 이벤트 전달. provider 조회나 규칙 실행을 소유하지 않음 |
+| [`native/sources/app/App.swift`](../native/sources/app/App.swift) | 프로세스 진입점, CLI/storage/install-cli 분기와 앱 delegate 연결 |
+| [`native/sources/platform/NativeHost.swift`](../native/sources/platform/NativeHost.swift) | AppKit 패널/메뉴바, 표시와 포커스, 창 위치, 종료와 합성 실행 경계 |
+| [`native/sources/platform/NativeSystem.swift`](../native/sources/platform/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
+| [`native/sources/runtime/CoreBridge.swift`](../native/sources/runtime/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
+| [`native/sources/app/AppStore.swift`](../native/sources/app/AppStore.swift) | 기능 조합, 공유 검색/페이지 탐색, 초기 hydration과 순서 있는 이벤트 배분 |
+| [`native/sources/app/NativeSession.swift`](../native/sources/app/NativeSession.swift) | 실제 서버 snapshot, 공유 읽음 intent, 독립된 데모 데이터와 계정 generation |
+| [`native/sources/features/inbox/InboxStore.swift`](../native/sources/features/inbox/InboxStore.swift) | 알림 필터/펼침/포커스, 공유 읽음 intent를 적용하는 직렬 요청 큐 |
+| [`native/sources/features/work/WorkStore.swift`](../native/sources/features/work/WorkStore.swift) | 업무 조회/보기/접힘, 최신 board 보호, 상세 조회와 최근 25개 캐시 |
+| [`native/sources/features/settings/SettingsStore.swift`](../native/sources/features/settings/SettingsStore.swift), [`CommentRulesStore.swift`](../native/sources/features/settings/CommentRulesStore.swift) | 설정 실행 절차, 규칙 편집 세션과 저장/미리보기 |
+| [`native/sources/features/accounts/AccountConnectionStore.swift`](../native/sources/features/accounts/AccountConnectionStore.swift) | 대화상자 수명의 연결 제출/비밀 입력, 토큰 발급 URL과 credentials 변환 |
+| [`native/sources/app/NativeOperations.swift`](../native/sources/app/NativeOperations.swift) | 요청 중복 방지, 진행/오류/메시지와 타이머 수명. 허용 정책은 실행하지 않음 |
+| [`AppPage`](../native/sources/app/AppPage.swift), [`공유 계정 모델`](../native/sources/shared/models/ConnectedAccount.swift), [`인박스 모델`](../native/sources/features/inbox/InboxModels.swift), [`업무 카드`](../native/sources/features/work/WorkCard.swift), [`규칙 초안`](../native/sources/features/settings/CommentRuleDraft.swift), [`JSONValue`](../native/sources/runtime/JSONValue.swift) | 각 소유권에 둔 표시 모델과 Rust JSON 전송 경계 |
+| [`native/sources/features/inbox/InboxPolicy.swift`](../native/sources/features/inbox/InboxPolicy.swift), [`InboxPresentation.swift`](../native/sources/features/inbox/InboxPresentation.swift), [`WorkPresentation.swift`](../native/sources/features/work/WorkPresentation.swift), [`SettingsPolicy.swift`](../native/sources/features/settings/SettingsPolicy.swift) | I/O 없는 열기/묶음/키보드/읽음 배치/업무 표시/설정 선행 조건 판단 |
+| [`RootView`](../native/sources/app/RootView.swift), [`InboxViews`](../native/sources/features/inbox/InboxViews.swift), [`공유 피드백`](../native/sources/shared/ui/FeedbackViews.swift), [`WorkViews.swift`](../native/sources/features/work/WorkViews.swift), [`SettingsViews.swift`](../native/sources/features/settings/SettingsViews.swift), [`AccountViews.swift`](../native/sources/features/accounts/AccountViews.swift) | 네이티브 컨트롤 조합과 이벤트 전달. provider 조회나 규칙 실행을 소유하지 않음 |
 | [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs), [`ffi.rs`](../src-tauri/src/ffi.rs) | 호스트 독립 Rust 모듈과 C ABI 진입점 |
-| [`runtime.rs`](../src-tauri/src/runtime.rs), [`native_service.rs`](../src-tauri/src/native_service.rs) | 기존 UI/CLI 명령 조합, 서버 상태와 서비스 수명 |
+| [`runtime/mod.rs`](../src-tauri/src/runtime/mod.rs), [`native_service.rs`](../src-tauri/src/native_service.rs) | 기존 UI/CLI 명령 조합, 서버 상태와 서비스 수명 |
 | [`control.rs`](../src-tauri/src/control.rs) | CLI 소켓, 프로필 독점 lease와 종료 중 소유권 |
 
 Tauri 호스트도 동일한 Rust 서비스 소스와 정책을 계속 사용합니다. Tauri가 새 C ABI를 통해 실행하도록 다시 작성한 것은 아닙니다. `native-core` 빌드는 `--no-default-features --features native-core`를 사용하고, Tauri 호스트와 플러그인은 선택적인 `tauri-host` feature에 남겨 둡니다. Rust 코어의 HTTP/암호화 의존성은 유지하며 별도 Node sidecar는 없습니다.
+
+### 소스 디렉터리 소유권 (2026-11-03)
+
+`native/sources/app`은 앱 조립과 공유 세션, `features/{inbox,work,settings,accounts}`는 각 기능의 모델·정책·상태·화면을 소유합니다. `shared`에는 실제 여러 기능에서 쓰는 모델·날짜 표현·컨트롤만 두고, macOS 연동은 `platform`, Rust C ABI와 JSON 전송은 `runtime`에 둡니다. 기존 `Models.swift`와 `Views.swift`의 선언 본문은 그대로 각 소유권으로 분리했습니다. 알림 화면에서 쓰는 `FiltersView`는 인박스 기능에, 두 화면이 쓰는 `AccountErrorView`는 계정 기능에 둡니다. 공용 스크롤 컨트롤은 실제 타입명에 맞춰 `NativeScrollView.swift`로 이름을 맞췄습니다.
+
+테스트도 `native/tests` 아래 같은 소유권으로 묶습니다. 프로덕션 패키징은 `native/sources`만 재귀 수집하고 테스트별 독립 컴파일 대상은 테스트 스크립트에서 명시합니다. 단일 Swift 모듈과 기존 C ABI는 유지하므로 폴더만으로 접근 제어를 강제하거나 새 프레임워크를 도입한 것은 아닙니다. 폴더 정리로 메모리나 실행 속도가 줄었다고 주장하지 않습니다. 전체 구조는 [README](../README.md#아키텍처와-코드-위치)에 있습니다.
+
+Rust는 기존 `providers::{diagnostics, work}`와 `runtime::tests`의 부모·자식을 각각 `providers/`, `runtime/`에 모아 `#[path]` 우회를 없앴습니다. 다른 Rust 파일을 임의의 새 계층으로 감싸지 않았으며 Swift·Tauri가 쓰는 crate 경계와 명령은 동일합니다.
 
 ### 서버 상태, 화면 상태와 순수 계산
 

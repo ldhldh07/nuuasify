@@ -19,53 +19,90 @@ const run = async (command, args) => {
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
 };
+const models = [
+  "native/sources/app/AppPage.swift",
+  "native/sources/shared/models/ConnectedAccount.swift",
+  "native/sources/shared/models/ConnectionDotStatus.swift",
+  "native/sources/features/inbox/InboxModels.swift",
+  "native/sources/features/work/WorkCard.swift",
+  "native/sources/features/settings/CommentRuleDraft.swift",
+];
 const modelSources = [
-  "JSONValue", "Models", "DemoContent", "DatePresentation", "InboxPresentation", "InboxPolicy",
-  "NativeSession", "NativeOperations", "InboxStore", "WorkPresentation", "WorkStore",
-  "SettingsPolicy", "SettingsStore", "CommentRulesStore", "AccountConnectionStore", "AppStore",
-].map(name => `native/${name}.swift`);
+  ...models,
+  "native/sources/runtime/JSONValue.swift",
+  "native/sources/app/DemoContent.swift",
+  "native/sources/shared/DatePresentation.swift",
+  "native/sources/features/inbox/InboxPresentation.swift",
+  "native/sources/features/inbox/InboxPolicy.swift",
+  "native/sources/app/NativeSession.swift",
+  "native/sources/app/NativeOperations.swift",
+  "native/sources/features/inbox/InboxStore.swift",
+  "native/sources/features/work/WorkPresentation.swift",
+  "native/sources/features/work/WorkStore.swift",
+  "native/sources/features/settings/SettingsPolicy.swift",
+  "native/sources/features/settings/SettingsStore.swift",
+  "native/sources/features/settings/CommentRulesStore.swift",
+  "native/sources/features/accounts/AccountConnectionStore.swift",
+  "native/sources/app/AppStore.swift",
+];
+const viewSources = [
+  "native/sources/shared/ui/Theme.swift",
+  "native/sources/shared/ui/LoadingViews.swift",
+  "native/sources/shared/ui/NativeScrollView.swift",
+  "native/sources/features/inbox/InboxExitPresentation.swift",
+  "native/sources/features/inbox/NotificationTitle.swift",
+  "native/sources/features/work/WorkViews.swift",
+  "native/sources/features/settings/SettingsViews.swift",
+  "native/sources/features/accounts/AccountViews.swift",
+  "native/sources/app/RootView.swift",
+  "native/sources/app/NativeNotifications.swift",
+  "native/sources/shared/ui/FeedbackViews.swift",
+  "native/sources/features/inbox/FiltersView.swift",
+  "native/sources/features/accounts/AccountErrorView.swift",
+  "native/sources/features/inbox/InboxViews.swift",
+];
 try {
   const compiler = ["swiftc", "-sdk", sdk, "-target", target, "-parse-as-library"];
-  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/app/StoreTests.swift", "-o", path.join(output, "store-tests")]);
   await run(path.join(output, "store-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/SettingsFlowTests.swift", "-o", path.join(output, "settings-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/settings/SettingsFlowTests.swift", "-o", path.join(output, "settings-tests")]);
   await run(path.join(output, "settings-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/AccountConnectionTests.swift", "-o", path.join(output, "account-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/accounts/AccountConnectionTests.swift", "-o", path.join(output, "account-tests")]);
   await run(path.join(output, "account-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/WorkFlowTests.swift", "-o", path.join(output, "work-flow-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/work/WorkFlowTests.swift", "-o", path.join(output, "work-flow-tests")]);
   await run(path.join(output, "work-flow-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/NavigationParityTests.swift", "-o", path.join(output, "navigation-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/app/NavigationParityTests.swift", "-o", path.join(output, "navigation-tests")]);
   await run(path.join(output, "navigation-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, "native/JSONValue.swift", "native/Models.swift", "native/InboxPresentation.swift", "native/DatePresentation.swift", "native/WorkPresentation.swift", "native/tests/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, "native/sources/runtime/JSONValue.swift", ...models, "native/sources/features/inbox/InboxPresentation.swift", "native/sources/shared/DatePresentation.swift", "native/sources/features/work/WorkPresentation.swift", "native/tests/features/work/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
   await run(path.join(output, "work-tests"), []);
-  const exitSources = ["JSONValue", "Models", "InboxPresentation", "DatePresentation", "Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation"].map(name => `native/${name}.swift`);
-  await run("/usr/bin/xcrun", [...compiler, ...exitSources, "native/tests/InboxExitPresentationTests.swift", "-o", path.join(output, "inbox-exit-tests")]);
+  const exitSources = [...models, "native/sources/runtime/JSONValue.swift", "native/sources/features/inbox/InboxPresentation.swift", "native/sources/shared/DatePresentation.swift", "native/sources/shared/ui/Theme.swift", "native/sources/shared/ui/LoadingViews.swift", "native/sources/shared/ui/NativeScrollView.swift", "native/sources/features/inbox/InboxExitPresentation.swift"];
+  await run("/usr/bin/xcrun", [...compiler, ...exitSources, "native/tests/features/inbox/InboxExitPresentationTests.swift", "-o", path.join(output, "inbox-exit-tests")]);
   await run(path.join(output, "inbox-exit-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, "native/NativeWindowLifecycle.swift", "native/tests/WindowLifecycleTests.swift", "-o", path.join(output, "window-lifecycle-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, "native/sources/platform/NativeWindowLifecycle.swift", "native/tests/platform/WindowLifecycleTests.swift", "-o", path.join(output, "window-lifecycle-tests")]);
   await run(path.join(output, "window-lifecycle-tests"), []);
-  await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
-  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/JSONValue.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
+  await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/runtime/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
+  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/tests/runtime/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
   await run(path.join(output, "bridge-tests"), []);
   if (testArguments.includes("--gui-session")) {
     await run("/usr/bin/xcrun", [...compiler,
       "-import-objc-header", "native/include/nuuasify_core.h",
-      "native/JSONValue.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
-      "native/tests/TerminationTests.swift", path.join(output, "bridge-stub.o"),
+      "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/sources/platform/NativeSystem.swift",
+      "native/tests/platform/TerminationTests.swift", path.join(output, "bridge-stub.o"),
       "-o", path.join(output, "termination-tests"),
     ]);
     await run(path.join(output, "termination-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler, ...modelSources,
-      ...["Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation", "NotificationTitle", "Views", "WorkViews", "SettingsViews", "AccountViews"].map(name => `native/${name}.swift`),
-      "native/tests/InboxExitRenderTests.swift", "-o", path.join(output, "inbox-exit-render-tests"),
+      ...viewSources,
+      "native/tests/features/inbox/InboxExitRenderTests.swift", "-o", path.join(output, "inbox-exit-render-tests"),
     ]);
     await run(path.join(output, "inbox-exit-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler, ...modelSources,
-      ...["Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation", "NotificationTitle", "Views", "WorkViews", "SettingsViews", "AccountViews"].map(name => `native/${name}.swift`),
-      "native/tests/SettingsRenderTests.swift", "-o", path.join(output, "settings-render-tests"),
+      ...viewSources,
+      "native/tests/features/settings/SettingsRenderTests.swift", "-o", path.join(output, "settings-render-tests"),
     ]);
     await run(path.join(output, "settings-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler,
-      "native/Theme.swift", "native/LoadingViews.swift", "native/InboxScrollView.swift", "native/tests/ScrollViewTests.swift",
+      "native/sources/shared/ui/Theme.swift", "native/sources/shared/ui/LoadingViews.swift", "native/sources/shared/ui/NativeScrollView.swift", "native/tests/shared/ScrollViewTests.swift",
       "-o", path.join(output, "scroll-tests"),
     ]);
     await run(path.join(output, "scroll-tests"), []);

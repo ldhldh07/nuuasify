@@ -10,10 +10,8 @@ use std::{
     time::Duration,
 };
 
-#[path = "provider_diagnostics.rs"]
 mod diagnostics;
-#[path = "work_provider.rs"]
-mod work_provider;
+mod work;
 use crate::notification_model as model;
 use diagnostics::{graphql_diagnostic, ProviderDiagnostics};
 
@@ -600,7 +598,7 @@ impl Providers {
         {
             return result;
         }
-        work_provider::work(self, &self.work_account(account)?, keys, context)
+        work::work(self, &self.work_account(account)?, keys, context)
     }
     pub fn context(
         &self,
@@ -612,7 +610,7 @@ impl Providers {
         {
             return result;
         }
-        work_provider::context(self, &self.work_account(account)?, key, context)
+        work::context(self, &self.work_account(account)?, key, context)
     }
     pub fn forget_comment_schedule(&self, account_id: &str) {
         self.comment_cursors
