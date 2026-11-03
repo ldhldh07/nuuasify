@@ -30,7 +30,7 @@ export async function checkNativeCipher(executable) {
   };
 }
 
-export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1 } = {}) {
+export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0 } = {}) {
   const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
   const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
   const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {
@@ -86,7 +86,7 @@ export async function startFixture(profile, executable, { failureCount = 2, item
     mergeRequestLinks: [],
     links: [],
   };
-  let read = false;
+  let read = false, gitlabRead = false;
   const pendingRequests = new Set();
   const server = createServer((request, response) => {
     const pending = handleRequest(request, response);
@@ -130,7 +130,7 @@ export async function startFixture(profile, executable, { failureCount = 2, item
                 description: "Sample / App",
                 url: "https://git.example.test/sample/app/-/merge_requests/7",
                 timestamp: "2026-11-02T01:00:00Z",
-                read: false,
+                read: gitlabRead,
               }],
               continuation: null,
             };
@@ -161,7 +161,9 @@ export async function startFixture(profile, executable, { failureCount = 2, item
           break;
         case "markRead":
           metrics.readMutations.push({ ids: input.ids, read: input.read });
-          read = input.read;
+          if (readDelayMs > 0) await delay(readDelayMs);
+          if (account.provider === "gitlab") gitlabRead = input.read;
+          else read = input.read;
           value = null;
           break;
         case "work":

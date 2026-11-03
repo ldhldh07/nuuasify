@@ -583,6 +583,15 @@ private final class MenuPanel: NSPanel {
             try capture(output.appendingPathComponent(name))
             results.append(["method": method, "capture": name])
             continue
+          } else if method == "native-tray-state", let button = statusItem?.button {
+            let name = "tray-state-\(index).png"
+            try capture(output.appendingPathComponent(name), view: button)
+            results.append([
+              "method": method, "capture": name, "reading": store?.inbox.isReading ?? false,
+              "unread": store?.inbox.unreadCount ?? 0, "tooltip": button.toolTip ?? "",
+              "redPixels": smokeRedPixelCount(button.image),
+            ])
+            continue
           } else if method == "native-tray-fixture", let fixture = args.first,
             let button = statusItem?.button
           {
@@ -616,16 +625,7 @@ private final class MenuPanel: NSPanel {
                 }
               }
             }
-            var redPixels = 0
-            if let bitmap {
-              for y in 0..<bitmap.pixelsHigh {
-                for x in 0..<bitmap.pixelsWide {
-                  if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                    color.redComponent > 0.7, color.greenComponent < 0.3, color.blueComponent < 0.4,
-                    color.alphaComponent > 0.8 { redPixels += 1 }
-                }
-              }
-            }
+            let redPixels = smokeRedPixelCount(button.image)
             results.append([
               "method": method, "capture": name, "title": button.title,
               "tooltip": button.toolTip ?? "", "template": button.image?.isTemplate ?? true,
@@ -708,6 +708,19 @@ private final class MenuPanel: NSPanel {
 
   // Only the isolated smoke script calls these in-process accessibility actions.
   // Production controls still receive their normal SwiftUI actions.
+  private func smokeRedPixelCount(_ image: NSImage?) -> Int {
+    guard let bitmap = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+      .map(NSBitmapImageRep.init(cgImage:)) else { return 0 }
+    var count = 0
+    for y in 0..<bitmap.pixelsHigh {
+      for x in 0..<bitmap.pixelsWide {
+        if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+          color.redComponent > 0.7, color.greenComponent < 0.3, color.blueComponent < 0.4,
+          color.alphaComponent > 0.8 { count += 1 }
+      }
+    }
+    return count
+  }
   private func smokeAccessibilityDescendants(_ object: NSObject) -> [NSObject] {
     let selector = NSSelectorFromString("accessibilityChildren")
     guard object.responds(to: selector),
