@@ -1,0 +1,65 @@
+import Foundation
+
+@main struct AccountConnectionTests {
+  @MainActor static func main() async {
+    var checked = 0
+    func expect(_ condition: Bool, _ message: String) {
+      precondition(condition, message); checked += 1
+    }
+    var draft = AccountConnectionDraft()
+    expect(!draft.canSubmit(token: "synthetic"), "Atlassian requires an email")
+    draft.username = "sample@example.test"
+    expect(!draft.canSubmit(token: " \n") && draft.canSubmit(token: "synthetic"), "empty credentials remain disabled")
+    expect(draft.tokenPage?.absoluteString == "https://id.atlassian.com/manage-profile/security/api-tokens",
+      "Atlassian token page is independent of GitLab draft")
+    draft.provider = "gitlab"
+    draft.baseURL = "https://git.example.test:8443/group?old=true#section"
+    expect(draft.tokenPage?.absoluteString == "https://git.example.test:8443/-/user_settings/personal_access_tokens",
+      "GitLab token URL keeps host and port while replacing resource/query/fragment")
+    draft.baseURL = "http://git.example.test"
+    expect(draft.tokenPage == nil, "token issuer rejects insecure server")
+    draft.baseURL = "https://git.example.test"
+    let credentials = draft.credentials(token: "synthetic", storage: "session")
+    expect(credentials["provider"] == .string("gitlab") && credentials["baseUrl"] == .string(draft.baseURL)
+      && credentials["token"] == .string("synthetic") && credentials["storage"] == .string("session"),
+      "credential transport preserves provider and storage choices")
+
+    var opened: [(String, Bool)] = []
+    var submitted: [JSONValue] = []
+    var reply: CheckedContinuation<Void, Error>?
+    let connection = AccountConnectionStore(openURL: { opened.append(($0, $1)) }, connect: { payload in
+      submitted.append(payload)
+      try await withCheckedThrowingContinuation { reply = $0 }
+    })
+    connection.openTokenPage(draft)
+    expect(opened.count == 1 && opened[0].1, "token issuer opens in background")
+    var invalidDraft = draft
+    invalidDraft.baseURL = "invalid"
+    connection.openTokenPage(invalidDraft)
+    expect(opened.count == 1 && !connection.error.isEmpty, "invalid issuer reports guidance without opening")
+    connection.token = "synthetic"
+    connection.storage = "session"
+    let first = Task { await connection.submit(draft) }
+    while reply == nil { await Task.yield() }
+    expect(connection.isSubmitting && connection.error.isEmpty, "submission resets earlier error and owns busy state")
+    expect(!(await connection.submit(draft)) && submitted.count == 1, "concurrent submit never duplicates credentials")
+    reply?.resume(throwing: NSError(domain: "synthetic", code: 1,
+      userInfo: [NSLocalizedDescriptionKey: "합성 연결 실패"]))
+    reply = nil
+    expect(!(await first.value) && !connection.isSubmitting && connection.token.isEmpty
+      && connection.error == "합성 연결 실패" && connection.storage == "session",
+      "failure clears secret, preserves storage choice and exposes retry error")
+    expect(draft.username == "sample@example.test" && draft.baseURL == "https://git.example.test",
+      "nonsecret form draft survives failed submission")
+    connection.token = "synthetic-retry"
+    let retry = Task { await connection.submit(draft) }
+    while reply == nil { await Task.yield() }
+    reply?.resume(); reply = nil
+    expect(await retry.value && connection.token.isEmpty && !connection.isSubmitting && connection.error.isEmpty,
+      "successful retry clears secret and returns a presentation outcome")
+    connection.token = "synthetic-close"
+    connection.clearCredentials()
+    expect(connection.token.isEmpty && connection.storage == "keychain", "dialog close/disappear clears credentials")
+    print("native account connection tests: \(checked) passed")
+  }
+}

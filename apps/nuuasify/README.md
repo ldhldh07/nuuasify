@@ -557,7 +557,7 @@ npm run smoke:native
 npm run benchmark:native -- --tauri /absolute/path/to/preserved-tauri.app
 ```
 
-네이티브 검증본은 `native/build/nuuasify.app`에 생성됩니다. macOS 12 deployment target의 현재 아키텍처용 ad-hoc 서명 앱이며 회사 설치/실계정 검증이나 공증 배포본을 의미하지 않습니다. 책임 경계, CLI/저장 호환성, 측정 조건과 남은 수동 검증은 [Swift 네이티브 전환 기록](docs/swift-native-migration.md)에 정리합니다.
+네이티브 검증본은 `native/build/nuuasify.app`에 생성됩니다. macOS 12 deployment target의 현재 아키텍처용 ad-hoc 서명 앱이며 회사 설치/실계정 검증이나 공증 배포본을 의미하지 않습니다. 네이티브 UI는 기능별 상태 소유자와 순수 표시/정책, 요청 실행을 구분합니다. 책임 경계, CLI/저장 호환성, 측정 조건과 남은 수동 검증은 [Swift 네이티브 전환 기록](docs/swift-native-migration.md)에 정리합니다.
 
 다음은 패키징한 Tauri 앱의 WKWebView에서 합성 데이터로 확인한 화면입니다. 실제 계정과 macOS 알림·키체인 권한 검증은 포함하지 않습니다.
 

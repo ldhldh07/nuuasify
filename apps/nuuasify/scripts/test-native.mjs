@@ -19,19 +19,30 @@ const run = async (command, args) => {
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
 };
+const modelSources = [
+  "JSONValue", "Models", "DemoContent", "DatePresentation", "InboxPresentation", "InboxPolicy",
+  "NativeSession", "NativeOperations", "InboxStore", "WorkPresentation", "WorkStore",
+  "SettingsPolicy", "SettingsStore", "CommentRulesStore", "AccountConnectionStore", "AppStore",
+].map(name => `native/${name}.swift`);
 try {
   const compiler = ["swiftc", "-sdk", sdk, "-target", target, "-parse-as-library"];
-  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/DemoContent.swift", "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/StoreTests.swift", "-o", path.join(output, "store-tests")]);
   await run(path.join(output, "store-tests"), []);
-  await run("/usr/bin/xcrun", [...compiler, "native/Models.swift", "native/DemoContent.swift", "native/WorkPresentation.swift", "native/tests/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/SettingsFlowTests.swift", "-o", path.join(output, "settings-tests")]);
+  await run(path.join(output, "settings-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/AccountConnectionTests.swift", "-o", path.join(output, "account-tests")]);
+  await run(path.join(output, "account-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/WorkFlowTests.swift", "-o", path.join(output, "work-flow-tests")]);
+  await run(path.join(output, "work-flow-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, "native/JSONValue.swift", "native/Models.swift", "native/InboxPresentation.swift", "native/DatePresentation.swift", "native/WorkPresentation.swift", "native/tests/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
   await run(path.join(output, "work-tests"), []);
   await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
-  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/Models.swift", "native/DemoContent.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
+  await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/JSONValue.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
   await run(path.join(output, "bridge-tests"), []);
   if (testArguments.includes("--gui-session")) {
     await run("/usr/bin/xcrun", [...compiler,
       "-import-objc-header", "native/include/nuuasify_core.h",
-      "native/Models.swift", "native/DemoContent.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
+      "native/JSONValue.swift", "native/CoreBridge.swift", "native/NativeSystem.swift",
       "native/tests/TerminationTests.swift", path.join(output, "bridge-stub.o"),
       "-o", path.join(output, "termination-tests"),
     ]);

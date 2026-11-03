@@ -18,13 +18,13 @@ public struct RootView: View {
         sidebar
         VStack(spacing: 0) {
           header
-          if store.page == .inbox && !store.accounts.isEmpty { InboxToolbar(store: store) }
+          if store.page == .inbox && !store.session.accounts.isEmpty { InboxToolbar(store: store) }
           if searchOpen && [.inbox, .work].contains(store.page) { search }
-          if !store.online { NoticeView(text: "오프라인이에요. 마지막으로 가져온 내용을 표시합니다.") }
-          if !store.error.isEmpty {
+          if !store.session.online { NoticeView(text: "오프라인이에요. 마지막으로 가져온 내용을 표시합니다.") }
+          if !store.operations.error.isEmpty {
             HStack(spacing: 0) {
-              NoticeView(text: store.error, isError: true)
-              Button { store.error = "" } label: { AppIcon(name: "close", size: 12) }
+              NoticeView(text: store.operations.error, isError: true)
+              Button { store.operations.error = "" } label: { AppIcon(name: "close", size: 12) }
                 .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("오류 안내 닫기")
             }
           }
@@ -40,8 +40,8 @@ public struct RootView: View {
           footer
         }.background(AppTheme.canvas)
       }.disabled(showingAccountDialog).accessibilityHidden(showingAccountDialog)
-      if !store.message.isEmpty {
-        VStack { Spacer(); Text(store.message).font(.system(size: 10)).foregroundColor(.white)
+      if !store.operations.message.isEmpty {
+        VStack { Spacer(); Text(store.operations.message).font(.system(size: 10)).foregroundColor(.white)
           .padding(9).background(AppTheme.text.opacity(0.8)).cornerRadius(6).padding(.bottom, 38) }
           .allowsHitTesting(false)
       }
@@ -53,12 +53,7 @@ public struct RootView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity).background(AppTheme.canvas)
       .preferredColorScheme(.light)
       .accentColor(AppTheme.brand)
-      .task(id: store.message) {
-        guard !store.message.isEmpty else { return }
-        do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
-        store.message = ""
-      }
-      .onChange(of: showingAccountDialog) { store.dialogChanged($0) }
+      .onChange(of: showingAccountDialog) { store.operations.dialogChanged($0) }
       .onReceive(NotificationCenter.default.publisher(for: .nativePresentation)) { event in
         switch event.object as? String {
         case "account-dialog": showingAccountDialog = true
@@ -68,7 +63,6 @@ public struct RootView: View {
         default: break
         }
       }
-      .onChange(of: store.query) { _ in if store.page == .work { Task { await store.loadBoard() } } }
       .background(InboxKeyboardHandler(store: store, enabled: !showingAccountDialog))
       .background(Button("") {
         guard [.inbox, .work].contains(store.page), !showingAccountDialog else { return }
@@ -88,7 +82,7 @@ public struct RootView: View {
         AppIcon(name: "refresh").frame(width: 32, height: 32)
       }.buttonStyle(.plain).accessibilityLabel("새로고침").help("새로고침")
         .keyboardShortcut("r", modifiers: .command)
-        .disabled(store.busy.contains("refresh") || store.busy.contains("work"))
+        .disabled(store.isRefreshing)
       navigation(.accounts, icon: "accounts")
       navigation(.settings, icon: "settings")
     }.padding(.vertical, 9).frame(width: 46).foregroundColor(.white.opacity(0.8)).background(AppTheme.brand)
@@ -104,16 +98,16 @@ public struct RootView: View {
   private var header: some View {
     HStack(spacing: 7) {
       Text(store.page.title).font(.system(size: 13, weight: .semibold))
-      if store.page == .inbox && !store.accounts.isEmpty {
-        if store.isInitialInboxLoading {
+      if store.page == .inbox && !store.session.accounts.isEmpty {
+        if store.inbox.isInitialInboxLoading {
           SkeletonBlock().frame(width: 22, height: 14).accessibilityLabel("알림을 가져오고 있어요")
         } else {
-          Text("\(store.unreadCount)").font(.system(size: 10, weight: .semibold))
+          Text("\(store.inbox.unreadCount)").font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 5).padding(.vertical, 2).background(AppTheme.brandSoft).cornerRadius(4)
-            .accessibilityLabel("읽지 않은 알림 \(store.unreadCount)개")
+            .accessibilityLabel("읽지 않은 알림 \(store.inbox.unreadCount)개")
         }
       }
-      if store.isDemo {
+      if store.session.isDemo {
         Text("DEMO").font(.system(size: 8)).tracking(0.7).foregroundColor(AppTheme.warningLabel)
           .padding(.horizontal, 5).padding(.vertical, 3).background(AppTheme.warningSoft).cornerRadius(3)
       }
@@ -122,7 +116,7 @@ public struct RootView: View {
         Button { searchOpen.toggle(); searchFocused = searchOpen } label: { AppIcon(name: "search", size: 15) }
           .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("검색").accessibilityValue(searchOpen ? "펼쳐짐" : "접힘")
       }
-      Button { Task { _ = await store.perform("hide") } } label: { AppIcon(name: "close", size: 15) }
+      Button { Task { await store.operations.hideWindow() } } label: { AppIcon(name: "close", size: 15) }
         .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("창 숨기기")
     }.padding(.horizontal, 14).frame(height: 46)
       .overlay(AppTheme.line.frame(height: 1), alignment: .bottom)
@@ -141,12 +135,12 @@ public struct RootView: View {
   }
   private var footer: some View {
     HStack(spacing: 5) {
-      Circle().fill(store.connectionDotStatus == .connected ? AppTheme.completed
-        : store.connectionDotStatus == .error ? AppTheme.warning : AppTheme.controlOff)
+      Circle().fill(store.inbox.connectionDotStatus == .connected ? AppTheme.completed
+        : store.inbox.connectionDotStatus == .error ? AppTheme.warning : AppTheme.controlOff)
         .frame(width: 5, height: 5).accessibilityHidden(true)
-      Text(syncLabel).lineLimit(1)
+      Text(connectionSyncLabel(accounts: store.session.accounts, online: store.session.online, isDemo: store.session.isDemo)).lineLimit(1)
       Spacer(minLength: 0)
-      if store.isDemo {
+      if store.session.isDemo {
         Button("데모 끝내기") { store.endDemo() }.buttonStyle(.plain).foregroundColor(AppTheme.brand)
       } else {
         Text("Esc").font(.system(size: 8)).padding(.horizontal, 3).padding(.vertical, 1)
@@ -156,32 +150,11 @@ public struct RootView: View {
     }.font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(.horizontal, 11)
       .frame(height: 28).overlay(AppTheme.line.frame(height: 1), alignment: .top)
   }
-  private var syncLabel: String {
-    if store.isDemo { return "데모, 샘플 알림" }
-    if !store.online { return "오프라인, 이전 알림 표시" }
-    if store.accounts.isEmpty { return "연결된 계정 없음" }
-    if store.accounts.contains(where: \.syncing) { return "동기화 중…" }
-    if store.accounts.contains(where: { !$0.error.isEmpty }) { return "연결 확인 필요" }
-    let dates = store.accounts.compactMap { syncDate($0.raw["lastSyncAt"]) }
-    guard dates.count == store.accounts.count, let oldest = dates.min() else { return "첫 동기화 대기 중" }
-    return "\(relativeTime(oldest)) 동기화"
-  }
 }
 
 extension Notification.Name {
   static let nativeCancelDialog = Notification.Name("nuuasify.cancelDialog")
   static let nativePresentation = Notification.Name("nuuasify.presentation")
-}
-func syncDate(_ value: JSONValue) -> Date? {
-  if case .number(let milliseconds) = value { return Date(timeIntervalSince1970: milliseconds / 1000) }
-  return parsedNotificationDate(value.string)
-}
-func relativeTime(_ date: Date, now: Date = Date()) -> String {
-  let delta = max(0, now.timeIntervalSince(date))
-  if delta < 60 { return "방금" }
-  if delta < 3600 { return "\(Int(delta / 60))분" }
-  if delta < 86400 { return "\(Int(delta / 3600))시간" }
-  return "\(Int(delta / 86400))일"
 }
 struct NoticeView: View {
   let text: String
@@ -206,19 +179,18 @@ struct EmptyStateView: View {
 struct FiltersView: View {
   @ObservedObject var store: AppStore
   var body: some View {
-    let available = Set(store.notifications.map(\.product))
     VStack(alignment: .leading, spacing: 14) {
       Text("제품 필터").font(.system(size: 11, weight: .semibold))
       Text("선택하지 않으면 모든 제품을 표시합니다.").font(.system(size: 10)).foregroundColor(AppTheme.muted)
-      ForEach(["jira", "gitlab", "confluence"].filter { available.isEmpty || available.contains($0) }, id: \.self) { product in
-        Toggle(isOn: Binding(get: { store.selectedProducts.contains(product) }, set: { selected in
-          if selected { store.selectedProducts.insert(product) } else { store.selectedProducts.remove(product) }
+      ForEach(store.inbox.availableProducts, id: \.self) { product in
+        Toggle(isOn: Binding(get: { store.inbox.selectedProducts.contains(product) }, set: { selected in
+          store.inbox.setProduct(product, selected: selected)
         })) { HStack(spacing: 7) { ProductIcon(product: product); Text(productName(product)) } }
           .toggleStyle(.checkbox).font(.system(size: 11))
       }
       HStack(spacing: 0) {
         Button("목록 보기") { store.selectPage(.inbox) }.buttonStyle(AppButtonStyle(.secondary))
-        Button("초기화") { store.selectedProducts = []; store.product = "all" }.buttonStyle(AppButtonStyle(.text))
+        Button("초기화") { store.inbox.resetProducts() }.buttonStyle(AppButtonStyle(.text))
       }
       Spacer()
     }.padding(.horizontal, 17).padding(.vertical, 15).frame(maxWidth: .infinity, alignment: .leading)
@@ -229,13 +201,13 @@ struct InboxToolbar: View {
   var body: some View {
         HStack {
           AppSegmentedControl(options: [("all", "전체"), ("unread", "미읽음")], selection: Binding(
-            get: { store.unreadOnly ? "unread" : "all" }, set: { store.setInboxMode($0 == "unread") }))
+            get: { store.inbox.unreadOnly ? "unread" : "all" }, set: { store.inbox.setInboxMode($0 == "unread") }))
             .frame(width: 120).accessibilityLabel("알림 보기")
           Spacer()
-          Button { Task { await store.markRead(store.notifications.filter { !$0.isRead }, read: true) } } label: {
+          Button { Task { await store.inbox.markAllRead() } } label: {
             HStack(spacing: 5) { AppIcon(name: "mark-read", size: 14); Text("전체 읽음") }
               .font(.system(size: 11)).foregroundColor(AppTheme.muted).padding(6)
-          }.buttonStyle(.plain).disabled(store.isInitialInboxLoading || store.unreadCount == 0 || store.busy.contains("read"))
+          }.buttonStyle(.plain).disabled(store.inbox.isInitialInboxLoading || store.inbox.unreadCount == 0 || store.inbox.isReading)
             .accessibilityLabel("불러온 알림 전체 읽음")
         }.padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
   }
@@ -245,16 +217,10 @@ struct InboxView: View {
   @ObservedObject var scrollPosition: NativeScrollPosition
   let connect: () -> Void
   var body: some View {
-    let rows = inboxRows(notifications: store.visibleNotifications, accounts: store.accounts,
-      collapsedProducts: store.collapsedProducts, expandedBundleIDs: store.expandedBundleIDs)
-    let bundleChildren = Dictionary(uniqueKeysWithValues: rows.flatMap { row -> [(String, BundleChildPosition)] in
-      guard case .bundleHeader(let bundle) = row, store.expandedBundleIDs.contains(bundle.id) else { return [] }
-      return bundle.items.enumerated().map { index, item in
-        (item.id, BundleChildPosition(first: index == 0, last: index == bundle.items.count - 1))
-      }
-    })
+    let rows = store.inbox.rows
+    let bundleChildren = store.inbox.bundleChildren
     VStack(spacing: 0) {
-      if store.inboxPresentationStatus == .welcome {
+      if store.inbox.inboxPresentationStatus == .welcome {
         VStack(spacing: 0) {
           AppIcon(name: "logo", size: 26).frame(width: 44, height: 44).background(AppTheme.brandSoft).cornerRadius(13).padding(.bottom, 12)
           Text("업무 알림, 한곳에서.").font(.system(size: 18, weight: .semibold)).padding(.bottom, 7)
@@ -270,18 +236,18 @@ struct InboxView: View {
         ScrollViewReader { reader in
           NativeScrollView(position: scrollPosition) {
             LazyVStack(alignment: .leading, spacing: 0) {
-              if store.isDemo {
+              if store.session.isDemo {
                 Text("샘플 알림이에요. 실제 서비스에 연결되어 있지 않습니다.")
                   .font(.system(size: 9)).foregroundColor(AppTheme.warningLabel)
                   .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                   .background(AppTheme.warningSoft)
               }
-              ForEach(store.accounts.filter { !$0.error.isEmpty }) { account in AccountErrorView(store: store, account: account) }
-              if store.inboxPresentationStatus == .loading {
+              ForEach(store.session.accounts.filter { !$0.error.isEmpty }) { account in AccountErrorView(store: store, account: account) }
+              if store.inbox.inboxPresentationStatus == .loading {
                 LoadingSkeletonView(kind: .inbox)
-              } else if store.inboxPresentationStatus == .empty {
-                EmptyStateView(title: store.hasInboxFilters ? "일치하는 알림이 없어요" : "모두 확인했어요",
-                  description: store.hasInboxFilters ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요.").frame(minHeight: 210)
+              } else if store.inbox.inboxPresentationStatus == .empty {
+                EmptyStateView(title: store.inbox.hasInboxFilters ? "일치하는 알림이 없어요" : "모두 확인했어요",
+                  description: store.inbox.hasInboxFilters ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요.").frame(minHeight: 210)
               }
               ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 switch row {
@@ -293,19 +259,19 @@ struct InboxView: View {
                 case .notification(let item): NotificationRow(store: store, item: item, bundlePosition: bundleChildren[item.id])
                 }
               }
-              ForEach(store.olderAccounts) { account in
+              ForEach(store.inbox.olderAccounts) { account in
                 VStack(spacing: 5) {
                   Button(account.raw["loadingOlder"].bool ? "불러오는 중…" : "이전 알림 더 보기") {
-                    Task { _ = await store.perform("older-notifications", .string(account.id), key: "older-" + account.id) }
-                  }.buttonStyle(AppButtonStyle(.secondary)).disabled(account.raw["loadingOlder"].bool || store.busy.contains("older-" + account.id))
+                    Task { await store.inbox.loadOlder(account) }
+                  }.buttonStyle(AppButtonStyle(.secondary)).disabled(store.inbox.isLoadingOlder(account))
                   Text("\(account.serviceName), \(account.name)").font(.system(size: 9)).foregroundColor(AppTheme.muted)
                   if !account.raw["olderError"].string.isEmpty { NoticeView(text: account.raw["olderError"].string, isError: true) }
                 }.frame(maxWidth: .infinity).padding(12)
               }
             }
-          }.onChange(of: store.focusedNotificationID) { id in if let id = id { reader.scrollTo(id) } }
-            .onChange(of: store.inboxNavigationRevision) { _ in
-              DispatchQueue.main.async { if let id = store.focusedNotificationID { reader.scrollTo(id) } }
+          }.onChange(of: store.inbox.focusedNotificationID) { id in if let id = id { reader.scrollTo(id) } }
+            .onChange(of: store.inbox.inboxNavigationRevision) { _ in
+              DispatchQueue.main.async { if let id = store.inbox.focusedNotificationID { reader.scrollTo(id) } }
             }
         }
       }
@@ -319,9 +285,9 @@ struct AccountErrorView: View {
     VStack(alignment: .leading, spacing: 6) {
       Text("\(account.serviceName), \(account.name)").font(.system(size: 10, weight: .semibold))
       Text(account.error).font(.system(size: 10)).textSelection(.enabled)
-      Button(account.syncing || store.busy.contains("retry-" + account.id) ? "연결 중…" : "다시 연결") {
-        Task { _ = await store.perform("account-retry", .string(account.id), key: "retry-" + account.id) }
-      }.buttonStyle(AppButtonStyle(.secondary)).disabled(account.syncing || !store.online || store.busy.contains("retry-" + account.id))
+      Button(store.isRetrying(account) ? "연결 중…" : "다시 연결") {
+        Task { await store.retryAccount(account) }
+      }.buttonStyle(AppButtonStyle(.secondary)).disabled(!store.canRetry(account))
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(AppTheme.warningSoft)
   }
 }
@@ -331,9 +297,9 @@ struct InboxProductHeader: View {
   let count: Int
   var isFirst = true
   var body: some View {
-    let expanded = !store.collapsedProducts.contains(product)
+    let expanded = !store.inbox.collapsedProducts.contains(product)
     Button {
-      if expanded { store.collapsedProducts.insert(product) } else { store.collapsedProducts.remove(product) }
+      store.inbox.toggleProduct(product)
     } label: {
       HStack(spacing: 6) {
         ProductIcon(product: product)
@@ -346,10 +312,6 @@ struct InboxProductHeader: View {
     }.buttonStyle(.plain).padding(.top, isFirst ? 0 : 6)
       .accessibilityLabel("\(productName(product)) 알림 \(count)개").accessibilityValue(expanded ? "펼쳐짐" : "접힘")
   }
-}
-private struct BundleChildPosition {
-  let first: Bool
-  let last: Bool
 }
 private struct BundleChildClip: Shape {
   let position: BundleChildPosition
@@ -380,7 +342,7 @@ private struct NotificationRow: View {
       ProductIcon(product: item.product, size: 17).padding(.top, 2)
       Button {
         let background = NSEvent.modifierFlags.contains(.command)
-        Task { await store.open(item, background: background) }
+        Task { await store.inbox.open(item, background: background) }
       } label: {
         VStack(alignment: .leading, spacing: 3) {
           NotificationTitle(item: item).font(.system(size: 11, weight: .medium)).foregroundColor(item.isRead ? AppTheme.muted : AppTheme.text)
@@ -392,16 +354,16 @@ private struct NotificationRow: View {
       VStack(spacing: 4) {
         Text(parsedNotificationDate(item.timestamp).map { relativeTime($0) } ?? "").font(.system(size: 8)).foregroundColor(AppTheme.muted).lineLimit(1)
         if item.destination != item.url {
-          Button("원문 보기") { Task { await store.open(item, original: true) } }.buttonStyle(.plain).font(.system(size: 9)).foregroundColor(AppTheme.muted)
+          Button("원문 보기") { Task { await store.inbox.open(item, original: true) } }.buttonStyle(.plain).font(.system(size: 9)).foregroundColor(AppTheme.muted)
         }
-        Button { Task { await store.markRead([item], read: !item.isRead) } } label: {
-          AppIcon(name: item.isRead ? (!store.isDemo && item.product == "gitlab" ? "check" : "undo") : "mark-read", size: 15).foregroundColor(AppTheme.muted).frame(width: 24, height: 24)
+        Button { Task { await store.inbox.markRead([item], read: !item.isRead) } } label: {
+          AppIcon(name: item.isRead ? (!store.session.isDemo && item.product == "gitlab" ? "check" : "undo") : "mark-read", size: 15).foregroundColor(AppTheme.muted).frame(width: 24, height: 24)
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AppTheme.line, lineWidth: 1))
         }.buttonStyle(.plain).accessibilityLabel(item.isRead ? "읽지 않음으로 표시" : "읽음으로 표시")
-          .disabled(store.busy.contains("read") || (!store.isDemo && item.product == "gitlab" && item.isRead))
+          .disabled(store.inbox.isReading || (!store.inbox.canToggleRead(item)))
       }.frame(minWidth: 23)
     }.padding(.leading, bundlePosition == nil ? 12 : 10).padding(.trailing, 12).padding(.vertical, 10)
-      .background(hovered || store.focusedNotificationID == item.id ? AppTheme.brandSoft
+      .background(hovered || store.inbox.focusedNotificationID == item.id ? AppTheme.brandSoft
         : item.isRead ? (bundlePosition == nil ? AppTheme.canvas : AppTheme.surfaceLight) : AppTheme.brandTint)
       .overlay(alignment: .bottom) { if bundlePosition?.last != true { AppTheme.line.frame(height: 1) } }
       .overlay(alignment: .leading) { if !item.isRead && bundlePosition == nil { AppTheme.brand.frame(width: 2) } }
@@ -410,11 +372,11 @@ private struct NotificationRow: View {
       .padding(.bottom, bundlePosition?.last == true ? 12 : 0)
       .onHover { hovered = $0 }
       .id(item.id).contextMenu {
-        Button("열기") { Task { await store.open(item) } }
-        Button("창을 유지하고 열기") { Task { await store.open(item, background: true) } }
-        if item.destination != item.url { Button("원문 열기") { Task { await store.open(item, original: true) } } }
-        Button(item.isRead ? "읽지 않음으로 표시" : "읽음으로 표시") { Task { await store.markRead([item], read: !item.isRead) } }
-          .disabled(!store.isDemo && item.product == "gitlab" && item.isRead)
+        Button("열기") { Task { await store.inbox.open(item) } }
+        Button("창을 유지하고 열기") { Task { await store.inbox.open(item, background: true) } }
+        if item.destination != item.url { Button("원문 열기") { Task { await store.inbox.open(item, original: true) } } }
+        Button(item.isRead ? "읽지 않음으로 표시" : "읽음으로 표시") { Task { await store.inbox.markRead([item], read: !item.isRead) } }
+          .disabled(!store.inbox.canToggleRead(item))
       }
   }
 
@@ -424,11 +386,11 @@ struct InboxBundleHeader: View {
   let bundle: InboxBundle
   @State private var hovered = false
   var body: some View {
-    let expanded = store.expandedBundleIDs.contains(bundle.id)
+    let expanded = store.inbox.expandedBundleIDs.contains(bundle.id)
     HStack(alignment: .top, spacing: 9) {
       ProductIcon(product: bundle.items.first?.product ?? "jira", size: 17).padding(.top, 2)
       Button {
-        if expanded { store.expandedBundleIDs.remove(bundle.id) } else { store.expandedBundleIDs.insert(bundle.id) }
+        store.inbox.toggleBundle(bundle.id)
       } label: {
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 6) { Text(bundle.title).font(.system(size: 11, weight: .semibold)); AppIcon(name: "chevron", size: 11).rotationEffect(.degrees(expanded ? 90 : 0)) }
@@ -439,14 +401,14 @@ struct InboxBundleHeader: View {
       VStack(spacing: 4) {
         Text(parsedNotificationDate(bundle.timestamp).map { relativeTime($0) } ?? "")
           .font(.system(size: 8)).foregroundColor(AppTheme.muted).lineLimit(1)
-        Button { Task { await store.markRead(bundle.items, read: !bundle.isRead) } } label: {
+        Button { Task { await store.inbox.markRead(bundle.items, read: !bundle.isRead) } } label: {
           AppIcon(name: bundle.isRead ? "undo" : "mark-read", size: 15).frame(width: 24, height: 24)
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AppTheme.line, lineWidth: 1))
-        }.buttonStyle(.plain).disabled(store.busy.contains("read"))
+        }.buttonStyle(.plain).disabled(store.inbox.isReading)
           .accessibilityLabel(bundle.isRead ? "묶음 전체 읽지 않음으로 표시" : "묶음 전체 읽음으로 표시")
       }
     }.padding(.horizontal, 12).padding(.vertical, 10)
-      .background(hovered || store.focusedNotificationID == bundle.id ? AppTheme.brandSoft
+      .background(hovered || store.inbox.focusedNotificationID == bundle.id ? AppTheme.brandSoft
         : bundle.isRead ? AppTheme.canvas : AppTheme.brandTint)
       .overlay(AppTheme.line.frame(height: 1), alignment: .bottom)
       .overlay(alignment: .leading) { if !bundle.isRead { AppTheme.brand.frame(width: 2) } }
@@ -483,7 +445,7 @@ struct InboxKeyboardHandler: NSViewRepresentable {
       default: key = event.charactersIgnoringModifiers?.lowercased() ?? ""
       }
       if modifiers.contains(.command) && key != "enter" { return event }
-      return store.handleInboxKey(key, background: modifiers.contains(.command)) ? nil : event
+      return store.inbox.handleInboxKey(key, background: modifiers.contains(.command)) ? nil : event
     }
     return view
   }

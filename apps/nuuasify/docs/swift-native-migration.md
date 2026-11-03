@@ -28,8 +28,10 @@ Electron 시절부터 세 패키지를 같은 HOME 합성 입력으로 새로 �
 ```mermaid
 flowchart TD
   Input[사용자 입력] --> View[SwiftUI 선언적 View]
-  View --> Store[MainActor AppStore 의도와 화면 상태]
-  Store --> Bridge[CoreBridge 비동기 C ABI]
+  View --> Features[Inbox / Work / Settings / Rules 기능 상태와 동작]
+  Store[AppStore 앱 조합과 탐색] --> Features
+  Features --> Operations[NativeOperations 요청 실행과 피드백]
+  Operations --> Bridge[CoreBridge 비동기 C ABI]
   Bridge --> Runtime[Rust Runtime]
   Runtime --> Service[NativeService]
   Service --> Policy[순수 정규화와 규칙 및 업무 정책]
@@ -40,7 +42,9 @@ flowchart TD
   Service --> Events[순서 있는 snapshot 이벤트]
   Events --> Bridge
   Bridge --> Store
-  Store --> Derived[순수 필터와 표시 모델]
+  Store --> Session[NativeSession 서버 snapshot과 데모]
+  Session --> Features
+  Features --> Derived[순수 정책과 표시 모델]
   Derived --> View
   Host[AppKit 호스트와 NativeSystem] --> Bridge
   Host --> OS[메뉴바 / 창 / 외부 링크 / OS 알림]
@@ -54,7 +58,15 @@ flowchart TD
 | [`native/NativeHost.swift`](../native/NativeHost.swift) | AppKit 패널/메뉴바, 표시와 포커스, 창 위치, 종료와 합성 실행 경계 |
 | [`native/NativeSystem.swift`](../native/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
 | [`native/CoreBridge.swift`](../native/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
-| [`native/Models.swift`](../native/Models.swift) | MainActor AppStore, 사용자 의도/초안, 명명된 표시 모델과 파생 값 |
+| [`native/AppStore.swift`](../native/AppStore.swift) | 기능 조합, 공유 검색/페이지 탐색, 초기 hydration과 순서 있는 이벤트 배분 |
+| [`native/NativeSession.swift`](../native/NativeSession.swift) | 실제 서버 snapshot, 독립된 데모 데이터, snapshot revision과 계정 generation |
+| [`native/InboxStore.swift`](../native/InboxStore.swift) | 알림 필터/펼침/포커스, 낙관적 읽음 intent와 직렬 요청 큐 |
+| [`native/WorkStore.swift`](../native/WorkStore.swift) | 업무 조회/보기/접힘, 최신 board 보호, 상세 조회와 최근 25개 캐시 |
+| [`native/SettingsStore.swift`](../native/SettingsStore.swift), [`CommentRulesStore.swift`](../native/CommentRulesStore.swift) | 설정 실행 절차, 규칙 편집 세션과 저장/미리보기 |
+| [`native/AccountConnectionStore.swift`](../native/AccountConnectionStore.swift) | 대화상자 수명의 연결 제출/비밀 입력, 토큰 발급 URL과 credentials 변환 |
+| [`native/NativeOperations.swift`](../native/NativeOperations.swift) | 요청 중복 방지, 진행/오류/메시지와 타이머 수명. 허용 정책은 실행하지 않음 |
+| [`native/Models.swift`](../native/Models.swift), [`JSONValue.swift`](../native/JSONValue.swift) | 명명된 표시 모델과 Rust JSON 전송 경계 |
+| [`native/InboxPolicy.swift`](../native/InboxPolicy.swift), [`InboxPresentation.swift`](../native/InboxPresentation.swift), [`WorkPresentation.swift`](../native/WorkPresentation.swift), [`SettingsPolicy.swift`](../native/SettingsPolicy.swift) | I/O 없는 열기/묶음/키보드/읽음 배치/업무 표시/설정 선행 조건 판단 |
 | [`native/Views.swift`](../native/Views.swift), [`WorkViews.swift`](../native/WorkViews.swift), [`SettingsViews.swift`](../native/SettingsViews.swift), [`AccountViews.swift`](../native/AccountViews.swift) | 네이티브 컨트롤 조합과 이벤트 전달. provider 조회나 규칙 실행을 소유하지 않음 |
 | [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs), [`ffi.rs`](../src-tauri/src/ffi.rs) | 호스트 독립 Rust 모듈과 C ABI 진입점 |
 | [`runtime.rs`](../src-tauri/src/runtime.rs), [`native_service.rs`](../src-tauri/src/native_service.rs) | 기존 UI/CLI 명령 조합, 서버 상태와 서비스 수명 |
@@ -68,9 +80,19 @@ Tauri 호스트도 동일한 Rust 서비스 소스와 정책을 계속 사용합
 
 Swift가 소유하는 것은 현재 화면, 검색/필터, 펼친 항목, 포커스, 진행/오류와 입력 초안입니다. 알림 필터, 미읽음 수와 표시용 카드 등은 현재 상태에서 계산합니다. 별도 effect로 같은 값을 다시 저장하지 않습니다. `ConnectedAccount`, `InboxNotification`, `WorkCard`, `CommentRuleDraft`처럼 의미 있는 이름을 사용하고 원격 상세와 기존 명령 경계에는 `JSONValue`를 유지합니다. 전체 원격 JSON을 정적 타입으로 바꿨다는 뜻은 아닙니다.
 
-읽음/미읽음처럼 순서가 의미 있는 사용자 의도만 AppStore에서 큐로 직렬화합니다. 계정/업무 조회에는 generation을 두어 계정 변경이나 새 요청 이후의 오래된 결과를 무시합니다. 규칙 초안은 store가 소유하며 수정 가능한 규칙 ID와 별도의 안정된 UUID를 사용합니다. 갱신과 화면 이동이 초안을 다시 만들지 않게 했습니다. 계정 토큰 입력은 대화상자 안에서만 유지하고 제출/닫기 시 비웁니다.
+읽음/미읽음처럼 순서가 의미 있는 사용자 의도만 `InboxStore`에서 큐로 직렬화합니다. 계정/업무 조회에는 generation을 두어 계정 변경이나 새 요청 이후의 오래된 결과를 무시합니다. 규칙 초안은 store가 소유하며 수정 가능한 규칙 ID와 별도의 안정된 UUID를 사용합니다. 갱신과 화면 이동이 초안을 다시 만들지 않게 했습니다. 계정 토큰 입력은 대화상자 안에서만 유지하고 제출/닫기 시 비웁니다.
 
 상세 context는 Swift에서도 최근 25개로 제한합니다. 다시 펼치거나 업무를 수동 갱신하면 기존 Rust TTL 캐시를 통해 다시 요청합니다. 계정 집합이 바뀌면 관련 상세와 오류/펼침 상태를 비웁니다. UI와 Rust 캐시의 목적과 수명을 분리했습니다.
+
+### UI 책임 정리 (2026-11-03)
+
+Swift 전환 당시 하나였던 AppStore의 상태/동작을 기능별로 나눴습니다. View는 컨트롤 구성과 Binding, 의미 있는 동작 전달을 담당합니다. 포커스, hover, 확인창과 스크롤은 표현 수명에 남깁니다. 권한 요청/설정 저장 순서, 규칙 편집 절차, credentials 구성과 제출, 데모 링크 차단, 업무 상세 요청 절차는 View에서 실행하지 않습니다. 이 변경은 레이아웃, 글꼴, 문구나 서버 필터 정책을 변경하기 위한 작업이 아닙니다.
+
+정책은 입력을 받아 판단/표시 모델을 반환하고, 기능 소유자가 결과에 따라 상태와 I/O를 수행합니다. 예를 들어 `SettingUpdatePlan`은 알림 권한 선행 여부를 결정하고 `SettingsStore`가 권한 성공 후 저장합니다. `notificationOpenDecision`은 샘플/열기/링크 없음으로 구분하며, `InboxStore`는 실제 링크 열기 성공 후 최신 설정의 읽음 정책을 적용합니다. 읽음 배치의 계정/1000개 제한은 순수 계산이고, 직렬 큐/실패 복구/ordered snapshot 확인은 실행 책임입니다. Rust의 provider/템플릿/주체 필터 정책을 Swift에 복제하지 않습니다.
+
+검색어는 `NativeNavigation` 하나를 인박스와 업무가 공유합니다. 규칙 초안은 `CommentRulesStore` 수명이므로 화면 이동/폴링에도 유지되고 최초 편집 때만 원본에서 만듭니다. 연결 토큰은 `AccountConnectionStore`를 대화상자가 소유하여 제출 성공/실패와 닫기 시 비웁니다. `AppStore`는 앱 chrome에 필요한 세션/진행/알림/업무 변경을 전달하고, 설정 화면은 설정과 규칙 소유자를 직접 관찰합니다. 구독은 약한 참조와 소유자 수명에 묶으며 파생 목록을 동기화용 상태로 다시 저장하지 않습니다.
+
+검증은 기존 118개 상태/모델 회귀를 새 소유자에 연결해 유지하고, 원본에서 설정/규칙 요청 16개를 먼저 확인한 뒤 기능별 권한·초안·비밀 입력·동시 요청 회귀를 추가했습니다. 수치상 메모리 감소나 성능 향상은 이 구조 정리만으로 주장하지 않습니다. 패키지 합성 실행과 캡처는 실제 회사 계정, 물리 키보드/VoiceOver 검증을 대신하지 않습니다.
 
 ### 목록 수명과 지연 생성
 
