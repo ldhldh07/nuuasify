@@ -47,7 +47,7 @@ async function main() {
   let server, child, failure, runtimeLog = "";
   const cleanup = { appExited: false, socketRemoved: false, profileRemoved: false };
   try {
-    server = await startFixture(profile, executable, { itemCount: items });
+    server = await startFixture(profile, executable, { itemCount: items, readDelayMs: 1500 });
     await fs.writeFile(fixture, JSON.stringify(server.configuration), { mode: 0o600 });
     const rules = defaultNotificationRules();
     const blockedRules = rules.map(rule => ({ ...rule, actorFilter: { mode: "blocklist", names: ["예시 작성자"] } }));
@@ -85,7 +85,9 @@ async function main() {
       ["native-presentation", "rule-first"], ["native-capture"],
       ["native-presentation", "rules-preview"], ["native-capture"],
       ["install-cli"], ["native-wait", 4000],
-      ["native-select", "inbox"], ["native-capture"],
+      ["native-select", "inbox"], ["native-tray-state"],
+      ["native-press", "불러온 알림 전체 읽음"], ["native-wait", 100], ["native-tray-state"],
+      ["native-wait-idle"], ["native-tray-state"], ["native-capture"],
       ["native-presentation", "search"], ["native-capture"],
       ["native-presentation", "search"],
       ["native-select", "filters"], ["native-capture"],
@@ -183,7 +185,7 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 7);
+    assert.equal(controls.length, 8);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -196,6 +198,13 @@ async function main() {
     assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
     assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,
       "Actual top control must move the real native viewport to its beginning");
+    const readTray = report.actions.filter(action => action.method === "native-tray-state");
+    assert.equal(readTray.length, 3);
+    assert.ok(readTray[0].redPixels > 10 && readTray[0].unread > 0);
+    assert.equal(readTray[1].reading, true, "Delayed provider must still be awaiting its read response");
+    assert.equal(readTray[1].unread, 0);
+    assert.equal(readTray[1].redPixels, 0, "Actual menu bar dot must disappear before the provider read completes");
+    assert.equal(readTray[2].redPixels, 0, "Acknowledgement must keep the dot cleared");
     const screenshots = report.actions.filter(action => action.capture).map(action => action.capture);
     const trayResults = report.actions.filter(action => action.method === "native-tray-fixture");
     assert.equal(trayResults.length, trayFixtures.length);

@@ -29,6 +29,12 @@ extension Notification.Name {
     work = WorkStore(session: session, navigation: navigation, operations: operations)
     preferences = SettingsStore(session: session, operations: operations)
     rules = CommentRulesStore(session: session, operations: operations)
+    // Published values arrive before assignment; use the emitted overrides so
+    // the menu bar shares the inbox's immediate projection, including rollback.
+    session.$readOverrides.dropFirst().sink { [weak self] overrides in
+      guard let self else { return }
+      self.onSnapshot?(self.session.snapshot(applying: overrides))
+    }.store(in: &observations)
     // The shell displays feedback and unread/connection chrome from these owners.
     for changes in [session.objectWillChange, navigation.objectWillChange, operations.objectWillChange,
       inbox.objectWillChange, work.objectWillChange] {
@@ -94,7 +100,7 @@ extension Notification.Name {
     guard let accountsChanged = session.applySnapshot(value) else { return }
     inbox.snapshotChanged(accountsChanged: accountsChanged)
     work.snapshotChanged(accountsChanged: accountsChanged)
-    onSnapshot?(value)
+    onSnapshot?(session.snapshot(applying: session.readOverrides))
     if page == .work && !session.isDemo { Task { await work.loadBoard() } }
   }
 

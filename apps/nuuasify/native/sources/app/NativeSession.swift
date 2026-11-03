@@ -25,10 +25,13 @@ import SwiftUI
   var isDemo: Bool { demo != nil }
   var displayedSnapshot: JSONValue {
     if let demo { return demo.snapshot }
-    guard !readOverrides.isEmpty else { return snapshot }
+    return snapshot(applying: readOverrides)
+  }
+  func snapshot(applying overrides: [String: Bool]) -> JSONValue {
+    guard !overrides.isEmpty else { return snapshot }
     var displayed = snapshot.object
     displayed["notifications"] = .array(snapshot["notifications"].array.map { raw in
-      guard let read = readOverrides[InboxNotification(raw: raw).id] else { return raw }
+      guard let read = overrides[InboxNotification(raw: raw).id] else { return raw }
       var item = raw.object
       item["read"] = .bool(read)
       return .object(item)

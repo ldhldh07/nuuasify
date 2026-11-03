@@ -291,7 +291,14 @@ private actor ControlledReads {
     let optimisticReads = ControlledReads()
     let optimisticStore = AppStore(
       request: { try await optimisticReads.request($0, $1) }, openURL: { _, _ in })
+    var optimisticHostSnapshots: [JSONValue] = []
+    optimisticStore.onSnapshot = { optimisticHostSnapshots.append($0) }
     await optimisticStore.start()
+    optimisticStore.query = "존재하지 않는 합성 검색어"
+    expect(optimisticStore.inbox.visibleNotifications.isEmpty
+      && optimisticHostSnapshots.last?["notifications"].array.contains { !$0["read"].bool } == true,
+      "search hiding unread rows does not clear the real tray count")
+    optimisticStore.query = ""
     let optimisticRead = Task { await optimisticStore.inbox.markRead(optimisticStore.inbox.notifications, read: true) }
     while !(await optimisticReads.waiting) { await Task.yield() }
     expect(
@@ -299,12 +306,24 @@ private actor ControlledReads {
         && optimisticStore.operations.busy.contains("read"),
       "read intent immediately updates the inbox and disables repeated mark-all actions")
     expect(optimisticStore.session.snapshot == fixture, "optimistic read never mutates authoritative snapshot")
+    expect(optimisticHostSnapshots.last?["notifications"].array.allSatisfy { $0["read"].bool } == true,
+      "host tray snapshot clears unread immediately while its server request is still pending")
     expect(optimisticStore.session.displayedSnapshot["notifications"].array[0]["read"].bool,
       "the shared displayed snapshot projects pending reads for every feature")
     expect(!optimisticStore.inbox.isMarkingAllRead,
       "an individual read never blocks the distinct mark-all action")
     optimisticStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
     expect(optimisticStore.inbox.notifications[0].isRead, "poll snapshots cannot flash an in-flight read back to unread")
+    expect(optimisticHostSnapshots.last?["notifications"].array.allSatisfy { $0["read"].bool } == true,
+      "stale polling cannot flash the tray dot back during a pending read")
+    var incomingSnapshot = fixture.object
+    var incomingItem = fixture["notifications"].array[0].object
+    incomingItem["id"] = .string("new-during-read")
+    incomingSnapshot["notifications"] = .array(fixture["notifications"].array + [.object(incomingItem)])
+    optimisticStore.receive(frame: .object(["event": .string("changed"), "value": .object(incomingSnapshot)]))
+    expect(optimisticHostSnapshots.last?["notifications"].array.filter { !$0["read"].bool }.count == 1,
+      "new unrelated unread arrivals retain the tray dot during a pending read")
+    optimisticStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
     await optimisticReads.finish()
     await optimisticRead.value
     expect(
@@ -340,15 +359,21 @@ private actor ControlledReads {
     let failedReads = ControlledReads()
     let failedReadStore = AppStore(
       request: { try await failedReads.request($0, $1) }, openURL: { _, _ in })
+    var failedHostSnapshots: [JSONValue] = []
+    failedReadStore.onSnapshot = { failedHostSnapshots.append($0) }
     await failedReadStore.start()
     let failedRead = Task { await failedReadStore.inbox.markRead(failedReadStore.inbox.notifications, read: true) }
     while !(await failedReads.waiting) { await Task.yield() }
+    expect(failedHostSnapshots.last?["notifications"].array.allSatisfy { $0["read"].bool } == true,
+      "tray hides its dot optimistically before a read can fail")
     await failedReads.fail()
     await failedRead.value
     expect(
       !failedReadStore.inbox.notifications[0].isRead && failedReadStore.session.snapshot == fixture
         && failedReadStore.operations.error == "합성 읽음 거절" && !failedReadStore.operations.busy.contains("read"),
       "failed latest read rolls back only its projection and exposes recovery without altering the snapshot")
+    expect(failedHostSnapshots.last?["notifications"].array.contains { !$0["read"].bool } == true,
+      "tray dot returns alongside inbox rollback when reading fails")
     let supersededReads = ControlledReads()
     let supersededStore = AppStore(
       request: { try await supersededReads.request($0, $1) }, openURL: { _, _ in })
@@ -443,6 +468,8 @@ private actor ControlledReads {
     let demoRequests = Requests()
     let demoStore = AppStore(
       request: { try await demoRequests.request($0, $1) }, openURL: { _, _ in })
+    var demoHostSnapshots: [JSONValue] = []
+    demoStore.onSnapshot = { demoHostSnapshots.append($0) }
     await demoStore.start()
     var sampleState = fixture.object
     sampleState["accounts"] = value("[{\"id\":\"sample\",\"name\":\"샘플 계정\",\"provider\":\"atlassian\"}]")
@@ -488,12 +515,16 @@ private actor ControlledReads {
       demoStore.inbox.notifications[0].isRead && demoStore.session.snapshot == fixture
         && demoStore.operations.message.hasPrefix("샘플 알림"),
       "demo opens only show sample guidance and apply mark-on-open in memory")
+    expect(demoHostSnapshots.last == fixture,
+      "demo read actions never clear the real profile's tray unread state")
     await demoStore.inbox.markRead(demoStore.inbox.notifications, read: false)
     demoStore.receive(frame: .object(["event": .string("changed"), "value": .object(confirmedRead)]))
     expect(
       !demoStore.inbox.notifications[0].isRead && demoStore.session.snapshot == .object(confirmedRead)
         && demoStore.session.settings == fixture["settings"],
       "real ordered snapshots update independently without replacing sample read choices or real settings")
+    expect(demoHostSnapshots.last == .object(confirmedRead),
+      "real ordered tray updates stay independent of unread demo notifications")
     demoStore.inbox.selectedProducts = ["gitlab"]
     demoStore.query = "샘플"
     demoStore.endDemo()
