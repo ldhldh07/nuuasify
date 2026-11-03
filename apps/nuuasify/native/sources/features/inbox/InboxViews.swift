@@ -7,7 +7,8 @@ struct InboxToolbar: View {
         HStack {
           AppSegmentedControl(options: [("all", "전체"), ("unread", "미읽음")], selection: Binding(
             get: { store.inbox.unreadOnly ? "unread" : "all" }, set: { store.inbox.setInboxMode($0 == "unread") }))
-            .frame(width: 120).accessibilityLabel("알림 보기")
+            .frame(width: 120).accessibilityElement(children: .contain).accessibilityLabel("알림 보기")
+            .disabled(store.inbox.isInitialInboxLoading)
           Spacer()
           Button { Task { await store.inbox.markAllRead() } } label: {
             HStack(spacing: 5) { AppIcon(name: "mark-read", size: 14); Text("전체 읽음") }
