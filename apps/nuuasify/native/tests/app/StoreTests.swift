@@ -51,11 +51,13 @@ private actor Requests {
   }
 }
 private actor DelayedResponse {
+  var calls: [(String, [JSONValue])] = []
   let delayedMethod: String
   private var response: CheckedContinuation<JSONValue, Never>?
   var waiting: Bool { response != nil }
   init(_ method: String) { delayedMethod = method }
   func request(_ method: String, _ args: [JSONValue]) async -> JSONValue {
+    calls.append((method, args))
     if method == delayedMethod { return await withCheckedContinuation { response = $0 } }
     if method == "state" { return fixture }
     return .null
@@ -678,6 +680,128 @@ private actor ControlledReads {
     expect(notificationReadBatches(activityBundle.items).first?.items.map(\.serviceID)
       == activityBundle.items.map(\.serviceID),
       "activity read requests address both originals through the existing account boundary")
+    expect(activityBundle.openTarget?.serviceID == .string("mentioned-comment"),
+      "activity header prefers the comment anchor over its newer attachment event")
+    expect(initialBundle.openTarget?.serviceID == .string("1"),
+      "ordinary comment headers open their newest navigable member")
+    expect(InboxBundle(items: [], identity: "empty").openTarget == nil,
+      "empty bundles do not invent an external destination")
+    var noAnchor = mentionedComment
+    noAnchor["url"] = .string("https://example.test/browse/TEST-1?focusedCommentId=")
+    let noAnchorBundle = InboxBundle(
+      items: [InboxNotification(raw: .object(attachedFiles)), InboxNotification(raw: .object(noAnchor))],
+      identity: "empty-comment-anchor")
+    expect(noAnchorBundle.openTarget?.serviceID == .number(100),
+      "an empty focusedCommentId never outranks the newest navigable member")
+    func makeBundleStore(_ calls: Requests, items: [InboxNotification], markOnOpen: Bool = true) async -> AppStore {
+      let result = AppStore(request: { try await calls.request($0, $1) }, openURL: { _, _ in })
+      await result.start()
+      var snapshot = fixture.object
+      snapshot["notifications"] = .array(items.map(\.raw))
+      snapshot["settings"] = .object(["markAsReadOnOpen": .bool(markOnOpen)])
+      result.receive(frame: .object(["event": .string("changed"), "value": .object(snapshot)]))
+      return result
+    }
+    let bundleOpenRequests = Requests()
+    let bundleOpenStore = await makeBundleStore(bundleOpenRequests, items: activityBundle.items)
+    await bundleOpenStore.inbox.open(activityBundle, background: true)
+    let bundleOpenCalls = await bundleOpenRequests.calls
+    let bundleOpened = bundleOpenCalls.filter { $0.0 == "open" }
+    expect(bundleOpened.count == 1 && bundleOpened[0].1.first?.string == mentionedComment["url"]?.string
+      && bundleOpened[0].1.last?["background"] == .bool(true),
+      "one bundle activation opens its comment URL once and preserves Command-click background intent")
+    let openedBundleReads = bundleOpenCalls.filter { $0.0 == "read" }
+    expect(openedBundleReads.count == 1
+      && openedBundleReads[0].1.first?["ids"].array == activityBundle.items.map(\.serviceID),
+      "opening the activity sends both original unread IDs through one account read batch")
+    expect(bundleOpenStore.inbox.notifications.allSatisfy(\.isRead),
+      "bundle activation projects every member read in the shared inbox state")
+    var readComment = mentionedComment
+    readComment["read"] = .bool(true)
+    let partialOpenBundle = InboxBundle(
+      items: [InboxNotification(raw: .object(attachedFiles)), InboxNotification(raw: .object(readComment))],
+      identity: "partial")
+    let partialOpenRequests = Requests()
+    let partialOpenStore = await makeBundleStore(partialOpenRequests, items: partialOpenBundle.items)
+    await partialOpenStore.inbox.open(partialOpenBundle)
+    let partialCalls = await partialOpenRequests.calls
+    expect(partialCalls.last { $0.0 == "open" }?.1.first?.string == mentionedComment["url"]?.string
+      && partialCalls.last { $0.0 == "read" }?.1.first?["ids"].array == [.number(100)],
+      "an already-read representative still opens the comment and reads its unread attachment sibling")
+    let noMarkRequests = Requests()
+    let noMarkStore = await makeBundleStore(noMarkRequests, items: activityBundle.items, markOnOpen: false)
+    await noMarkStore.inbox.open(activityBundle)
+    let noMarkCalls = await noMarkRequests.calls
+    expect(noMarkCalls.filter { $0.0 == "open" }.count == 1
+      && noMarkCalls.allSatisfy { $0.0 != "read" } && noMarkStore.inbox.unreadCount == 2,
+      "disabled mark-on-open keeps both bundle members unread while still opening one URL")
+    let bundleFailureRequests = Requests()
+    await bundleFailureRequests.setOpenFailure(true)
+    let bundleFailureStore = await makeBundleStore(bundleFailureRequests, items: activityBundle.items)
+    await bundleFailureStore.inbox.open(activityBundle)
+    expect(await bundleFailureRequests.calls.allSatisfy { $0.0 != "read" },
+      "failed bundle navigation never consumes either notification")
+    expect(bundleFailureStore.inbox.unreadCount == 2
+      && bundleFailureStore.operations.error == "합성 링크 열기 실패",
+      "failed bundle navigation leaves both unread and surfaces the existing recovery error")
+    let missingBundle = InboxBundle(items: activityBundle.items.map { item in
+      var raw = item.raw.object
+      raw["url"] = .string("")
+      return InboxNotification(raw: .object(raw))
+    }, identity: "missing-url")
+    let missingRequests = Requests()
+    let missingStore = await makeBundleStore(missingRequests, items: missingBundle.items)
+    await missingStore.inbox.open(missingBundle)
+    expect(await missingRequests.calls.allSatisfy { $0.0 != "open" && $0.0 != "read" },
+      "bundles without a destination never invoke opener or read mutations")
+    expect(missingStore.inbox.unreadCount == 2 && !missingStore.operations.error.isEmpty,
+      "missing bundle destinations preserve unread state and explain why they cannot open")
+    let bundleReadFailureRequests = Requests()
+    await bundleReadFailureRequests.setReadFailure()
+    let bundleReadFailureStore = await makeBundleStore(bundleReadFailureRequests, items: activityBundle.items)
+    await bundleReadFailureStore.inbox.open(activityBundle)
+    expect(bundleReadFailureStore.inbox.unreadCount == 2
+      && bundleReadFailureStore.operations.error == "합성 읽음 실패",
+      "a failed bundled read restores every original unread member after navigation succeeds")
+    let sampleBundleRequests = Requests()
+    let sampleBundleStore = await makeBundleStore(sampleBundleRequests, items: activityBundle.items)
+    var sampleBundleSnapshot = fixture.object
+    sampleBundleSnapshot["notifications"] = .array(activityBundle.items.map(\.raw))
+    sampleBundleStore.startDemo(NativeDemoContent(snapshot: .object(sampleBundleSnapshot), boards: [:]))
+    let sampleCallsBefore = await sampleBundleRequests.calls.filter { ["open", "read"].contains($0.0) }.count
+    await sampleBundleStore.inbox.open(activityBundle)
+    expect(await sampleBundleRequests.calls.filter { ["open", "read"].contains($0.0) }.count == sampleCallsBefore,
+      "sample bundle activation never sends a real opener or read mutation")
+    expect(sampleBundleStore.inbox.notifications.allSatisfy(\.isRead)
+      && sampleBundleStore.session.snapshot["notifications"].array.allSatisfy { !$0["read"].bool },
+      "sample bundle activation reads sample members without changing the real profile")
+    let delayedBundleOpen = DelayedResponse("open")
+    let staleBundleStore = AppStore(
+      request: { await delayedBundleOpen.request($0, $1) }, openURL: { _, _ in })
+    await staleBundleStore.start()
+    var delayedBundleSnapshot = fixture.object
+    delayedBundleSnapshot["notifications"] = .array(activityBundle.items.map(\.raw))
+    staleBundleStore.receive(frame: .object(["event": .string("changed"), "value": .object(delayedBundleSnapshot)]))
+    let staleBundleOpen = Task { await staleBundleStore.inbox.open(activityBundle) }
+    while !(await delayedBundleOpen.waiting) { await Task.yield() }
+    staleBundleStore.receive(frame: value(#"{"event":"changed","value":{"accounts":[],"notifications":[],"settings":{},"online":true}}"#))
+    await delayedBundleOpen.finish(.null)
+    await staleBundleOpen.value
+    expect(await delayedBundleOpen.calls.allSatisfy { $0.0 != "read" },
+      "an old bundle opener cannot mark notifications read after its account is removed")
+    let keyboardOpenRequests = Requests()
+    let keyboardOpenStore = await makeBundleStore(keyboardOpenRequests, items: activityBundle.items)
+    keyboardOpenStore.inbox.focusedNotificationID = activityBundle.id
+    expect(keyboardOpenStore.inbox.handleInboxKey("enter", background: true),
+      "Enter activates a rendered bundle header")
+    for _ in 0..<100 where await keyboardOpenRequests.calls.allSatisfy({ $0.0 != "read" }) {
+      try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    let keyboardOpenCalls = await keyboardOpenRequests.calls
+    expect(keyboardOpenCalls.filter { $0.0 == "open" }.count == 1
+      && keyboardOpenCalls.last { $0.0 == "read" }?.1.first?["ids"].array == activityBundle.items.map(\.serviceID)
+      && keyboardOpenStore.inbox.expandedBundleIDs.isEmpty,
+      "Enter opens and reads the entire bundle while leaving disclosure state unchanged")
     expect(initialBundle.description == "작성자, 연속된 댓글 알림"
       && initialBundle.timestamp == "2026-11-02T02:00:25Z",
       "comment bundle summarizes actor and newest time rather than first comment body")
@@ -804,16 +928,16 @@ private actor ControlledReads {
     keyboardStore.inbox.focusedNotificationID = initialBundle.id
     let opensBeforeBundleToggle = await requests.calls.filter { $0.0 == "open" }.count
     expect(
-      keyboardStore.inbox.handleInboxKey("enter", background: false)
+      keyboardStore.inbox.handleInboxKey(" ", background: false)
         && !keyboardStore.inbox.expandedBundleIDs.contains(initialBundle.id),
-      "Enter on a bundle header collapses it without opening a member")
+      "Space on a bundle header collapses it without opening a member")
     expect(
-      keyboardStore.inbox.handleInboxKey("enter", background: false)
+      keyboardStore.inbox.handleInboxKey(" ", background: false)
         && keyboardStore.inbox.expandedBundleIDs.contains(initialBundle.id),
-      "Enter on a collapsed bundle expands it")
+      "Space on a collapsed bundle expands it")
     expect(
       await requests.calls.filter { $0.0 == "open" }.count == opensBeforeBundleToggle,
-      "bundle activation never requests an external URL")
+      "bundle disclosure never requests an external URL")
     let bundleReadsBefore = await requests.calls.filter { $0.0 == "read" }.count
     expect(keyboardStore.inbox.handleInboxKey("e", background: false), "bundle header accepts the read shortcut")
     while await requests.calls.filter({ $0.0 == "read" }).count == bundleReadsBefore { await Task.yield() }
@@ -830,6 +954,11 @@ private actor ControlledReads {
     expect(
       confluence.destination == "https://example.test/wiki/spaces/TEAM/history/123/title",
       "Confluence updates open history")
+    let latestPage = InboxNotification(raw: value(
+      #"{"id":"latest-page","product":"confluence","title":"작성자님이 페이지를 업데이트했습니다","url":"https://example.test/wiki/spaces/TEAM/pages/456/latest"}"#))
+    let pageOpenBundle = InboxBundle(items: [latestPage, confluence], identity: "page-open")
+    expect(pageOpenBundle.openTarget?.destination == "https://example.test/wiki/spaces/TEAM/history/456/latest",
+      "page bundle headers retain the latest page's existing history destination")
     let commented = InboxNotification(
       raw: value(
         "{\"product\":\"confluence\",\"title\":\"댓글 mention\",\"url\":\"https://example.test/wiki/spaces/TEAM/pages/123#comment\"}"

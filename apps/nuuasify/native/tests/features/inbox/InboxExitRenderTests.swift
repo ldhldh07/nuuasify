@@ -51,12 +51,14 @@ import SwiftUI
 }
 @MainActor private final class Reads {
   var calls: [JSONValue] = []
+  var opens: [[JSONValue]] = []
   var completions: [CheckedContinuation<JSONValue, Error>] = []
   func request(_ arguments: [JSONValue]) async throws -> JSONValue {
     calls.append(arguments.first ?? .null)
     return try await withCheckedThrowingContinuation { completions.append($0) }
   }
   func finish() { completions.removeFirst().resume(returning: .null) }
+  func open(_ arguments: [JSONValue]) { opens.append(arguments) }
 }
 @main struct InboxExitRenderTests {
   @MainActor static func main() {
@@ -86,6 +88,7 @@ import SwiftUI
     let store = AppStore(request: { method, arguments in
       if method == "state" { return fixture }
       if method == "read" { return try await reads.request(arguments) }
+      if method == "open" { await reads.open(arguments) }
       return .null
     }, openURL: { _, _ in })
     let start = Task { await store.start() }
@@ -205,6 +208,40 @@ import SwiftUI
     capture(host, name: "bundle-360ms")
     expect(descendants(host).filter { label($0) == "묶음 전체 읽음으로 표시" }.isEmpty,
       "retired bundle control leaves the real accessibility tree")
+    reads.finish(); pump(0.1)
+    // A fresh account clears earlier read intents while keeping the real view mounted.
+    account["id"] = .string("bundle-open-account")
+    bundleFixture["accounts"] = .array([.object(account)])
+    bundleFixture["settings"] = .object(["markAsReadOnOpen": .bool(true)])
+    bundleFixture["notifications"] = .array(bundleFixture["notifications"]!.array.map { raw in
+      var item = raw.object
+      item["accountId"] = .string("bundle-open-account")
+      return .object(item)
+    })
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(bundleFixture)]))
+    pump(0.4)
+    guard let bundle = bundleInbox(store.inbox.notifications).first(where: { $0.items.count == 2 }),
+      let disclosure = descendants(host).first(where: { label($0) == "알림 묶음 펼치기" })
+    else { fatalError("actual bundle disclosure did not mount") }
+    let readsBeforeOpen = reads.calls.count
+    expect(press(disclosure), "separate actual disclosure accepts a press")
+    pump(0.1)
+    expect(store.inbox.expandedBundleIDs.contains(bundle.id) && reads.opens.isEmpty
+      && reads.calls.count == readsBeforeOpen, "disclosure expands without opening or reading")
+    guard let header = descendants(host).first(where: { label($0) == bundle.title }) else {
+      fatalError("actual bundle link button did not mount")
+    }
+    capture(host, name: "bundle-open-before")
+    expect(press(header), "actual bundle title accepts a link press")
+    pump(0.08)
+    expect(reads.opens.count == 1 && reads.opens[0].first?.string == bundle.openTarget?.destination,
+      "actual header opens one representative comment link")
+    expect(store.inbox.unreadCount == 1 && reads.calls.last?["ids"].array.count == 2,
+      "actual header immediately reads both members while leaving another notification unread")
+    pump(0.4)
+    capture(host, name: "bundle-open-after")
+    expect(descendants(host).allSatisfy { label($0) != bundle.title },
+      "read bundle exits the actual view through its existing animation")
     reads.finish(); pump(0.1)
     store.receive(frame: .object(["event": .string("changed"), "value": .object([
       "accounts": .array([]), "notifications": .array([]), "settings": .object([:]), "online": .bool(true),

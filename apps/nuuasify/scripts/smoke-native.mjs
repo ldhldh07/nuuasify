@@ -110,8 +110,11 @@ async function main() {
       }], ["native-capture"], ["native-presentation", "end-demo"],
       ["native-demo-fixture", {
         accounts: [{ id: "activity-sample", provider: "atlassian", name: "합성 Jira 계정" }], online: true,
+        settings: { markAsReadOnOpen: true },
         notifications: activityItems,
-      }], ["native-capture"], ["native-press", activityTitle], ["native-capture"],
+      }], ["native-capture"], ["native-press", "알림 묶음 접기"], ["native-capture"],
+      ["native-press", "알림 묶음 펼치기"], ["native-capture"], ["native-ui-state"],
+      ["native-press", activityTitle], ["native-wait", 100], ["native-ui-state"], ["native-capture"],
       ["native-presentation", "end-demo"],
       ["native-demo-fixture", {
         accounts: [{ id: "scroll-sample", provider: "atlassian", name: "합성 스크롤 계정" }], online: true,
@@ -185,7 +188,7 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 8);
+    assert.equal(controls.length, 10);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -194,6 +197,8 @@ async function main() {
     assert.ok(ui[1].contextCount > 0, "Actual activity disclosure must load its Rust context");
     assert.deepEqual(ui[2].expandedActivityIDs, ui[1].expandedActivityIDs, "Page teardown must preserve activity intent");
     assert.deepEqual(ui[3].expandedActivityIDs, [], "Actual collapse control must close the activity");
+    assert.equal(ui[4].unread, 2, "Separate bundle disclosure must preserve both unread members");
+    assert.equal(ui[5].unread, 0, "Actual bundle title must read both members together in the synthetic sample");
     const scroll = report.actions.filter(action => action.method === "native-scroll");
     assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
     assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,
