@@ -12,34 +12,44 @@ import AppKit
     var keepOpen = false
     var dialogOpen = false
     var hidden = 0
+    var blurChecks = 0
+    var dismissedBeforeGrace = false
     func schedule(_ grace: TimeInterval = 0.12) {
-      lifecycle.dismissAfterBlur(graceUntil: Date().addingTimeInterval(grace),
-        shouldDismiss: { !focused && !keepOpen && !dialogOpen }, dismiss: { hidden += 1 })
+      let graceUntil = Date().addingTimeInterval(grace)
+      lifecycle.dismissAfterBlur(graceUntil: graceUntil,
+        shouldDismiss: { blurChecks += 1; return !focused && !keepOpen && !dialogOpen },
+        dismiss: { dismissedBeforeGrace = dismissedBeforeGrace || Date() < graceUntil; hidden += 1 })
     }
     func wait(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+    func until(_ condition: () -> Bool) async {
+      let deadline = ProcessInfo.processInfo.systemUptime + 5
+      while !condition() && ProcessInfo.processInfo.systemUptime < deadline { await wait(0.01) }
+      precondition(condition(), "lifecycle callback did not complete within five seconds")
+    }
     schedule()
-    await wait(0.03)
     expect(hidden == 0, "grace defers blur dismissal")
-    await wait(0.15)
-    expect(hidden == 1, "blur inside grace is rechecked and dismissed after grace")
+    await until { hidden == 1 }
+    expect(hidden == 1 && !dismissedBeforeGrace, "blur inside grace is rechecked and dismissed after grace")
     schedule(); focused = true
-    await wait(0.15)
+    await until { blurChecks == 2 }
     expect(hidden == 1, "regained focus suppresses pending blur")
     focused = false; schedule(); keepOpen = true
-    await wait(0.15)
+    await until { blurChecks == 3 }
     expect(hidden == 1, "current keep-open setting suppresses pending blur")
     keepOpen = false; schedule(); dialogOpen = true
-    await wait(0.15)
+    await until { blurChecks == 4 }
     expect(hidden == 1, "current dialog suppresses pending blur")
     dialogOpen = false; schedule(); lifecycle.cancel()
     await wait(0.15)
     expect(hidden == 1, "hide or termination cancels pending blur")
     schedule(); schedule()
+    await until { hidden == 2 }
     await wait(0.15)
     expect(hidden == 2, "repeated blur replaces previous task")
     var positions = 0
     lifecycle.settlePosition { positions += 1; return positions == 3 }
-    await wait(0.35)
+    await until { positions == 3 }
+    await wait(0.15)
     expect(positions == 3, "missing anchor retries until first valid geometry")
     lifecycle.settlePosition { positions += 1; return true }
     await wait(0.15)
@@ -50,7 +60,8 @@ import AppKit
     expect(positions == 5, "hide cancels anchor retries")
     var attempts = 0
     lifecycle.settlePosition { attempts += 1; return false }
-    await wait(1.2)
+    await until { attempts == 11 }
+    await wait(0.15)
     expect(attempts == 11, "anchor fallback retries are bounded to ten")
     let area = CGRect(x: 0, y: 0, width: 1440, height: 875)
     let size = CGSize(width: 500, height: 400)
