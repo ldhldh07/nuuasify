@@ -158,4 +158,3 @@ public struct RootView: View {
       .frame(height: 28).overlay(AppTheme.line.frame(height: 1), alignment: .top)
   }
 }
-
