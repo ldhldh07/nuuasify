@@ -2,9 +2,25 @@
 
 대상은 NUUA 계정을 가진 macOS 사용자입니다. 설치한 사람은 자기 계정으로 연결하며, 개발자의 계정 파일/키체인/토큰을 복사하지 않습니다. 에이전트, Git, Node 없이 앱과 동봉 CLI를 사용할 수 있습니다.
 
+## 현재 빌드와 설치 경로
+
+2026-11-03 PR37 설치 확인 시점의 회사 앱은 **SwiftUI/AppKit + Rust**, 버전 `0.12.24`입니다. 회사 Mac에서 기존 계정·설정을 보존해 설치하고 GitLab/Atlassian 두 계정의 새 동기화를 확인했습니다. 이는 정식 Developer ID 서명·공증 배포를 완료했다는 뜻이 아닙니다. 소스·바이너리 식별과 확인 범위는 [현재 설치 기록](docs/swift-native-migration.md#현재-상태)에 보존합니다.
+
+| 용도 | 명령 (`apps/nuuasify`에서 실행) | 산출물 / 제한 |
+| --- | --- | --- |
+| 현재 Swift 앱의 개발 검증본 | `npm run pack:native` | `native/build/nuuasify.app`, 현재 Mac 아키텍처, ad-hoc 서명 |
+| Swift 합성 GUI/CLI 검증 | `npm run smoke:native` | 격리 프로필·loopback provider, 회사 계정 미사용 |
+| Tauri 비교 검증본 | `npm run pack:local` / `npm run smoke` | `src-tauri/target/release/bundle/macos/nuuasify.app` |
+| Tauri 로컬 DMG | `npm run dmg:local` | 공증 배포본 아님 |
+| 기존 정식 릴리스 절차 | `npm run release` | 아래 Tauri arm64/x64 서명·공증 경로 |
+
+`release`는 아직 Swift 패키징을 호출하지 않습니다. Swift 앱의 Developer ID/공증·양 아키텍처 배포 경로는 별도로 구현·검증해야 합니다. 현재 `pack:native`는 버전 증가나 DMG 생성, 설치, 계정 동기화를 자동으로 수행하지 않습니다.
+
 ## 사용자 설치
 
-1. 서명, 공증된 arm64 또는 x64 DMG를 받아 Applications에 앱을 복사합니다.
+정식으로 공유할 때의 절차입니다. 현재 Swift 개발 검증본을 공증된 DMG로 안내하지 않습니다.
+
+1. 해당 호스트와 아키텍처용으로 서명·공증을 확인한 배포본을 받아 Applications에 앱을 복사합니다.
 2. 앱을 실행하고 이메일, 서버, 본인 토큰을 입력합니다. 저장 또는 종료할 때까지 사용을 선택합니다.
 3. 필요한 경우 설정에서 로그인 자동 실행과 macOS 알림을 선택합니다.
 4. 스크립트 사용자는 설정의 CLI 설치를 누르고 새 터미널에서 `nuuasify doctor`로 확인합니다.
@@ -17,7 +33,9 @@ nuuasify work --attention --refresh
 
 `start`는 창을 띄우지 않고 백그라운드 앱과 로컬 소켓을 준비합니다. 최초 계정 연결은 앱에서 합니다. CLI는 실행 중인 앱의 계정을 재사용하고 토큰을 반환하지 않습니다. 같은 macOS 사용자로 실행되는 로컬 도구가 소켓에 접근할 수 있으므로, 사용자가 실행하는 스크립트의 신뢰 경계는 그대로 적용됩니다. 별도 TCP 서버는 없습니다.
 
-## 릴리스 담당자
+## Tauri 릴리스 담당자
+
+다음은 보존한 Tauri 배포 스크립트의 절차입니다. 저장소 루트에서 `cd apps/nuuasify` 후 실행합니다.
 
 유효한 **Developer ID Application 인증서와 개인 키**를 서명할 Mac의 키체인에 설치합니다. 발급, 회사 계정 선택, 자격 입력은 계정 소유자가 수행합니다. 인증서 파일/개인 키/공증 자격은 저장소에 넣지 않습니다.
 
@@ -32,9 +50,9 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 npm run release
 ```
 
-`release`는 자격이 없거나 임시 서명으로 설정된 경우 빌드 전에 실패합니다. Tauri가 arm64/x64 앱과 동봉 Node 실행 파일에 hardened runtime + Developer ID 서명을 적용합니다. 스크립트가 `CSC_NAME`을 Tauri의 `APPLE_SIGNING_IDENTITY`와 서명 설정으로 전달하며, 공증은 기존 `APPLE_KEYCHAIN_PROFILE`을 사용해 `notarytool`로 별도 수행합니다. 공증 결과가 `Accepted`인 경우에만 다음 단계로 진행합니다.
+`release`는 자격이 없거나 임시 서명으로 설정된 경우 빌드 전에 실패합니다. Tauri가 Rust 실행 파일과 웹 UI 리소스로 구성된 arm64/x64 앱에 hardened runtime + Developer ID 서명을 적용합니다. Node 실행 파일이나 JS 서비스는 동봉하지 않습니다. 스크립트가 `CSC_NAME`을 Tauri의 `APPLE_SIGNING_IDENTITY`와 서명 설정으로 전달하며, 공증은 기존 `APPLE_KEYCHAIN_PROFILE`을 사용해 `notarytool`로 별도 수행합니다. 공증 결과가 `Accepted`인 경우에만 다음 단계로 진행합니다.
 
-먼저 앱의 공증 티켓을 staple하고 서명, Gatekeeper, 동봉 CLI/Node를 검증합니다. 그 앱으로 DMG와 ZIP을 만들며, DMG도 서명, 공증, staple 검사를 통과해야 합니다. 두 아키텍처가 모두 통과한 뒤 `dist/nuuasify-VERSION-{arm64,x64}.{dmg,zip}`과 SHA256SUMS를 생성합니다. 업로드/공개는 자동으로 하지 않습니다. `npm run pack:local`과 `npm run dist`는 이 릴리스 검증을 대신하지 않습니다.
+먼저 앱의 공증 티켓을 staple하고 서명, Gatekeeper, 동일 실행 파일의 CLI와 Node/Electron 리소스가 없는지 검증합니다. 그 앱으로 DMG와 ZIP을 만들며, DMG도 서명, 공증, staple 검사를 통과해야 합니다. 두 아키텍처가 모두 통과한 뒤 `dist/nuuasify-VERSION-{arm64,x64}.{dmg,zip}`과 SHA256SUMS를 생성합니다. 업로드/공개는 자동으로 하지 않습니다. `npm run pack:local`과 `npm run dist`는 이 릴리스 검증을 대신하지 않습니다.
 
 ```sh
 npm run release:check -- src-tauri/target/aarch64-apple-darwin/release/bundle/macos/nuuasify.app

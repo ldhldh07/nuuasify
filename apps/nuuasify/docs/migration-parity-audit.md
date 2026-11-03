@@ -2,6 +2,8 @@
 
 2026-11-03. Electron → Tauri/Rust → SwiftUI/AppKit의 **화면, 입력, 상태 수명, 요청 시점**을 함께 대조했다. 기준은 PR35 main `de9b094`까지의 first-parent 83개 커밋과 PR 이력이다. 표의 보존 판정은 소스와 회귀 사례 범위이며 모든 외부 서버 응답이나 macOS 설정까지 검증했다는 의미가 아니다.
 
+복구는 [PR36](https://github.com/ldhldh07/nuuasify/pull/36), main `14c838fcc5808b9d7d7aefdd058382c137e06c41`에 반영했습니다. 이후 [PR37](https://github.com/ldhldh07/nuuasify/pull/37)의 숫자 배지 제거·작은 빨간 점은 사용자가 요청한 변경입니다. 아래 감사 당시의24×18pt 숫자 배지 계약을 다시 적용하지 않습니다. 현재 아이콘은20×18pt이며 미읽음 개수는 정상 tooltip/AX에 남습니다. 최신 회사 설치·동기화 근거와 남은 수동 검사는 [현재 상태](swift-native-migration.md#현재-상태)에 구분합니다.
+
 ## 누락 원인
 
 Swift 최초 이관(PR30, `163cd0b`, 최초 View 변경 `2d02e4d`)에서 웹 renderer의 HTML/CSS와 별도로 있던 이벤트 위임, controller 상태, exit animation, host의 지연 재검사를 일부 옮기지 않았다. PR31(`299d37f`)은 보이는 화면과 접힌 기본 상태를 주로 비교했고, PR34(`be1507f`)는 당시 동작을 유지하며 책임을 분리했다. 이 때문에 직접 Store 메서드를 호출하는 테스트는 통과했지만 실제 버튼의 전역 disabled, 페이지 재진입, 아래까지 스크롤한 뒤 읽음 같은 경로의 누락을 잡지 못했다. Rust 서비스 전환(PR23)에서는 GraphQL 거절 진단 callback도 빠졌다.

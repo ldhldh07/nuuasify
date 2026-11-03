@@ -17,13 +17,16 @@ Jira, Confluence, GitLab의 알림과 업무를 한곳에 모으는 개인용 ma
 
 ## 시작하기
 
-macOS 12 이상에서 Tauri 2와 WKWebView로 실행합니다. 화면은 Safari 16.4 이상에 해당하는 WebKit이 필요하므로 macOS와 Safari 업데이트를 적용해야 합니다. 개발에는 Node.js 22, Rust stable, Xcode Command Line Tools가 필요합니다. 설치 앱은 동기화 서비스와 CLI까지 Rust로 실행하며 별도 Node 설치가 필요하지 않습니다.
+현재 앱은 SwiftUI/AppKit 화면과 Rust 서비스·CLI로 실행합니다. WebView, Node.js, Chromium/Electron을 동봉하지 않습니다. 빌드 대상은 macOS 12 이상이며 해당 구형 OS 실기기 검증은 별도입니다. 개발에는 Node.js 22, Rust stable, 호환되는 Swift SDK와 Xcode Command Line Tools가 필요합니다.
 
 ```sh
 cd apps/nuuasify
 npm ci
-npm start
+npm run pack:native
+open native/build/nuuasify.app
 ```
+
+이 명령은 현재 Mac 아키텍처의 개발 검증용 ad-hoc 서명 앱을 만듭니다. `npm start`, `pack:local`, `smoke`, `release`는 여전히 비교·호환성 확인용 Tauri 경로이며 Swift 앱으로 전환된 명령이 아닙니다. 빌드만으로 설치·실계정 확인까지 완료되지는 않습니다.
 
 앱에서 계정을 연결합니다. 알림은 최근 변경과 자동 댓글을 읽기 쉬운 문구로 표시하며, 업무 화면은 담당 티켓과 리뷰 요청을 나눕니다. 자동 댓글을 숨기려면 **설정 → 자동 댓글 표시 → 규칙 편집**에서 MR/커밋 규칙의 ‘이 이름은 숨기기’를 선택하고 이름을 한 줄씩 입력한 뒤 저장하세요. 댓글을 올린 연동 계정이 아닌 본문에 적힌 사람 이름을 사용합니다.
 
@@ -47,6 +50,11 @@ nuuasify context DEMO-2424 --full
 - [CLI 명령과 에이전트 사용 사례](apps/nuuasify/README.md#cli)
 - [조회 범위·캐시·재시도 정책](apps/nuuasify/README.md#조회-범위와-캐시)
 - [문제 해결](apps/nuuasify/README.md#문제-해결)
+- [현재 설치·검증 상태와 Swift 전환 이력](apps/nuuasify/docs/swift-native-migration.md#현재-상태)
+- [화면 보존과 작은 빨간 점 메뉴바](apps/nuuasify/docs/native-ui-parity.md)
+- [이전 기능 복구와 검증 경계](apps/nuuasify/docs/migration-parity-audit.md)
+- [Electron·Tauri·Swift의 조건별 용량·메모리 비교](apps/nuuasify/docs/runtime-comparison.md)
+- [배포 경로와 정식 릴리스의 제한](apps/nuuasify/DISTRIBUTION.md)
 - [서드파티 고지](apps/nuuasify/THIRD_PARTY_NOTICES.md)
 
 ## 저장소 범위
@@ -65,8 +73,8 @@ PR마다 GitHub Actions가 main과 합쳐진 코드에서 다음을 검사합니
 
 - PR 브랜치와 제목 형식 및 type 일치 검사
 - Node.js 22에서 JavaScript 문법 검사와 `npm test`
-- macOS에서 Rust 테스트·포맷·Clippy, Tauri 앱 패키징과 임시 서명 검증
+- macOS에서 Rust 양 feature의 테스트·포맷·Clippy, Tauri와 Swift 앱 패키징, Swift 회귀 검사와 임시 서명·런타임 검증
 
 CI 결과는 PR의 Checks에서 확인합니다. 현재 필수 통과 조건으로 강제하지는 않습니다. 충돌이 있는 PR은 GitHub에서 먼저 해결해야 하며, CI 성공이 동작이나 요구사항 전체를 보장하지는 않습니다.
 
-실제 계정 연결, macOS 알림 권한, 키체인과 창 포커스는 설치한 Mac에서 확인합니다. `npm run pack:local` 후 `npm run smoke`로 실제 WKWebView와 CLI를 합성 계정으로 검사할 수 있습니다. CI에서는 앱 설치, 공증, 릴리스 게시를 하지 않습니다. 버전 변경과 DMG 배포는 기능 PR과 별도로 처리합니다.
+실제 계정 연결, macOS 알림 권한, 키체인과 창 포커스는 설치한 Mac에서 확인합니다. `npm run pack:native` 후 `npm run smoke:native`로 실제 Swift 패키지와 CLI를 합성 계정으로 검사합니다. Tauri의 WKWebView 비교는 `pack:local`과 `smoke`를 사용합니다. 이 GUI 스모크는 로컬 검증이며 CI에서 실행하지 않습니다. CI에서는 앱 설치, 공증, 릴리스 게시도 하지 않습니다. 버전 변경과 DMG 배포는 기능 PR과 별도로 처리합니다.
