@@ -102,6 +102,7 @@ struct AppSegmentedControl: View {
             .foregroundColor(selection == option.0 ? AppTheme.brand : AppTheme.muted)
             .background(selection == option.0 ? AppTheme.canvas : .clear).cornerRadius(4)
             .shadow(color: selection == option.0 ? Color.black.opacity(0.15) : .clear, radius: 1, y: 1)
+            .contentShape(Rectangle())
         }.buttonStyle(.plain).focused($focusedOption, equals: option.0)
           .accessibilityAddTraits(selection == option.0 ? .isSelected : [])
       }

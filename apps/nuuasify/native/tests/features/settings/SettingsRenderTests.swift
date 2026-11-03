@@ -32,6 +32,27 @@ import SwiftUI
   typealias Action = @convention(c) (NSObject, Selector) -> Bool
   return unsafeBitCast(object.method(for: selector), to: Action.self)(object, selector)
 }
+@MainActor private func frame(_ object: NSObject) -> NSRect {
+  let selector = NSSelectorFromString("accessibilityFrame")
+  typealias Getter = @convention(c) (NSObject, Selector) -> NSRect
+  return unsafeBitCast(object.method(for: selector), to: Getter.self)(object, selector)
+}
+@MainActor private func enabled(_ object: NSObject) -> Bool {
+  let selector = NSSelectorFromString("isAccessibilityEnabled")
+  typealias Getter = @convention(c) (NSObject, Selector) -> Bool
+  return unsafeBitCast(object.method(for: selector), to: Getter.self)(object, selector)
+}
+@MainActor private func click(_ point: NSPoint, in window: NSWindow) {
+  for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+    let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    window.sendEvent(event)
+  }
+  pump(0.1)
+}
+private final class InputTestWindow: NSWindow {
+  override var canBecomeKey: Bool { true }
+}
 private func rule(_ id: String, _ name: String) -> JSONValue {
   .object(["id": .string(id), "name": .string(name), "enabled": .bool(true),
     "pattern": .string("(?<actor>.+)"), "flags": .string("s"), "titleTemplate": .string("${actor}")])
@@ -57,7 +78,7 @@ private func rule(_ id: String, _ name: String) -> JSONValue {
     let startup = Task { await store.start() }
     pump(0.1)
     store.selectPage(.settings)
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 700),
+    let window = InputTestWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 700),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     let host = NSHostingView(rootView: RootView(store: store).frame(width: 500, height: 700))
@@ -65,6 +86,7 @@ private func rule(_ id: String, _ name: String) -> JSONValue {
     window.orderBack(nil)
     defer {
       startup.cancel()
+      NSApplication.shared.setActivationPolicy(.prohibited)
       window.contentView = nil
       window.close()
     }
@@ -136,6 +158,55 @@ private func rule(_ id: String, _ name: String) -> JSONValue {
     pump(0.3)
     expect(store.rules.drafts.isEmpty && focused(button("규칙 추가")),
       "deleting the final actual rule focuses the remaining add action")
+    store.receive(frame: .object(["event": .string("changed"), "value": .object([
+      "accounts": .array([.object(["id": .string("input-account"), "provider": .string("atlassian"), "lastSyncAt": .number(1)])]),
+      "notifications": .array([]), "online": .bool(true), "settings": .object([:]),
+    ])]))
+    store.selectPage(.inbox)
+    pump(0.3)
+    for (title, unreadOnly) in [("전체", false), ("미읽음", true)] {
+      let tabFrame = window.convertFromScreen(frame(button(title)))
+      for offset in [NSPoint(x: -21, y: 0), NSPoint(x: 21, y: 0), NSPoint(x: 0, y: -10), NSPoint(x: 0, y: 10)] {
+        store.inbox.setInboxMode(!unreadOnly)
+        pump(0.05)
+        click(NSPoint(x: tabFrame.midX + offset.x, y: tabFrame.midY + offset.y), in: window)
+        expect(store.inbox.unreadOnly == unreadOnly, "pointer press in \(title) padding switches the inbox mode")
+      }
+    }
+    expect(press(button("검색")), "actual search action opens its field")
+    pump(0.3)
+    expect(enabled(button("검색어 지우기")), "search clear stays visible and enabled before an IME commits its first character")
+    guard let editor = window.firstResponder as? NSTextView else { fatalError("Search field editor did not receive focus") }
+    editor.insertText("합성 검색어", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    pump(0.2)
+    expect(store.query == "합성 검색어", "actual field editor publishes committed search input")
+    let clearFrame = window.convertFromScreen(frame(button("검색어 지우기")))
+    click(NSPoint(x: clearFrame.midX, y: clearFrame.midY), in: window)
+    expect(store.query.isEmpty && editor.string.isEmpty && window.firstResponder === editor,
+      "pointer clear removes the committed query while keeping its field editor focused")
+    editor.setMarkedText("백혜인", selectedRange: NSRange(location: 3, length: 0),
+      replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+    pump(0.2)
+    expect(editor.hasMarkedText() && store.query.isEmpty,
+      "actual Korean composition can exist before the search binding publishes a value")
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    pump(0.3)
+    if NSApp.keyWindow === window {
+      expect(press(button("검색어 지우기")), "actual clear action accepts a press during Korean composition")
+      pump(0.2)
+      expect(store.query.isEmpty && editor.string.isEmpty && !editor.hasMarkedText() && window.firstResponder === editor,
+        "clear removes pending Korean composition and preserves search focus")
+      editor.setMarkedText("백혜인", selectedRange: NSRange(location: 3, length: 0),
+        replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+      pump(0.2)
+      click(NSPoint(x: clearFrame.midX, y: clearFrame.midY), in: window)
+      expect(store.query.isEmpty && editor.string.isEmpty && !editor.hasMarkedText() && window.firstResponder === editor,
+        "pointer clear removes pending Korean composition and preserves search focus")
+    } else {
+      print("SKIP: Korean composition clear needs an active application key window")
+    }
     print("Swift settings actual UI tests passed: \(checked)")
   }
 }
