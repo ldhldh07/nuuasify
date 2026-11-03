@@ -693,6 +693,35 @@ private actor ControlledReads {
       identity: "empty-comment-anchor")
     expect(noAnchorBundle.openTarget?.serviceID == .number(100),
       "an empty focusedCommentId never outranks the newest navigable member")
+    let workflowSummary = [
+      "QA 상태: 검토 중 → 확인 완료", "상태: 진행 중 → 완료",
+      "댓글에서 회원님을 언급했습니다", "첨부파일 1개 추가",
+    ]
+    let workflowMetadata: JSONValue = .object([
+      "id": .string("jira-activity-window:account:workflow-comment"),
+      "correlation": .string("activity-window"),
+      "title": .string("작성자님이 QA 상태, 상태, 댓글과 첨부파일을 변경했습니다"),
+      "summary": .array(workflowSummary.map(JSONValue.string)),
+      "attachmentCount": .number(1), "hasMention": .bool(true), "changeCount": .number(4),
+    ])
+    let workflowItems = [
+      ("workflow-comment", "작성자님이 댓글에서 회원님을 언급했습니다", "mentioned", "?focusedCommentId=10"),
+      ("workflow-qa", "작성자님이 QA 상태 항목을 변경했습니다", "updated", ""),
+      ("workflow-status", "작성자님이 상태 항목을 변경했습니다", "updated", ""),
+      ("workflow-attachment", "작성자님이 첨부파일 항목을 변경했습니다", "updated", ""),
+    ].enumerated().map { index, activity -> InboxNotification in
+      var item = mentionedComment
+      item["id"] = .string(activity.0)
+      item["title"] = .string(activity.1)
+      item["eventType"] = .string(activity.2)
+      item["url"] = .string("https://example.test/browse/TEST-1" + activity.3)
+      item["timestamp"] = .string("2026-11-02T02:00:0\(index)Z")
+      item["jiraActivity"] = workflowMetadata
+      return InboxNotification(raw: .object(item))
+    }
+    let workflowBundle = bundleInbox(workflowItems)[0]
+    expect(workflowBundle.description.contains("연속 활동"),
+      "general Jira workflow bundles describe consecutive activity without claiming one comment")
     func makeBundleStore(_ calls: Requests, items: [InboxNotification], markOnOpen: Bool = true) async -> AppStore {
       let result = AppStore(request: { try await calls.request($0, $1) }, openURL: { _, _ in })
       await result.start()
@@ -702,6 +731,183 @@ private actor ControlledReads {
       result.receive(frame: .object(["event": .string("changed"), "value": .object(snapshot)]))
       return result
     }
+    expect(bundleInbox(workflowItems).count == 1
+      && workflowBundle.items.map(\.serviceID) == workflowItems.reversed().map(\.serviceID),
+      "one Jira workflow bundle retains the four original comment, QA, status and attachment IDs")
+    expect(workflowBundle.activitySummary == workflowSummary
+      && workflowBundle.title == workflowMetadata["title"].string,
+      "collapsed workflow summary retains QA and status transitions, mention and attachment detail")
+    let workflowArrival = InboxArrivalPresentation(items: workflowItems.map(\.raw))
+    expect(workflowArrival.count == 1
+      && workflowArrival.targets.array.map { $0["id"] } == workflowItems.map(\.serviceID),
+      "one workflow arrival keeps every original navigation target")
+    let closedWorkflowRows = inboxRows(notifications: workflowItems,
+      accounts: fixture["accounts"].array.map(ConnectedAccount.init),
+      collapsedProducts: [], expandedBundleIDs: [])
+    expect(closedWorkflowRows.count == 2 && closedWorkflowRows.last?.id == workflowBundle.id,
+      "collapsed workflow exposes one summary header without requiring its original rows")
+    let expandedWorkflowRows = inboxRows(notifications: workflowItems,
+      accounts: fixture["accounts"].array.map(ConnectedAccount.init),
+      collapsedProducts: [], expandedBundleIDs: [workflowBundle.id])
+    expect(expandedWorkflowRows.compactMap { row -> String? in
+      if case .notification(let item) = row { return item.id }
+      return nil
+    } == workflowBundle.items.map(\.id),
+      "expanding a workflow preserves the QA, status, comment and attachment original rows")
+    var noSummaryMetadata = workflowMetadata.object
+    noSummaryMetadata.removeValue(forKey: "summary")
+    let noSummaryBundle = InboxBundle(items: workflowBundle.items.map { item in
+      var raw = item.raw.object
+      raw["jiraActivity"] = .object(noSummaryMetadata)
+      return InboxNotification(raw: .object(raw))
+    }, identity: "no-summary")
+    expect(noSummaryBundle.activitySummary.isEmpty && noSummaryBundle.title == workflowBundle.title,
+      "missing workflow summary never invents QA results or changes the supplied title")
+    expect(workflowBundle.openTarget?.serviceID == .string("workflow-comment"),
+      "newer QA, status and attachment changes cannot replace a workflow's comment destination")
+    for suffix in ["?commentId=10", "#comment-10"] {
+      let referencedBundle = InboxBundle(items: workflowBundle.items.map { item in
+        guard item.serviceID == .string("workflow-comment") else { return item }
+        var raw = item.raw.object
+        raw["url"] = .string("https://example.test/browse/TEST-1" + suffix)
+        return InboxNotification(raw: .object(raw))
+      }, identity: "comment-reference")
+      expect(referencedBundle.openTarget?.serviceID == .string("workflow-comment"),
+        "a validated alternate comment reference remains the representative workflow destination: \(suffix)")
+    }
+    let workflowRequests = Requests()
+    let workflowStore = await makeBundleStore(workflowRequests, items: workflowItems)
+    await workflowStore.inbox.open(workflowBundle, background: true)
+    let workflowCalls = await workflowRequests.calls
+    expect(workflowCalls.filter { $0.0 == "open" }.count == 1
+      && workflowCalls.last { $0.0 == "open" }?.1.first?.string
+        == workflowItems[0].url
+      && workflowCalls.last { $0.0 == "open" }?.1.last?["background"] == .bool(true),
+      "workflow header opens its original comment once and preserves the window-keeping option")
+    expect(workflowCalls.filter { $0.0 == "read" }.count == 1
+      && workflowCalls.last { $0.0 == "read" }?.1.first?["ids"].array
+        == workflowBundle.items.map(\.serviceID)
+      && workflowStore.inbox.unreadCount == 0,
+      "opening one workflow reads all four original IDs through the existing account batch")
+    let workflowReads = ControlledReads()
+    let failedWorkflowStore = AppStore(request: { try await workflowReads.request($0, $1) },
+      openURL: { _, _ in })
+    var workflowHostSnapshots: [JSONValue] = []
+    failedWorkflowStore.onSnapshot = { workflowHostSnapshots.append($0) }
+    await failedWorkflowStore.start()
+    var workflowSnapshot = fixture.object
+    workflowSnapshot["notifications"] = .array(workflowItems.map(\.raw))
+    failedWorkflowStore.receive(frame: .object(["event": .string("changed"), "value": .object(workflowSnapshot)]))
+    let workflowReadTask = Task { await failedWorkflowStore.inbox.open(workflowBundle) }
+    while !(await workflowReads.waiting) { await Task.yield() }
+    expect(failedWorkflowStore.inbox.unreadCount == 0
+      && workflowHostSnapshots.last?["notifications"].array.allSatisfy { $0["read"].bool } == true,
+      "pending workflow read immediately clears its four inbox rows and the menu bar dot together")
+    await workflowReads.fail()
+    await workflowReadTask.value
+    expect(failedWorkflowStore.inbox.unreadCount == 4
+      && workflowHostSnapshots.last?["notifications"].array.allSatisfy { !$0["read"].bool } == true
+      && failedWorkflowStore.operations.error == "합성 읽음 거절",
+      "a failed workflow read restores all four original notifications and the menu bar dot")
+    let lateWorkflowRequests = Requests()
+    let lateWorkflowStore = await makeBundleStore(lateWorkflowRequests, items: workflowItems)
+    lateWorkflowStore.inbox.toggleBundle(workflowBundle.id)
+    var laterActivity = workflowItems[2].raw.object
+    laterActivity["id"] = .string("workflow-later-status")
+    laterActivity["timestamp"] = .string("2026-11-02T02:00:04Z")
+    var laterWorkflowMetadata = workflowMetadata.object
+    laterWorkflowMetadata["changeCount"] = .number(5)
+    let laterWorkflowItems = (workflowItems + [InboxNotification(raw: .object(laterActivity))]).map { item in
+      var raw = item.raw.object
+      raw["jiraActivity"] = .object(laterWorkflowMetadata)
+      return InboxNotification(raw: .object(raw))
+    }
+    workflowSnapshot["notifications"] = .array(laterWorkflowItems.map(\.raw))
+    lateWorkflowStore.receive(frame: .object(["event": .string("changed"), "value": .object(workflowSnapshot)]))
+    let laterWorkflowBundle = bundleInbox(lateWorkflowStore.inbox.notifications)[0]
+    expect(laterWorkflowBundle.id == workflowBundle.id
+      && lateWorkflowStore.inbox.expandedBundleIDs.contains(workflowBundle.id)
+      && laterWorkflowBundle.items.count == 5
+      && laterWorkflowBundle.activitySummary == workflowSummary,
+      "a later server-correlated activity preserves the workflow's identity, disclosure and summary")
+    lateWorkflowStore.inbox.toggleBundle(workflowBundle.id)
+    expect(!lateWorkflowStore.inbox.expandedBundleIDs.contains(workflowBundle.id)
+      && lateWorkflowStore.inbox.notifications.allSatisfy { !$0.isRead }
+      && lateWorkflowStore.inbox.rows.contains { $0.id == workflowBundle.id },
+      "collapsing a workflow keeps its summary and unread originals without navigation or mutation")
+    var unresolvedWorkflowMetadata = workflowMetadata.object
+    unresolvedWorkflowMetadata["id"] = .string("jira-activity-window:account:workflow-qa")
+    let unresolvedWorkflowItems = Array(workflowItems[1...2]).map { item in
+      var raw = item.raw.object
+      raw["jiraActivity"] = .object(unresolvedWorkflowMetadata)
+      return InboxNotification(raw: .object(raw))
+    }
+    let unresolvedWorkflowBundle = bundleInbox(unresolvedWorkflowItems)[0]
+    let resolvedNavigationRequests = Requests()
+    let resolvedNavigationStore = await makeBundleStore(resolvedNavigationRequests, items: unresolvedWorkflowItems)
+    resolvedNavigationStore.inbox.toggleBundle(unresolvedWorkflowBundle.id)
+    resolvedNavigationStore.inbox.focusedNotificationID = unresolvedWorkflowBundle.id
+    workflowSnapshot["notifications"] = .array(workflowItems.map(\.raw))
+    resolvedNavigationStore.receive(frame: .object(["event": .string("changed"), "value": .object(workflowSnapshot)]))
+    expect(unresolvedWorkflowBundle.id != workflowBundle.id
+      && resolvedNavigationStore.inbox.expandedBundleIDs.contains(workflowBundle.id)
+      && !resolvedNavigationStore.inbox.expandedBundleIDs.contains(unresolvedWorkflowBundle.id)
+      && resolvedNavigationStore.inbox.focusedNotificationID == workflowBundle.id,
+      "a resolved earlier comment migrates the expanded and focused workflow by overlapping original identities")
+    expect(resolvedNavigationStore.inbox.handleInboxKey("enter", background: true),
+      "the migrated workflow header remains available to keyboard activation")
+    for _ in 0..<100 where await resolvedNavigationRequests.calls.allSatisfy({ $0.0 != "read" }) {
+      try? await Task.sleep(nanoseconds: 1_000_000)
+    }
+    let resolvedNavigationCalls = await resolvedNavigationRequests.calls
+    expect(resolvedNavigationCalls.filter { $0.0 == "open" }.count == 1
+      && resolvedNavigationCalls.last { $0.0 == "open" }?.1.first?.string == workflowItems[0].url
+      && resolvedNavigationCalls.last { $0.0 == "read" }?.1.first?["ids"].array
+        == workflowBundle.items.map(\.serviceID),
+      "Enter after comment resolution opens its comment once and reads all four resolved originals")
+    let singletonNavigationRequests = Requests()
+    let singletonNavigationStore = await makeBundleStore(singletonNavigationRequests, items: unresolvedWorkflowItems)
+    singletonNavigationStore.inbox.toggleBundle(unresolvedWorkflowBundle.id)
+    singletonNavigationStore.inbox.focusedNotificationID = unresolvedWorkflowBundle.id
+    var remainingWorkflowItem = unresolvedWorkflowItems[0].raw.object
+    remainingWorkflowItem.removeValue(forKey: "jiraActivity")
+    workflowSnapshot["notifications"] = .array([.object(remainingWorkflowItem)])
+    singletonNavigationStore.receive(frame: .object(["event": .string("changed"), "value": .object(workflowSnapshot)]))
+    expect(singletonNavigationStore.inbox.focusedNotificationID == unresolvedWorkflowItems[0].id
+      && singletonNavigationStore.inbox.expandedBundleIDs.isEmpty,
+      "a workflow reduced to one original moves focus to that notification and retires stale disclosure")
+    let removedNavigationRequests = Requests()
+    let removedNavigationStore = await makeBundleStore(removedNavigationRequests, items: unresolvedWorkflowItems)
+    removedNavigationStore.inbox.toggleBundle(unresolvedWorkflowBundle.id)
+    removedNavigationStore.inbox.focusedNotificationID = unresolvedWorkflowBundle.id
+    workflowSnapshot["notifications"] = .array([])
+    removedNavigationStore.receive(frame: .object(["event": .string("changed"), "value": .object(workflowSnapshot)]))
+    expect(removedNavigationStore.inbox.focusedNotificationID == nil
+      && removedNavigationStore.inbox.expandedBundleIDs.isEmpty,
+      "a removed workflow clears focus and disclosure without retaining an invisible keyboard target")
+    let isolatedNavigationRequests = Requests()
+    let isolatedNavigationStore = await makeBundleStore(isolatedNavigationRequests, items: unresolvedWorkflowItems)
+    var otherNavigationAccount = fixture["accounts"].array[0].object
+    otherNavigationAccount["id"] = .string("second-account")
+    var isolatedNavigationSnapshot = fixture.object
+    isolatedNavigationSnapshot["accounts"] = .array(fixture["accounts"].array + [.object(otherNavigationAccount)])
+    isolatedNavigationSnapshot["notifications"] = .array(unresolvedWorkflowItems.map(\.raw))
+    isolatedNavigationStore.receive(frame: .object(["event": .string("changed"), "value": .object(isolatedNavigationSnapshot)]))
+    isolatedNavigationStore.inbox.toggleBundle(unresolvedWorkflowBundle.id)
+    isolatedNavigationStore.inbox.focusedNotificationID = unresolvedWorkflowBundle.id
+    isolatedNavigationSnapshot["notifications"] = .array(unresolvedWorkflowItems.map { item in
+      var raw = item.raw.object
+      raw["accountId"] = .string("second-account")
+      var metadata = unresolvedWorkflowMetadata
+      metadata["id"] = .string("jira-activity-window:second-account:workflow-qa")
+      raw["jiraActivity"] = .object(metadata)
+      return .object(raw)
+    })
+    isolatedNavigationStore.receive(frame: .object(["event": .string("changed"), "value": .object(isolatedNavigationSnapshot)]))
+    expect(isolatedNavigationStore.inbox.focusedNotificationID == nil
+      && isolatedNavigationStore.inbox.expandedBundleIDs.isEmpty
+      && isolatedNavigationStore.inbox.notifications.count == 2,
+      "same provider IDs and display names in another unchanged connected account cannot inherit navigation")
     let bundleOpenRequests = Requests()
     let bundleOpenStore = await makeBundleStore(bundleOpenRequests, items: activityBundle.items)
     await bundleOpenStore.inbox.open(activityBundle, background: true)

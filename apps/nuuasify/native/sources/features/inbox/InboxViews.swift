@@ -208,9 +208,15 @@ struct InboxBundleHeader: View {
           Text(bundle.title).font(.system(size: 11, weight: .semibold))
             .multilineTextAlignment(.leading)
           Text(bundle.description).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineLimit(1)
+          ForEach(Array(bundle.activitySummary.enumerated()), id: \.offset) { _, summary in
+            Text(summary).font(.system(size: 9)).foregroundColor(AppTheme.text)
+              .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          }
           Text(bundle.isRead ? "모두 읽음" : "읽지 않음 \(bundle.items.filter { !$0.isRead }.count)개").font(.system(size: 9)).foregroundColor(AppTheme.muted)
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityLabel(bundle.title)
+        .accessibilityValue(([bundle.description] + bundle.activitySummary
+          + [bundle.isRead ? "모두 읽음" : "읽지 않음 \(bundle.items.filter { !$0.isRead }.count)개"]).joined(separator: ", "))
         .help("묶음 열기, Command 클릭으로 창 유지")
       Button { store.inbox.toggleBundle(bundle.id) } label: {
         AppIcon(name: "chevron", size: 11).rotationEffect(.degrees(expanded ? 90 : 0))

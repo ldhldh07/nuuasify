@@ -3304,6 +3304,87 @@ mod tests {
     }
 
     #[test]
+    fn jira_activity_updates_arrive_promptly_and_later_comment_joins_the_visible_bundle() {
+        let stage = Arc::new(AtomicU64::new(0));
+        let supplied = stage.clone();
+        let gate = Arc::new(Gate::default());
+        let blocked = gate.clone();
+        let f = Fixture::new(move |request| match text(&request, "method") {
+            "notifications" if supplied.load(Ordering::SeqCst) > 0 => {
+                let mut comment = comment_item(&request, "comment", 42, false);
+                comment["actorId"] = json!("writer");
+                comment["eventType"] = json!("mentioned");
+                let changes: Vec<_> = [
+                    ("qa", "customfield_qa", "QA 상태", "확인 중", "확인 완료"),
+                    ("status", "status", "상태", "진행 중", "완료"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (id, field_id, field, from, to))| {
+                    let mut update = item(&request, id, false);
+                    update["actorId"] = json!("writer");
+                    update["actorName"] = json!("표시 작성자");
+                    update["eventType"] = json!("updated");
+                    update["title"] = json!(format!("표시 작성자님이 {field} 항목을 변경했습니다"));
+                    update["timestamp"] = json!(format!("2026-01-01T00:00:0{}Z", index + 3));
+                    update["jiraChanges"] =
+                        json!([{"fieldId":field_id,"field":field,"from":from,"to":to}]);
+                    update
+                })
+                .collect();
+                ok(json!({"items":[comment,changes[0],changes[1]]}))
+            }
+            "notifications" => ok(json!({"items":[]})),
+            "enrichNotificationComments" if supplied.load(Ordering::SeqCst) > 0 => {
+                blocked.enter();
+                let mut items = array(&request["items"]);
+                for item in &mut items {
+                    item["commentText"] = json!("합성 댓글 내용");
+                }
+                ok(json!(items))
+            }
+            _ => default_response(&request),
+        });
+        let id = f.account("atlassian");
+        f.service.refresh(0);
+        stage.store(1, Ordering::SeqCst);
+        let service = f.service.clone();
+        let task = thread::spawn(move || service.refresh(0));
+        gate.wait(1);
+        let immediate = arrivals(&f);
+        let pending = f.service.snapshot();
+        // Release the fixture gate before assertions so a failed check cannot strand its thread.
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(
+            immediate.len(),
+            2,
+            "status changes must not wait for the comment body"
+        );
+        assert!(immediate
+            .iter()
+            .all(|item| item["jiraActivity"]["correlation"] == "activity-window"));
+        assert_eq!(array(&pending["notifications"]).len(), 2);
+        let snapshot = f.service.snapshot();
+        let items = array(&snapshot["notifications"]);
+        assert_eq!(items.len(), 3);
+        assert!(items
+            .iter()
+            .all(|item| item["jiraActivity"]["id"] == items[0]["jiraActivity"]["id"]));
+        assert_eq!(items[0]["jiraActivity"]["changeCount"], 3);
+        assert!(items[0]["jiraActivity"]["summary"]
+            .to_string()
+            .contains("확인 완료"));
+        assert!(items[0]["jiraActivity"]["summary"]
+            .to_string()
+            .contains("진행 중 → 완료"));
+        assert_eq!(arrivals(&f).len(), 3);
+        assert!(f.service.state.lock().unwrap().notifications[&id]
+            .pending_arrivals
+            .is_empty());
+    }
+
+    #[test]
     fn jira_activity_ready_group_does_not_wait_for_a_slow_unrelated_detail() {
         let gate = Arc::new(Gate::default());
         let blocked = gate.clone();
