@@ -14,11 +14,11 @@ struct AccountView: View {
         Text("계정마다 토큰 보관 방식을 선택할 수 있습니다.")
           .font(.system(size: 10)).foregroundColor(AppTheme.muted)
           .lineSpacing(4).frame(minHeight: 16, alignment: .leading).padding(.bottom, 14)
-        if store.connectedAccounts.isEmpty {
+        if store.session.connectedAccounts.isEmpty {
           Text("아직 연결한 계정이 없어요.").font(.system(size: 10))
             .foregroundColor(AppTheme.muted).padding(.bottom, 14)
         }
-        ForEach(store.connectedAccounts) { account in
+        ForEach(store.session.connectedAccounts) { account in
           VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
               Text(String(account.name.prefix(1)).uppercased()).font(.system(size: 9, weight: .semibold))
@@ -28,7 +28,7 @@ struct AccountView: View {
               Spacer(minLength: 4)
               Button("연결 해제") { removing = account }
                 .buttonStyle(.plain).font(.system(size: 9)).foregroundColor(AppTheme.brand)
-                .padding(3).disabled(store.busy.contains("remove-" + account.id))
+                .padding(3).disabled(store.isRemoving(account))
                 .accessibilityLabel("\(account.name) 연결 해제")
             }
             Text("\(account.provider == "atlassian" ? "Atlassian, Jira / Confluence" : "GitLab"), \(account.host)")
@@ -54,10 +54,7 @@ struct AccountView: View {
       Alert(
         title: Text("계정 연결을 해제할까요?"), message: Text("\(account.name)의 저장된 토큰도 삭제됩니다."),
         primaryButton: .destructive(Text("연결 해제")) {
-          Task {
-            _ = await store.perform(
-              "account-remove", .string(account.id), key: "remove-" + account.id)
-          }
+          Task { await store.removeAccount(account) }
         }, secondaryButton: .cancel(Text("취소")))
     }
   }
@@ -68,27 +65,21 @@ struct AccountView: View {
   }
 }
 
-struct AccountConnectionDraft {
-  var provider = "atlassian"
-  var username = ""
-  var baseURL = "https://gitlab.nuua.net"
-}
-
 struct AddAccountView: View {
-  @ObservedObject var store: AppStore
   @Binding var isPresented: Bool
   @Binding var draft: AccountConnectionDraft
   private var provider: String { draft.provider }
-  private var username: String { draft.username }
-  private var baseURL: String { draft.baseURL }
-  // Credentials have the dialog's lifetime and never enter published app state.
-  @State<String> private var token = ""
-  @State<String> private var storage = "keychain"
-  @State<Bool> private var submitting = false
-  @State<String> private var error = ""
+  @StateObject private var connection: AccountConnectionStore
   @StateObject private var scrollPosition = NativeScrollPosition()
   @FocusState private var focusedField: Field?
   private enum Field { case close, username, server, token }
+
+  init(store: AppStore, isPresented: Binding<Bool>, draft: Binding<AccountConnectionDraft>) {
+    _isPresented = isPresented
+    _draft = draft
+    _connection = StateObject(wrappedValue: AccountConnectionStore(
+      openURL: store.operations.openURL, connect: store.connectAccount))
+  }
 
   var body: some View {
     NativeScrollView(position: scrollPosition, showsTopButton: false) {
@@ -125,57 +116,44 @@ struct AddAccountView: View {
             .accessibilityLabel("서버 주소")
         }
         formLabel("API 토큰")
-        SecureField("", text: $token).focused($focusedField, equals: .token)
+        SecureField("", text: $connection.token).focused($focusedField, equals: .token)
           .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
           .accessibilityLabel("API 토큰")
         Text(
           provider == "atlassian"
             ? "Atlassian 계정의 API 토큰을 입력해 주세요." : "GitLab API 접근 권한이 있는 개인 액세스 토큰을 입력해 주세요."
         ).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.vertical, 7)
-        Button("토큰 발급 페이지 열기 ↗") {
-          if provider == "atlassian" {
-            store.openURL("https://id.atlassian.com/manage-profile/security/api-tokens", true)
-          } else if var parts = URLComponents(string: baseURL), parts.scheme == "https",
-            parts.host != nil
-          {
-            parts.path = "/-/user_settings/personal_access_tokens"
-            parts.query = nil
-            parts.fragment = nil
-            if let url = parts.string { store.openURL(url, true) }
-          } else {
-            error = "https://로 시작하는 서버 주소를 입력해 주세요."
-          }
-        }.buttonStyle(AppButtonStyle(.text))
+        Button("토큰 발급 페이지 열기 ↗") { connection.openTokenPage(draft) }
+          .buttonStyle(AppButtonStyle(.text))
         formLabel("토큰 보관")
         FormSelection(
-          label: "토큰 보관", selection: $storage,
+          label: "토큰 보관", selection: $connection.storage,
           options: [("keychain", "이 Mac에 안전하게 저장"), ("session", "종료할 때까지 사용")])
         Text(
-          storage == "session"
+          connection.storage == "session"
             ? "토큰을 파일이나 키체인에 저장하지 않습니다. 앱을 완전히 종료하면 다시 입력해야 합니다." : "이 앱의 암호화 키를 macOS 키체인에 보관합니다."
         ).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.vertical, 7)
-        if !error.isEmpty { NoticeView(text: error, isError: true) }
+        if !connection.error.isEmpty { NoticeView(text: connection.error, isError: true) }
         HStack(spacing: 7) {
           Spacer()
           Button("취소") { dismiss() }.buttonStyle(AppButtonStyle(.secondary))
             .keyboardShortcut(.cancelAction)
-          Button(submitting ? "계정 확인 중…" : "연결하기") { connect() }
+          Button(connection.isSubmitting ? "계정 확인 중…" : "연결하기") { connect() }
             .buttonStyle(AppButtonStyle(.primary)).keyboardShortcut(.defaultAction)
-            .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              || (provider == "atlassian" && !username.contains("@")))
+            .disabled(!draft.canSubmit(token: connection.token))
         }.padding(.top, 13)
       }.padding(.horizontal, 21).padding(.vertical, 18)
     }.frame(width: 370).frame(maxHeight: 376)
       .background(AppTheme.canvas).clipShape(RoundedRectangle(cornerRadius: 9))
       .overlay(RoundedRectangle(cornerRadius: 9).stroke(AppTheme.lineStrong, lineWidth: 1))
       .shadow(color: .black.opacity(0.15), radius: 20, y: 12)
-      .disabled(submitting).interactiveDismissDisabled(submitting)
+      .disabled(connection.isSubmitting).interactiveDismissDisabled(connection.isSubmitting)
       .task {
         await Task.yield()
         guard !Task.isCancelled else { return }
         focusedField = .close
       }
-      .onDisappear { token = ""; storage = "keychain" }
+      .onDisappear { connection.clearCredentials() }
       .onChange(of: provider) { _ in focusedField = provider == "atlassian" ? .username : .server }
       .onReceive(NotificationCenter.default.publisher(for: .nativeCancelDialog)) { _ in dismiss() }
   }
@@ -185,36 +163,18 @@ struct AddAccountView: View {
   }
 
   private func dismiss() {
-    guard !submitting else { return }
-    token = ""
-    storage = "keychain"
+    guard !connection.isSubmitting else { return }
+    connection.clearCredentials()
     isPresented = false
   }
 
   private func connect() {
-    guard !submitting else { return }
-    submitting = true
-    error = ""
-    let credentials = JSONValue.object([
-      "provider": .string(provider), "username": .string(username), "baseUrl": .string(baseURL),
-      "token": .string(token), "storage": .string(storage),
-    ])
     Task { @MainActor in
-      defer {
-        submitting = false
-        token = ""
-      }
-      do {
-        try await store.connectAccount(credentials)
-        store.message = store.connectedAccounts.contains(where: { !$0.error.isEmpty })
-          ? "계정을 저장했어요. 연결 상태를 확인해 주세요." : "계정을 연결했어요."
-        isPresented = false
-      } catch {
-        self.error = error.localizedDescription
-        focusedField = .token
-      }
+      if await connection.submit(draft) { isPresented = false }
+      else { focusedField = .token }
     }
   }
+
 }
 
 /// Native popup behavior is retained while its closed field uses the product style.

@@ -329,7 +329,7 @@ private final class MenuPanel: NSPanel {
       return .null
     case "login":
       let enabled = try system.setLoginEnabled(args.first?.bool == true)
-      store?.openAtLogin = enabled
+      store?.preferences.openAtLogin = enabled
       loginItem?.state = enabled ? .on : .off
       return .bool(enabled)
     case "test-notification":
@@ -517,11 +517,11 @@ private final class MenuPanel: NSPanel {
               frame: .object(["event": .string(method), "value": args.first ?? .null]))
             try await Task.sleep(nanoseconds: 250_000_000)
           } else if method == "native-work-group", let groupID = args.first?.string {
-            store?.toggleWorkGroup(groupID)
+            store?.work.toggleGroup(groupID)
             try await Task.sleep(nanoseconds: 250_000_000)
             results.append([
               "method": method, "groupID": groupID,
-              "collapsedGroupIDs": store?.collapsedWorkGroupIDs.sorted() ?? [],
+              "collapsedGroupIDs": store?.work.collapsedGroupIDs.sorted() ?? [],
             ])
             continue
           } else if method == "native-capture" {
@@ -532,10 +532,10 @@ private final class MenuPanel: NSPanel {
             continue
           } else if method == "native-demo-fixture", let fixture = args.first {
             store?.startDemo(NativeDemoContent(snapshot: fixture, boards: [:]))
-            store?.setInboxMode(false)
-            store?.collapsedProducts = []
+            store?.inbox.setInboxMode(false)
+            store?.inbox.collapsedProducts = []
             if let store {
-              store.expandedBundleIDs = Set(bundleInbox(store.notifications).filter { $0.items.count > 1 }.map(\.id))
+              store.inbox.expandedBundleIDs = Set(bundleInbox(store.inbox.notifications).filter { $0.items.count > 1 }.map(\.id))
             }
             try await Task.sleep(nanoseconds: 250_000_000)
           } else if method == "native-presentation" {

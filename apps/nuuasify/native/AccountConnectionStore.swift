@@ -1,0 +1,59 @@
+import Foundation
+import SwiftUI
+
+struct AccountConnectionDraft {
+  var provider = "atlassian"
+  var username = ""
+  var baseURL = "https://gitlab.nuua.net"
+
+  func canSubmit(token: String) -> Bool {
+    !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && (provider != "atlassian" || username.contains("@"))
+  }
+  func credentials(token: String, storage: String) -> JSONValue {
+    .object([
+      "provider": .string(provider), "username": .string(username), "baseUrl": .string(baseURL),
+      "token": .string(token), "storage": .string(storage),
+    ])
+  }
+  var tokenPage: URL? {
+    if provider == "atlassian" { return URL(string: "https://id.atlassian.com/manage-profile/security/api-tokens") }
+    guard var parts = URLComponents(string: baseURL), parts.scheme == "https", parts.host != nil else { return nil }
+    parts.path = "/-/user_settings/personal_access_tokens"
+    parts.query = nil
+    parts.fragment = nil
+    return parts.url
+  }
+}
+
+// A dialog owns this object; credentials never enter application/session state.
+@MainActor final class AccountConnectionStore: ObservableObject {
+  @Published var token = ""
+  @Published var storage = "keychain"
+  @Published private(set) var isSubmitting = false
+  @Published private(set) var error = ""
+  private let openURL: (String, Bool) -> Void
+  private let connect: (JSONValue) async throws -> Void
+
+  init(openURL: @escaping (String, Bool) -> Void, connect: @escaping (JSONValue) async throws -> Void) {
+    self.openURL = openURL
+    self.connect = connect
+  }
+  func openTokenPage(_ draft: AccountConnectionDraft) {
+    guard let url = draft.tokenPage else {
+      error = "https://로 시작하는 서버 주소를 입력해 주세요."
+      return
+    }
+    openURL(url.absoluteString, true)
+  }
+  func clearCredentials() { token = ""; storage = "keychain" }
+  func submit(_ draft: AccountConnectionDraft) async -> Bool {
+    guard !isSubmitting else { return false }
+    isSubmitting = true
+    error = ""
+    let credentials = draft.credentials(token: token, storage: storage)
+    defer { isSubmitting = false; token = "" }
+    do { try await connect(credentials); return true }
+    catch { self.error = error.localizedDescription; return false }
+  }
+}
