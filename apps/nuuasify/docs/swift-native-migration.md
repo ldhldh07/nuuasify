@@ -4,9 +4,45 @@
 
 Electron 시절부터 세 패키지를 같은 HOME 합성 입력으로 새로 비교한 결과와 후속 규칙 캐시는 [세 런타임 비교](runtime-comparison.md)에 기록합니다. 아래 각 시점의 측정은 당시 조건을 그대로 보존합니다.
 
+## 현재 상태
+
+**2026-11-03 PR37 설치 확인 시점 기준**입니다. 회사에서 확인한 앱은 SwiftUI/AppKit + Rust 버전 `0.12.24`이며 Tauri/WKWebView 앱이 아닙니다. 설치 후 GitLab과 Atlassian 두 계정의 새 동기화 완료·오류 없음·온라인 상태와 기존 계정/설정 보존을 확인했습니다. 이전 앱 백업도 해당 회사 Mac 안에 유지했습니다. 회사 계정/키체인 데이터를 집 Mac으로 옮기지 않았습니다.
+
+| 식별 / 경계 | 확인 내용 |
+| --- | --- |
+| 설치 소스 | [PR37](https://github.com/ldhldh07/nuuasify/pull/37), source `145c0f732b51975eca3d5988c38738dee0846268`, squash main `2e161df24bd09300bceb3627005856bd274a8c0e` |
+| 바이너리 식별 | SHA256 `02fc5139aebc74fc44615ca7010bb76d1c9de0512dd5cadbd7af4c8ed5196be4`. 빌드 입력 97개와 source hash, squash tree 일치 확인 |
+| 현재 실행/빌드 | `pack:native` → `native/build/nuuasify.app`. SwiftUI/AppKit + Rust staticlib, WebView/Node/Electron 동봉 없음 |
+| 보존한 비교 경로 | `start`, `pack:local`, `smoke`, `release`는 Tauri 명령. Swift용 명령으로 변경하지 않음 |
+| 현재 메뉴바 | 미읽음 0은 기본, 1개 이상은 작은 빨간 점. 20×18pt, 정상 tooltip/AX에 실제 개수 유지 |
+| 로컬 회귀 / 패키지 | JavaScript 270, Swift 상태·정책 371개와 bridge, warnings-as-errors typecheck, native pack/strict codesign pass |
+| 실제 합성 smoke | 27캡처/트레이 8상태/실제 AX press 6개/CLI·cipher·provider pass, 예상 외 네트워크 0, 소유 앱·소켓·프로필 정리 |
+| 회사 설치 확인 | 전송/실행 파일 hash·strict codesign 확인, 기존 프로세스 종료 후 교체. 새 앱의 두 계정 sync와 계정·설정 객체 일치 |
+| 배포 | 현재 Swift 검증본은 ad-hoc 서명. 버전 0.12.24 유지, DMG/Developer ID/공증 릴리스 아님 |
+
+PR37의 [명명 검사](https://github.com/ldhldh07/nuuasify/actions/runs/41571987604/job/125706783878), [구문·JS 테스트](https://github.com/ldhldh07/nuuasify/actions/runs/41571987588/job/125706784344), [macOS 양 호스트 빌드·Rust/Swift 검사](https://github.com/ldhldh07/nuuasify/actions/runs/41571987588/job/125706783993)는 모두 통과했습니다. CI 통과, 합성 GUI 검사와 회사 실계정 동기화는 각각의 확인 범위입니다.
+
+### UI 복원 이후의 변경
+
+| 단계 | 근거 | 결과 |
+| --- | --- | --- |
+| 기존 UI 복원 | [PR31](https://github.com/ldhldh07/nuuasify/pull/31) | 기본 SwiftUI 외형 대신 기존 500×400 화면과 정보 밀도 복원 |
+| 규칙 캐시 / 세 런타임 비교 | [PR32](https://github.com/ldhldh07/nuuasify/pull/32) | 컴파일 규칙 한 세트 cache, 보존한 세 패키지의 동일 조건 측정 |
+| 업무 분류별 접기 | [PR33](https://github.com/ldhldh07/nuuasify/pull/33) | 제목/건수 유지, 세션 내 접힘 보존 |
+| UI 책임 정리 | [PR34](https://github.com/ldhldh07/nuuasify/pull/34) | 기능 상태·순수 정책·실행·View 수명 분리 |
+| 빨간 배지 복구 | [PR35](https://github.com/ldhldh07/nuuasify/pull/35) | 일반 숫자 대신 원본 빨간 숫자/9+ 이미지 복원. 이후 PR37 사용자 요청으로 숫자는 제거 |
+| 기능 보존 감사와 복구 | [PR36](https://github.com/ldhldh07/nuuasify/pull/36) / `14c838f` | PR35까지 83개 이력 대조, 읽음 퇴장/공유 intent/키보드/스크롤/창/요청 freshness 등 복구 |
+| 작은 빨간 점과 폭 축소 | [PR37](https://github.com/ldhldh07/nuuasify/pull/37) | 원본 심볼·점 픽셀 유지, 투명 여백 제거. 집 Mac 실제 버튼 40→36pt(10%) |
+
+이 숫자와 과거 RAM/번들 수치는 서로 다른 검증입니다. PR37의 변경 뒤 세 호스트 메모리를 재측정하지 않았습니다. [세 런타임 비교](runtime-comparison.md)의 PR31 보존본 결과를 현재 설치 바이너리의 메모리 측정으로 표현하지 않습니다.
+
+회사 메뉴바 GUI 재촬영, 물리 키보드/IME/VoiceOver 전수 탐색, 실제 다중 모니터, macOS 12 실기기, Swift 정식 공증 배포와 실계정 장시간 안정성은 이번 설치로 완료됐다고 주장하지 않습니다. OS 알림 권한·배너·소리의 수동 확인도 별도입니다. `review_submitted`는 이벤트 종류만 표시하며 과거 리뷰의 승인/수정 요청 결과 추가는 아직 구현하지 않았습니다.
+
+## 최초 전환의 범위
+
 2026년 11월 2일, 버전 `0.12.24`의 SwiftUI/AppKit 병렬 실행 경로를 기록합니다. 출발점은 Tauri 마이그레이션 문서를 정리한 main [`37792b2`](https://github.com/ldhldh07/nuuasify/commit/37792b218c5badf2f4fd2cf5d4838b4ddf46f806)입니다. Electron에서 Tauri로 전환한 이력과 당시 회사 Mac 검증은 [이전 기록](tauri-migration.md)에 보존합니다.
 
-이번 변경은 기존 Rust 서비스에 SwiftUI 화면과 AppKit 메뉴바 호스트를 연결합니다. 네이티브 패키지는 웹 화면, Tauri/Wry, WKWebView, Node, Electron을 동봉하거나 실행하지 않습니다. OS가 제공하는 SwiftUI/AppKit과 기존 Rust 코어를 사용합니다. 기본 `start`, `pack`, `pack:local`, `dist` 경로는 Tauri로 유지하며 네이티브 패키지는 별도 명령으로 검증합니다. 회사 설치 앱을 이번 네이티브 버전으로 교체했다는 의미는 아닙니다.
+이번 변경은 기존 Rust 서비스에 SwiftUI 화면과 AppKit 메뉴바 호스트를 연결합니다. 네이티브 패키지는 웹 화면, Tauri/Wry, WKWebView, Node, Electron을 동봉하거나 실행하지 않습니다. OS가 제공하는 SwiftUI/AppKit과 기존 Rust 코어를 사용합니다. 기본 `start`, `pack`, `pack:local`, `dist` 경로는 Tauri로 유지하며 네이티브 패키지는 별도 명령으로 검증합니다. 이 최초 전환 단계에는 회사 앱을 교체하지 않았습니다. 이후 설치 확인은 위 현재 상태에 별도로 기록합니다.
 
 ## 목적과 진행 순서
 
@@ -59,8 +95,8 @@ flowchart TD
 | [`native/NativeSystem.swift`](../native/NativeSystem.swift) | HTTPS 외부 링크, OS 알림, 절전/잠금 해제, 로그인 항목 |
 | [`native/CoreBridge.swift`](../native/CoreBridge.swift) | Rust handle, 문자열 소유권, 작업 실행기, 이벤트 수신과 종료 |
 | [`native/AppStore.swift`](../native/AppStore.swift) | 기능 조합, 공유 검색/페이지 탐색, 초기 hydration과 순서 있는 이벤트 배분 |
-| [`native/NativeSession.swift`](../native/NativeSession.swift) | 실제 서버 snapshot, 독립된 데모 데이터, snapshot revision과 계정 generation |
-| [`native/InboxStore.swift`](../native/InboxStore.swift) | 알림 필터/펼침/포커스, 낙관적 읽음 intent와 직렬 요청 큐 |
+| [`native/NativeSession.swift`](../native/NativeSession.swift) | 실제 서버 snapshot, 공유 읽음 intent, 독립된 데모 데이터와 계정 generation |
+| [`native/InboxStore.swift`](../native/InboxStore.swift) | 알림 필터/펼침/포커스, 공유 읽음 intent를 적용하는 직렬 요청 큐 |
 | [`native/WorkStore.swift`](../native/WorkStore.swift) | 업무 조회/보기/접힘, 최신 board 보호, 상세 조회와 최근 25개 캐시 |
 | [`native/SettingsStore.swift`](../native/SettingsStore.swift), [`CommentRulesStore.swift`](../native/CommentRulesStore.swift) | 설정 실행 절차, 규칙 편집 세션과 저장/미리보기 |
 | [`native/AccountConnectionStore.swift`](../native/AccountConnectionStore.swift) | 대화상자 수명의 연결 제출/비밀 입력, 토큰 발급 URL과 credentials 변환 |
@@ -80,9 +116,9 @@ Tauri 호스트도 동일한 Rust 서비스 소스와 정책을 계속 사용합
 
 Swift가 소유하는 것은 현재 화면, 검색/필터, 펼친 항목, 포커스, 진행/오류와 입력 초안입니다. 알림 필터, 미읽음 수와 표시용 카드 등은 현재 상태에서 계산합니다. 별도 effect로 같은 값을 다시 저장하지 않습니다. `ConnectedAccount`, `InboxNotification`, `WorkCard`, `CommentRuleDraft`처럼 의미 있는 이름을 사용하고 원격 상세와 기존 명령 경계에는 `JSONValue`를 유지합니다. 전체 원격 JSON을 정적 타입으로 바꿨다는 뜻은 아닙니다.
 
-읽음/미읽음처럼 순서가 의미 있는 사용자 의도만 `InboxStore`에서 큐로 직렬화합니다. 계정/업무 조회에는 generation을 두어 계정 변경이나 새 요청 이후의 오래된 결과를 무시합니다. 규칙 초안은 store가 소유하며 수정 가능한 규칙 ID와 별도의 안정된 UUID를 사용합니다. 갱신과 화면 이동이 초안을 다시 만들지 않게 했습니다. 계정 토큰 입력은 대화상자 안에서만 유지하고 제출/닫기 시 비웁니다.
+읽음 intent는 `NativeSession`이 인박스와 업무에 공유하며 `InboxStore`가 원격 요청을 큐로 직렬화합니다. 계정/업무 조회에는 generation을 두어 계정 변경이나 새 요청 이후의 오래된 결과를 무시합니다. 규칙 초안은 store가 소유하며 수정 가능한 규칙 ID와 별도의 안정된 UUID를 사용합니다. 갱신과 화면 이동이 초안을 다시 만들지 않게 했습니다. 계정 토큰 입력은 대화상자 안에서만 유지하고 제출/닫기 시 비웁니다.
 
-상세 context는 Swift에서도 최근 25개로 제한합니다. 다시 펼치거나 업무를 수동 갱신하면 기존 Rust TTL 캐시를 통해 다시 요청합니다. 계정 집합이 바뀌면 관련 상세와 오류/펼침 상태를 비웁니다. UI와 Rust 캐시의 목적과 수명을 분리했습니다.
+상세 context는 Swift에서도 최근 25개로 제한합니다. 성공한 업무/상세는 UI에서도 2분간 재사용하고 상세 실패는 10초간 자동 재시도를 쉽니다. 수동 새로고침은 UI TTL을 건너뛰어 기존 Rust 캐시/서버 backoff를 따르며 펼친 상세는 최대 4병렬 FIFO로 재확인합니다. 계정 집합이 바뀌면 관련 상세와 오류/펼침 상태를 비웁니다. UI와 Rust 캐시의 목적과 수명을 분리했습니다.
 
 ### UI 책임 정리 (2026-11-03)
 
@@ -210,9 +246,9 @@ npm run smoke:native -- --items 500
 
 현재 구성은 실제 계정 프로필을 테스트 프로필로 자동 선택하지 않습니다. C ABI production 설정은 `{}`이고 합성 설정은 명시적인 `testProfile`입니다. 소유자와 mode0700을 검사한 별도 디렉터리와 합성 키가 필요합니다. HOME 테스트에 회사 계정이나 키체인 데이터를 복사하지 않습니다.
 
-### 검증 현황
+### 최초 전환 당시 검증
 
-최종 알림 분류/지연 수정 후 JavaScript 270개, Swift 모델/store 46개와 bridge/모달 종료 계약, Rust 기본 library 115개/호스트 binary 129개, `native-core` 115개 테스트를 통과했습니다. 두 feature 경로의 Clippy와 Rust fmt 검사도 수행했습니다. 각 수치는 해당 실행의 별도 테스트 집합이며 합산하지 않습니다. Rust 115개에는 이번 댓글 게이트와 지연/경합에 대한 신규 회귀 13개가 포함됩니다.
+PR30 알림 분류/지연 수정 후 JavaScript 270개, Swift 모델/store 46개와 bridge/모달 종료 계약, Rust 기본 library 115개/호스트 binary 129개, `native-core` 115개 테스트를 통과했습니다. 두 feature 경로의 Clippy와 Rust fmt 검사도 수행했습니다. 각 수치는 해당 실행의 별도 테스트 집합이며 합산하지 않습니다. Rust 115개에는 이번 댓글 게이트와 지연/경합에 대한 신규 회귀 13개가 포함됩니다.
 
 최종 통합 소스의 Tauri/Swift 양 패키징과 deep/strict 서명 검사를 통과했습니다. 실제 Tauri 패키지 합성 스모크와 Swift 패키지의 500개 Jira 알림 스모크도 통과했습니다. Swift 스모크는 GitLab 재시도 3회, 읽음 변경 1회, 상세 조회 1회와 예기치 않은 네트워크 0회를 기록했고, 앱 종료·소켓 제거·임시 프로필 제거를 각각 확인했습니다. 합성 cipher 4개를 실제 네이티브 바이너리에 적용했으며 실계정 키체인은 접근하지 않았습니다.
 
@@ -279,9 +315,9 @@ HOME에 `agent-desktop@1.0.1`을 별도로 설치하고 해당 호스트의 내�
 
 앱 목록에는 QA PID가 나타났지만 창 목록은 비었고 window/focused/menubar snapshot과 명시적 window ID 조회는 `WINDOW_NOT_FOUND`를 반환했습니다. 직접 CoreGraphics 조회에는 실제 500×400 패널이 onscreen으로 나타났습니다. AXWindows 조회는 성공했지만 반환 요소의 역할이 AXApplication이고 앱 요소와 같아 정상 창 접근성 트리라고 확인할 수 없었습니다. 도구의 탐지 한계인지 현재 OS/세션 또는 호스트 접근성 문제인지는 확정하지 않았습니다. 따라서 렌더링 캡처와 프로그램 방식 스모크를 실제 ref 클릭·IME·VoiceOver 검증으로 표현하지 않습니다. QA 앱과 provider를 종료하고 임시 프로필을 제거한 뒤 자원 측정을 시작했습니다.
 
-## 남은 확인과 전환 경계
+## 최초 HOME 검증의 경계
 
-이번 HOME 검증만으로 다음을 완료했다고 주장하지 않습니다.
+다음은 최초 전환 때 HOME에서 확인하지 못한 범위입니다. 이후 회사 설치·두 계정 동기화는 위 [현재 상태](#현재-상태)에서 확인 기록을 추가했습니다. 최초 합성 검증 자체가 다음을 입증한 것은 아닙니다.
 
 - 회사 실계정의 실제 API 동기화, 기존 토큰의 실제 회사 키체인 승인과 설치 교체
 - macOS 알림 권한/배너/소리의 사용자 확인과 실제 알림 클릭 경로
@@ -290,11 +326,11 @@ HOME에 `agent-desktop@1.0.1`을 별도로 설치하고 해당 호스트의 내�
 - macOS 12 실기기 실행, 정식 Developer ID 서명과 공증 배포
 - 장시간 실계정 데이터에서의 모든 기능 동등성과 메모리 안정성
 
-이 항목들을 확인한 뒤 기본 실행 경로 전환과 Tauri 제거 여부를 별도로 기록합니다. 기존 Tauri 기록의 회사 설치/실계정 확인은 당시 Tauri 앱에 대한 증거이며 새 Swift 네이티브 앱의 검증으로 승계하지 않습니다.
+현재는 회사 설치 앱을 Swift로 교체했지만 기본 npm 명령과 Tauri 비교 호스트는 보존합니다. 기존 Tauri의 키체인/알림 권한 확인을 Swift 검증으로 승계하지 않으며, 새 바이너리의 회사 설치·동기화 결과만 현재 상태에 기록합니다.
 
 ## 기존 UI 복원 후 재측정
 
-기존 Tauri 디자인을 SwiftUI/AppKit에서 직접 구현한 소스 [`c1bc105`](https://github.com/ldhldh07/nuuasify/commit/c1bc10514ca25eb0d96dd6e16a45699d1bfddd41)를 다시 패키징했습니다. [화면과 책임 경계](native-ui-parity.md), 원본과 나란히 놓은 합성 캡처를 함께 보존합니다. WebView나 JS 엔진을 네이티브 패키지에 추가하지 않았습니다. 설치와 기본 Tauri 실행 경로는 그대로 두었습니다.
+기존 Tauri 디자인을 SwiftUI/AppKit에서 직접 구현한 소스 [`c1bc105`](https://github.com/ldhldh07/nuuasify/commit/c1bc10514ca25eb0d96dd6e16a45699d1bfddd41)를 다시 패키징했습니다. [화면과 책임 경계](native-ui-parity.md), 원본과 나란히 놓은 합성 캡처를 함께 보존합니다. WebView나 JS 엔진을 네이티브 패키지에 추가하지 않았습니다. 이 재측정 당시 설치와 기본 Tauri 실행 경로는 그대로 두었습니다. 이후 설치 확인은 현재 상태에 기록합니다.
 
 이 네이티브 실행 파일 SHA256은 `edff71ac5bb431298e1c38e6d862b82bfbd2e94da6a32e544e99dc840dc23614`, 번들 논리 바이트는 **10,154,823B**입니다. 최초 네이티브 시제품의 8,403,095B보다 UI 구현이 늘었지만 동일 Rust 서비스의 Tauri 기준 14,548,498B보다는 **30.2% 작습니다**. 화면을 단순화한 시제품의 용량을 기존 UI 복원 후 결과처럼 사용하지 않습니다.
 

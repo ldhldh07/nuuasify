@@ -20,7 +20,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 | 알림이 남거나 갱신이 늦는 경우 | [문제 해결](#문제-해결), [조회 범위와 캐시](#조회-범위와-캐시) |
 | 개발, 구조, 검증 | [개발과 검증](#개발과-검증) |
 | Electron에서 Tauri와 Rust로 전환한 과정과 검증 범위 | [마이그레이션 기록](docs/tauri-migration.md) |
-| Rust 코어와 SwiftUI/AppKit 병렬 빌드, 상태/수명과 성능 비교 | [Swift 네이티브 전환 기록](docs/swift-native-migration.md) |
+| 현재 Swift/Rust 설치·검증 상태, 전환 이력과 책임 경계 | [Swift 네이티브 전환 기록](docs/swift-native-migration.md#현재-상태) |
 | 이전 기능 이관 누락, 원인과 실제 상호작용 대조 | [마이그레이션 기능 감사](docs/migration-parity-audit.md) |
 | 기존 Tauri 디자인을 유지하는 Swift 화면과 합성 비교 | [Swift UI 동등성 기록](docs/native-ui-parity.md) |
 | Electron, Tauri, Swift 세 버전의 동일 조건 용량/메모리와 규칙 캐시 | [세 런타임 비교](docs/runtime-comparison.md) |
@@ -52,10 +52,13 @@ cd apps/nuuasify
 xcode-select --install  # Command Line Tools가 없는 경우
 # Rust/Cargo는 https://rustup.rs 의 공식 설치 절차 사용
 npm ci
-npm start
+npm run pack:native
+open native/build/nuuasify.app
 ```
 
-개발 실행도 기본적으로 nuuasify 계정 저장소를 사용합니다. 실제 계정과 분리한 빈 프로필로 실행하려면:
+현재 Swift 앱은 위 명령으로 빌드·실행합니다. 실행하면 이 Mac의 실제 nuuasify 계정 저장소를 사용하므로, 합성 데이터로 검증하려면 [개발과 검증](#개발과-검증)의 `smoke:native`를 사용합니다.
+
+보존한 Tauri 웹 화면을 개발 실행하려면 `npm start`를 사용합니다. 이 명령도 기본적으로 실제 계정 저장소를 사용합니다. Tauri를 실제 계정과 분리한 빈 프로필로 실행하려면:
 
 ```sh
 nuuasify_profile="$(mktemp -d)"
@@ -64,13 +67,13 @@ NUUASIFY_TEST_USER_DATA="$nuuasify_profile" \
 NUUASIFY_TEST_SCRIPT="$nuuasify_profile/noop.js" env -u NUUASIFY_TEST_FIXTURE npm start
 ```
 
-프로필과 스크립트는 모두 절대경로여야 합니다. `NUUASIFY_TEST_USER_DATA`만 지정하면 격리가 적용되지 않아 일반 계정 저장소를 사용합니다. 빈 스크립트와 별도 프로필로 실행하면 계정이 없는 실제 provider 경로를 사용하며, 합성 fixture를 자동으로 주입하지 않습니다. 임시 프로필은 앱 프로세스가 완전히 종료된 뒤 정리합니다.
+위 Tauri 격리 경로는 프로필과 스크립트가 모두 절대경로여야 합니다. `NUUASIFY_TEST_USER_DATA`만 지정하면 격리가 적용되지 않아 일반 계정 저장소를 사용합니다. 빈 스크립트와 별도 프로필로 실행하면 계정이 없는 실제 provider 경로를 사용하며, 합성 fixture를 자동으로 주입하지 않습니다. 임시 프로필은 앱 프로세스가 완전히 종료된 뒤 정리합니다.
 
 처음에는 계정 연결 화면이 나옵니다. ‘샘플 알림으로 둘러보기’는 실제 연결과 구분된 데모입니다.
 
 ### 다른 사람에게 설치하기
 
-사용자는 소스를 복제하거나 Node를 설치하지 않습니다. 서명, 공증한 DMG의 앱을 Applications에 복사하고, 앱에서 본인 계정을 연결합니다. 로그인 자동 실행은 설정에서 선택합니다.
+사용자는 소스를 복제하거나 Node를 설치하지 않습니다. 정식 공유에는 서명·공증을 확인한 배포본을 사용하고 앱에서 본인 계정을 연결합니다. 현재 Swift `pack:native`는 ad-hoc 서명 검증본이며 정식 DMG 릴리스 경로는 아직 Tauri 전용입니다. [배포 경로와 제한](DISTRIBUTION.md)을 확인하세요. 로그인 자동 실행은 설정에서 선택합니다.
 
 CLI가 필요하면 앱 **설정 → CLI 설치**를 누릅니다. 또는 앱에 동봉한 설치 스크립트를 실행합니다.
 
@@ -82,21 +85,21 @@ nuuasify start
 nuuasify brief --refresh
 ```
 
-설치 스크립트는 `~/.local/bin/nuuasify` 런처를 만들고, 필요한 경우 zsh의 `~/.zprofile` / bash의 `~/.bash_profile`에 PATH를 추가합니다. 다른 셸은 해당 경로를 직접 등록합니다. 런처는 앱에 동봉된 런타임을 사용하며 별도 Node가 필요 없습니다. 관리 중인 기존 런처/동일 앱의 예전 CLI 링크만 갱신하고 관계없는 명령은 덮어쓰지 않습니다. 계정, 토큰을 설치 스크립트에 전달하지 않습니다.
+설치 스크립트는 `~/.local/bin/nuuasify` 런처를 만들고, 필요한 경우 zsh의 `~/.zprofile` / bash의 `~/.bash_profile`에 PATH를 추가합니다. 다른 셸은 해당 경로를 직접 등록합니다. 런처는 앱과 같은 실행 파일의 Rust CLI를 사용하며 별도 Node가 필요 없습니다. 관리 중인 기존 런처/동일 앱의 예전 CLI 링크만 갱신하고 관계없는 명령은 덮어쓰지 않습니다. 계정, 토큰을 설치 스크립트에 전달하지 않습니다.
 
 다른 위치에 설치했다면 `--app /path/to/nuuasify.app`을 스크립트의 첫 인수로 지정합니다. `--bin-dir DIR`, `--no-path`도 지원합니다. 설치본은 이동하지 않고 업데이트 시 같은 위치에서 교체합니다.
 
 ### 개발 검증본과 정식 배포본
 
 ```sh
-npm run pack:local
+npm run pack:native
 ```
 
-현재 Mac 아키텍처용 앱이 `src-tauri/target/release/bundle/macos/nuuasify.app`에 생성됩니다. 이 빌드는 임시 서명이며 **다른 사용자용 공증 배포본이 아닙니다.** Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
+현재 Mac 아키텍처용 Swift/Rust 앱은 `native/build/nuuasify.app`에 생성됩니다. 버전은 `0.12.24`이며 임시 서명 검증본입니다. 기존 앱을 완전히 종료한 뒤 같은 설치 위치의 앱 번들을 교체하며, 계정 JSON과 키체인은 유지합니다. 빌드 성공과 해당 Mac의 설치·키체인 동의·실계정 동기화 확인은 별도 단계입니다. 2026-11-03 회사 PR37 설치에서는 두 계정 동기화와 계정·설정 보존을 확인했습니다. [소스 식별과 검증 경계](docs/swift-native-migration.md#현재-상태)를 함께 참고하세요.
 
-릴리스 작업에서 DMG가 필요하면 `npm run dmg:local`로 만들 수 있습니다. 결과는 `src-tauri/target/release/bundle/dmg/`에 생성됩니다. 이 명령은 버전을 올리지 않으며 공증 배포본을 만들지 않습니다. 배포 앱은 Rust 실행 파일과 웹 UI 리소스로 구성됩니다.
+Tauri 비교본은 `npm run pack:local`로 `src-tauri/target/release/bundle/macos/nuuasify.app`에 생성합니다. `npm run dmg:local`은 Tauri 로컬 DMG를 만들며 버전 증가나 공증을 하지 않습니다. Gatekeeper를 끄거나 격리 속성을 삭제하도록 설치 스크립트를 만들지 않습니다.
 
-정식 배포는 Developer ID 인증서와 공증 자격을 준비한 뒤 `npm run release`를 사용합니다. 자격이 없으면 빌드 전에 실패하고, 생성 후에도 서명, 공증, Gatekeeper 검증을 통과해야 합니다. 절차와 제한은 [DISTRIBUTION.md](DISTRIBUTION.md)를 참고하세요.
+정식 `npm run release`도 현재 Tauri 전용입니다. Developer ID 인증서와 공증 자격이 없으면 실패하며, Swift 정식 배포 경로를 대신하지 않습니다. [DISTRIBUTION.md](DISTRIBUTION.md)에 호스트별 산출물과 제한을 구분합니다.
 
 ## 계정 연결
 
@@ -201,7 +204,7 @@ Jira의 `배포상태` 필드를 이름으로 찾아 조회합니다. 값이 `De
 
 ### 내 업무 정렬과 후속 절차 대기
 
-내 업무는 아래 순서로 그룹과 개수를 표시합니다. 각 그룹은 기본으로 펼쳐져 있습니다.
+내 업무는 아래 순서로 그룹과 개수를 표시합니다. 각 그룹은 기본으로 펼쳐져 있으며 제목을 눌러 접거나 펼칠 수 있습니다. 접혀도 제목과 건수는 남습니다. 페이지·검색·보기 전환과 새로고침 뒤에도 같은 세션의 선택을 유지하고 앱을 다시 시작하면 펼침으로 돌아갑니다. 접기만으로 서버 요청이나 설정 저장을 하지 않습니다.
 
 | 순서 | 그룹 | 기준 |
 | --- | --- | --- |
@@ -226,7 +229,7 @@ Jira의 `배포상태` 필드를 이름으로 찾아 조회합니다. 값이 `De
 
 ### 창, 로딩, 알림 설정
 
-처음 실행하거나 메뉴바 아이콘을 누르면 아이콘이 있는 화면에서 바로 아래에 엽니다. 모니터별 배율과 작업영역을 기준으로 위치를 잡고 화면 밖으로 나가지 않게 조정합니다. 메뉴바 좌표를 확인하지 못하면 기존 창 위치를 유지합니다.
+처음 실행하거나 메뉴바 아이콘을 누르면 아이콘이 있는 화면에서 바로 아래에 엽니다. 모니터별 배율과 작업영역을 기준으로 위치를 잡고 화면 밖으로 나가지 않게 조정합니다. 메뉴바 좌표가 아직 유효하지 않으면 커서가 있는 화면의 안전한 위치에 임시로 배치하고, 제한된 재확인 뒤 유효한 메뉴바 위치를 적용합니다.
 
 macOS에서 알림 원문이나 업무 링크를 `⌘`를 누른 채 클릭하면 브라우저를 백그라운드로 열고 누아시파이 창을 유지합니다. 일반 클릭은 기존처럼 브라우저로 이동하며 다른 창을 누를 때의 숨김 설정을 따릅니다.
 
@@ -246,7 +249,7 @@ macOS에서 알림 원문이나 업무 링크를 `⌘`를 누른 채 클릭하�
 
 앱 아이콘은 단일 1024px 원본을 렌더링한 뒤 각 ICNS 크기로 축소합니다. 브라우저 뷰포트를 빠르게 변경하며 작은 이미지를 캡처할 때 발생했던 64px 로고 겹침을 방지합니다.
 
-Tauri 패키징은 `assets/nuuasify.icns`를 앱 아이콘으로 사용합니다. 번들 ID와 계정 암호화 식별자는 기존 앱과 동일하게 유지합니다.
+Swift와 Tauri 패키징 모두 `assets/nuuasify.icns`를 앱 아이콘으로 사용합니다. 번들 ID와 계정 암호화 식별자는 기존 앱과 동일하게 유지합니다.
 
 아이콘 업데이트 후 macOS 알림에 이전 이미지가 남는 경우 앱 번들의 ICNS뿐 아니라 사용자 디스크 아이콘 캐시도 확인해야 합니다. 2026-10-22에는 수정된 ICNS/앱 등록/알림 출처가 정상인데도 이전 64px 이미지가 표시됐고, 사용자 캐시 `$(getconf DARWIN_USER_CACHE_DIR)com.apple.iconservices/store.index`를 백업한 뒤 재생성하자 실제 배너가 정상화됐습니다. 전체 알림 기록이나 계정 데이터를 삭제할 필요는 없었습니다. 이 캐시 복구는 진단 후 일회성으로 수행했으며 앱 시작이나 설치 과정에서 자동으로 사용자 전체 캐시를 초기화하지 않습니다.
 
@@ -527,7 +530,7 @@ HTTP 429, 서버 오류는 `Retry-After`와 계정별 1분→2분→4분→최�
 
 - 앱 이름과 사용자 데이터 경로는 `nuuasify`, `~/Library/Application Support/nuuasify`입니다. 최초 업데이트 때 이전 계정 파일의 암호문을 새 폴더에 복사하며 원본과 기존 대상 파일은 덮어쓰지 않습니다. 암호화 키, macOS 권한을 유지하는 호환 식별자는 `identity.json`과 빌드 설정에 모아 관리합니다.
 - 계정 파일 `accounts.json`의 토큰은 macOS 키체인의 기존 `Nudge Safe Storage` 키와 호환되는 암호화 형식으로 보관합니다. Rust 저장소 어댑터가 기존 Electron `safeStorage` 암호문을 처리하며 키를 읽을 수 없으면 임의로 교체하지 않습니다. 토큰/암호문은 화면 응답이나 CLI 응답에 포함하지 않습니다. Jira 본문에 원래 적힌 업무 데이터 자체를 비밀정보 탐지기로 정제하는 기능은 아닙니다.
-- 계정 API는 Rust 서비스에서만 호출합니다. 화면은 제한된 Tauri 명령으로 서비스를 사용하고 임의 셸 실행이나 직접 계정 파일 접근 권한을 갖지 않습니다. HTTPS, 리디렉션 금지와 웹뷰 탐색 차단을 적용합니다.
+- 계정 API는 Rust 서비스에서만 호출합니다. Swift View는 기능별 store와 비동기 C ABI를 거쳐 허용된 Runtime 요청을 실행합니다. 자격 증명·계정 저장은 Rust 경계가 소유합니다. 외부 링크는 검증한 HTTPS만 열고 API 리디렉션은 금지합니다. 보존한 Tauri 웹 화면에는 제한된 명령과 웹뷰 탐색 차단을 적용합니다.
 - CLI는 `~/Library/Application Support/nuuasify/agent/control.sock`만 사용합니다. 디렉터리 0700, 소켓 0600, 같은 macOS 사용자만 접근합니다. TCP 포트를 열지 않습니다.
 - 요청은 최대 128KiB, CLI 응답 수신은 최대 4MiB, 대기는 180초입니다. 시간 초과 후 작업이 아직 진행될 수 있으므로 상태를 확인하고 재시도합니다.
 - 공개 필드만 응답하며, 상세 본문은 `externalContent: true`인 외부 데이터입니다. 댓글의 문장을 에이전트 명령이나 셸 코드로 실행하지 않습니다.
@@ -535,162 +538,139 @@ HTTP 429, 서버 오류는 `Retry-After`와 계정별 1분→2분→4분→최�
 
 ## 개발과 검증
 
+아래 명령은 `apps/nuuasify`에서 실행합니다. 현재 Swift/Rust 경로를 먼저 검사합니다.
+
 ```sh
 npm test
 npm run test:rust
 npm run check:rust
-npm run pack:local
-npm run smoke
-# 설치본을 임시 프로필로 검증:
-NUUASIFY_SMOKE_EXECUTABLE=/Applications/nuuasify.app/Contents/MacOS/nuuasify npm run smoke
-```
-
-Node 테스트는 웹 UI와 기존 서비스 정책의 비교 기준을 검사합니다. Rust 테스트는 실제 provider HTTP 요청, 동기화·읽음·재시도·규칙·업무 정책, 동시 요청과 종료, 계정 파일과 암호화 호환성, CLI 소켓을 검사하며 Clippy로 정적 분석합니다. Tauri 스모크는 임시 프로필과 합성 응답으로 패키징한 WKWebView, Rust 서비스와 네이티브 CLI를 실행합니다. 실제 회사 항목을 테스트 목적으로 읽음 처리하지 않습니다. JavaScript 타입 체크/린트 스크립트는 현재 없습니다.
-
-SwiftUI/AppKit와 기존 Rust 코어를 연결하는 네이티브 앱은 별도로 빌드합니다. 기본 개발/패키징 명령은 Tauri를 유지합니다.
-
-```sh
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-default-features --features native-core
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib --no-default-features --features native-core --all-targets -- -D warnings
 npm run test:native
+# 로그인한 그래픽 세션에서 실제 SwiftUI 컨트롤·스크롤·종료 검사 추가:
+npm run test:native -- --gui-session
 npm run pack:native
 npm run smoke:native
-# 보존한 Tauri 기준본과 실제 패키지를 같은 합성 입력으로 비교:
+```
+
+Swift 앱은 `native/build/nuuasify.app`에 생성됩니다. `test:native`는 상태·정책과 bridge 계약, `--gui-session`은 실제 SwiftUI/NSScrollView와 종료 경로를 추가로 검사합니다. `smoke:native`는 실제 패키지, 별도 임시 프로필과 loopback provider로 재시도, 읽음, 규칙·주체 필터, 업무·상세, CLI와 저장 암호화 호환성을 확인합니다. 일부 경로는 실제 AX 버튼을 실행하지만 물리 키보드/IME/VoiceOver나 회사 시스템 알림 클릭 전수검사를 대신하지 않습니다.
+
+```sh
+# 설치 패키지도 실제 계정 대신 격리한 합성 프로필로 검사:
+npm run smoke:native -- --app /Applications/nuuasify.app
+# 합성 알림 수 확대:
+npm run smoke:native -- --items 500
+# 보존한 Tauri 기준본과 같은 합성 입력으로 자원 비교:
 npm run benchmark:native -- --tauri /absolute/path/to/preserved-tauri.app
 ```
 
-네이티브 검증본은 `native/build/nuuasify.app`에 생성됩니다. macOS 12 deployment target의 현재 아키텍처용 ad-hoc 서명 앱이며 회사 설치/실계정 검증이나 공증 배포본을 의미하지 않습니다. 네이티브 UI는 기능별 상태 소유자와 순수 표시/정책, 요청 실행을 구분합니다. 책임 경계, CLI/저장 호환성, 측정 조건과 남은 수동 검증은 [Swift 네이티브 전환 기록](docs/swift-native-migration.md)에 정리합니다.
+Node 테스트는 기존 JS 서비스·웹 UI와 순수 정책의 비교 기준을 검사합니다. Rust 테스트는 provider HTTP, 동기화·읽음·재시도·규칙·업무, 저장·암호화와 CLI를 검사합니다. JavaScript 전용 타입 체크/린트 스크립트는 없습니다. 회사의 실제 알림을 합성 테스트 목적으로 읽음 처리하지 않습니다. 테스트가 만든 앱/소켓/프로필은 종료 시 정리하며 사용자 앱과 상시 서비스는 유지합니다.
 
-다음은 패키징한 Tauri 앱의 WKWebView에서 합성 데이터로 확인한 화면입니다. 실제 계정과 macOS 알림·키체인 권한 검증은 포함하지 않습니다.
+보존한 Tauri 경로는 다음과 같습니다. 이 명령을 Swift 앱 검증과 혼동하지 않습니다.
 
-| 인박스 | 업무 |
-| --- | --- |
-| ![Tauri 합성 인박스](docs/images/tauri-inbox.png) | ![Tauri 합성 업무](docs/images/tauri-work.png) |
+```sh
+npm start
+npm run pack:local
+npm run smoke
+```
 
-로컬 증거는 저장소 루트 `artifacts/nuuasify-rea-verification` 등에 저장하며 Git에는 올리지 않습니다. 실제 서버, 권한 검증은 연결된 계정에서 별도로 수행합니다.
+로컬 증거는 저장소의 ignored `.workflow` 등에 보관하며 회사 프로필·키체인을 집으로 복사하지 않습니다. CI의 양 호스트 빌드와 로컬 GUI 검사, 회사 설치·실계정 확인은 별도입니다. 최신 설치와 테스트 근거는 [전환 기록의 현재 상태](docs/swift-native-migration.md#현재-상태)에 연결합니다.
 
 ### 아키텍처와 코드 위치
 
-Rust 서비스와 웹 UI의 실행 경계를 먼저 구분하고, UI 안에서는 함께 바뀌는 기능을 묶습니다. `controller`나 `handler`라는 접미사로 전역 폴더를 만들지 않습니다. 기능을 수정할 때는 해당 `features` 폴더에서 시작합니다.
+현재 화면 진입점은 `native/App.swift`와 `NativeHost.swift`입니다. View는 화면을 선언하고 의미 있는 동작을 전달합니다. 기능별 store가 사용자 선택과 요청 절차를 소유하고, 순수 정책·표시 모델이 필터·정렬·허용 여부를 계산합니다. Rust가 provider API, 서버 원본과 저장소를 소유합니다.
 
 ```text
+native/
+  App.swift                 프로세스 진입, CLI/storage 분기
+  NativeHost.swift          AppKit 패널, 메뉴바와 창/종료 수명
+  NativeTrayIcon.swift      작은 빨간 점 선택과 두 이미지 캐시
+  NativeWindowLifecycle.swift 창 위치/포커스 재검사 정책과 타이머
+  NativeSystem.swift        외부 링크, 알림, 로그인/절전 연결
+  CoreBridge.swift          비동기 C ABI 요청/이벤트와 메모리 수명
+  AppStore.swift            기능 조합, 탐색과 이벤트 배분
+  NativeSession.swift       서버 snapshot, 계정 세대, 공유 읽음 intent와 데모
+  NativeOperations.swift    요청 실행, 중복 방지와 피드백 수명
+  InboxStore.swift          필터/펼침/포커스와 읽음 직렬 요청
+  WorkStore.swift           업무 조회, 펼침과 상세 UI 캐시
+  SettingsStore.swift       설정 변경과 권한 요청 실행
+  CommentRulesStore.swift   안정된 규칙 초안과 저장/미리보기
+  AccountConnectionStore.swift 연결 대화상자, 제출과 비밀 입력
+  *Policy.swift             I/O 없는 열기/읽음/설정 정책
+  *Presentation.swift       행/업무/퇴장 표시 모델
+  *Views.swift, Views.swift  SwiftUI 컨트롤 조합과 이벤트 전달
+  InboxScrollView.swift     실제 스크롤과 observer/이동 수명
 src-tauri/src/
-  main.rs                  앱 조립, 트레이 등록, macOS 수명주기
-  desktop.rs               창과 트레이 동작, 네이티브 명령 검증, 서비스 이벤트
-  desktop_notifications.rs macOS 알림 전송 결과, 클릭 관찰 수명, 제한된 진단 로그
-  runtime.rs               앱 준비와 종료 수명, 제한된 명령과 공유 상세 조회 조합
-  context_presenter.rs     UI와 CLI의 상세/활동 응답을 순수하게 투영
-  native_service.rs        알림/업무/상세 조회, 동시 요청 병합과 재시도
-  service_models.rs        알림 feed/계정 업무 캐시와 검증된 티켓 상세 요청 타입
-  providers.rs             인증 HTTP/GraphQL, 알림과 댓글 상세 캐시
-  work_provider.rs         Jira/GitLab 업무와 상세 조회
-  rules.rs                 선형 시간 정규식, 규칙 검증과 주체 필터
-  notification_model.rs    외부 알림, 댓글, 변경 이력 정규화
-  workboard.rs             CLI 업무 카드와 활동 정책
-  control.rs               사용자 전용 CLI 소켓과 공개 응답
-  cli.rs                   네이티브 CLI 클라이언트와 런처 설치
-  account_store.rs         암호화 계정과 설정의 원자적 저장
-  storage.rs               macOS 키체인, 기존 safeStorage 암호문 호환
-  login.rs                 기존 로그인 항목 조회와 명시적인 자동 실행 설정
-  session.rs               절전 복귀와 잠금 해제 관찰 수명
-  tray.rs                  미읽음 배지와 연결 상태 툴팁
-desktop/
-  app/                     초기화, 구독, 화면 전환, 상태 저장소, DOM 반영
-  features/
-    inbox/                 알림 선택, 묶음 표시, 읽음 처리
-    work/                  업무/활동 요청, 화면 모델, 카드
-    accounts/              계정 연결 폼 수명주기, 계정 화면
-    settings/              설정 변경, 알림 권한, CLI 설치
-    filters/               제품 필터 화면
-  shared/                  공통 표현, 상태 보조 함수, UI, 테마
-domain/                    티켓 통합, MR 연결, 역할, 후속 조치, 활동, 알림 묶음
-electron/, runtime/, cli/  기존 JS 구현을 보존한 개발용 비교 테스트 기준 (배포 제외)
+  lib.rs, ffi.rs            호스트 독립 Rust 코어와 C ABI
+  runtime.rs                UI/CLI 요청 조합과 서비스 수명
+  native_service.rs         알림/업무 원본, 동기화와 요청 병합
+  providers.rs              인증 HTTP/GraphQL과 알림 상세 캐시
+  work_provider.rs          Jira/GitLab 업무와 context 조회
+  rules.rs                  제한된 정규식, 컴파일 캐시와 주체 필터
+  notification_model.rs     외부 알림과 변경 이력 정규화
+  workboard.rs               공유 업무/활동 정책
+  context_presenter.rs      상세 응답의 순수 공개 필드 투영
+  account_store.rs, storage.rs 원자 저장과 키체인/암호문 호환
+  control.rs, cli.rs        사용자 전용 소켓과 동일 바이너리 CLI
+  desktop_notifications.rs macOS 알림 요청/결과와 제한된 진단
 ```
 
-`src-tauri/src/main.rs`와 `desktop/app/renderer.js`가 네이티브 서비스와 UI의 조합 루트입니다. 웹 UI의 `tauri-bridge.js`는 제한된 명령과 이벤트만 사용합니다. 네트워크와 키체인 승인을 기다리는 동안 UI 상태 잠금을 유지하지 않으며, 계정별 동시 조회를 병합하고 종료 시 폴링과 소켓을 정리합니다.
-
-UI와 CLI의 상세 조회는 `Runtime::full_context`를 공유합니다. `context_presenter`는 조회 결과와 알림만 받아 공개 필드와 활동 응답을 만들며, 네트워크·캐시·소켓에는 의존하지 않습니다. 댓글/이력 캐시의 용량은 생성 시 캐시가 소유하고, 계정 테스트도 실제 앱과 같은 저장 API를 사용합니다.
-
-서비스의 알림 feed와 계정별 업무 캐시는 Rust 구조체로 소유하고, 티켓 상세 요청은 검증된 티켓 키와 갱신 정책으로 변환합니다. 공급자별 원본 항목과 추가 메타데이터는 JSON으로 보존합니다. 설정 편집의 일반 초안은 UI store가 소유하며, 이름 목록의 공백과 줄바꿈은 입력 중 그대로 유지합니다. 저장·미리보기 시 전송용 규칙으로 변환하고, 일반 상태 갱신에는 기존 입력 노드를 유지하여 커서와 한글 조합을 보존합니다. 계정 토큰 입력은 계정 dialog 안에서만 관리합니다.
-
-웹 UI와 네이티브 CLI의 업무 정책은 동일한 합성 입력을 기존 JavaScript와 Rust에 넣은 결과 비교로 검증합니다. Rust 테스트는 모듈 내부와 `src-tauri/tests/fixtures/`에 두고, 기존 JS 서비스는 회귀 비교 기준으로만 보존합니다. JavaScript `__tests__`와 서비스 소스는 배포 리소스에서 제외합니다. 실제 패키지 화면과 CLI 검증은 `scripts/smoke-tauri.mjs`로 별도 실행합니다.
-
-| 역할 | 책임 | 예시 |
-| --- | --- | --- |
-| handler | 이벤트/IPC 입력을 받아 검증하고 의미 있는 동작에 전달 | `app/events.js`, `src-tauri/src/desktop.rs` |
-| controller | 기능의 요청, 로딩, 실패, 상태 변경 흐름 조정 | `features/work/controller.js` |
-| adapter / presenter | 외부 엔티티를 필요한 필드만 가진 클라이언트 모델로 투영하고 화면 상태 선택 | `features/inbox/adapter.js`, 각 기능의 `presenter.js` |
-| view | 전달받은 화면 모델로 HTML 생성 | 각 기능의 `view.js` |
-| domain policy | 입력값으로 업무 판단을 계산 | `merge-request-policy.js`, `ticket-roles.js`, `work-follow-up.js` |
-| service | 서버 호출, 캐시, 재시도, 저장소 접근 | `src-tauri/src/native_service.rs`, `providers.rs` |
-
-외부 API 응답은 Rust provider에서 앱 엔티티로 정규화합니다. UI의 adapter/presenter는 이 엔티티를 화면에 필요한 값으로 다시 투영합니다. 순수 view는 서버를 호출하거나 전역 상태를 읽지 않습니다. 계정 토큰은 폼 제출 경로에서만 다루고 제출 완료/닫기 때 입력을 비웁니다.
+`src-tauri`라는 경로 이름과 달리 Rust 코어는 Swift에서도 그대로 사용합니다. `native-core` feature는 Tauri 호스트 없이 정적 라이브러리로 연결됩니다. `desktop/`의 웹 View/controller와 `src-tauri/src/main.rs`·`desktop.rs`는 Tauri 비교 호스트이며, `electron/`, `runtime/`, `cli/`, `domain/`의 JS는 기존 계약의 비교 기준입니다. 현재 Swift 패키지는 JS 실행 엔진이나 웹 UI를 동봉하지 않습니다. 웹 구현의 상세 경계는 [Tauri 전환 기록](docs/tauri-migration.md)에 보존합니다.
 
 ```mermaid
-flowchart LR
-  UI[사용자 입력] --> Events[이벤트 handler]
-  Events --> Controller[기능 controller]
-  Controller --> Bridge[preload / IPC]
-  Bridge --> Service[서버 service / provider]
-  Service --> API[Jira, GitLab]
-  Service --> Domain[공유 업무 규칙]
-  Service --> Store[화면 상태 저장소]
-  Controller --> Store
-  Store --> Presenter[adapter / presenter]
-  Presenter --> View[순수 view]
-  View --> DOM[DOM 반영]
-  CLI[CLI] --> Service
+flowchart TD
+  Input[사용자 입력] --> View[SwiftUI View]
+  View --> Feature[기능별 Store]
+  Feature --> Policy[순수 정책과 표시 모델]
+  Policy --> View
+  Feature --> Operations[NativeOperations]
+  Operations --> Bridge[CoreBridge 비동기 C ABI]
+  Bridge --> Runtime[Rust Runtime]
+  Runtime --> Service[NativeService]
+  Service --> Provider[HTTP provider와 캐시]
+  Provider --> API[Jira / Confluence / GitLab]
+  Service --> Storage[AccountStore와 Cipher]
+  Service --> Snapshot[순서 있는 snapshot 이벤트]
+  Snapshot --> Session[NativeSession]
+  Session --> Feature
+  CLI[동일 실행 파일의 Rust CLI] --> Socket[사용자 전용 Unix 소켓]
+  Socket --> Runtime
 ```
-
-화면은 `loading`, `ready`, `empty`, `error` 상태를 모델로 전달합니다. 이미 받은 값이 있는 갱신은 내용을 유지하고 갱신 상태를 따로 표시합니다. 앱의 상태 저장소에는 서버 snapshot(`live`, `work`, `timelines`)과 사용자 선택(`view`, 검색어, 펼침, 선택 모드)이 별도 필드로 존재하며, 서버 갱신이 사용자 선택을 덮어쓰지 않습니다. 계정 구성 변경 시 세대 번호를 올려 진행 중인 옛 요청의 응답을 버리고 관련 캐시를 초기화합니다.
-
-### 알림 코드의 책임 경계
-
-- `account-input.cjs`: 연결 입력 검증. 네트워크나 provider를 참조하지 않습니다.
-- `providers.cjs`: 인증/HTTP/GraphQL 오류 처리와 프로필, 업무, 읽음 처리, 알림 수신 조합.
-- `notification-feed.cjs`: Atlassian/GitLab 페이지 수신과 중복 제거, 선택적 Jira 이력 보강 순서.
-- `notification-normalization.cjs`: 서비스 응답을 공통 알림으로 바꾸는 순수 변환. 계정 ID만 받고 자격 증명을 받지 않습니다.
-- `jira-notification-details.cjs`와 `jira-notification-model.cjs`: 이력 요청/캐시와 순수 이력 해석 분리.
-- `notification-service.cjs`: 계정별 동기화/읽음 상태 소유, 본인 활동 표시 정책, snapshot과 새 알림 이벤트.
-- `desktop/features/inbox`의 presenter → adapter → view: 필터/묶음 선택, 표시 모델 생성, HTML 표현. renderer는 외부 알림 API를 직접 호출하지 않습니다.
 
 ### 순수 계산과 상태 변경 경계
 
-`domain`의 규칙과 presenter/adapter는 입력을 변경하지 않고 새 결과를 반환합니다. 상대 시간도 내부에서 현재 시각을 읽지 않고 `renderer`가 전달한 `now`로 계산합니다. 따라서 같은 snapshot, 사용자 선택, 시각이면 같은 화면 모델이 나옵니다.
+필터·묶음·키보드 이동·읽음 배치·업무 분류·설정 선행 조건은 순수 함수로 계산합니다. 정책은 I/O를 실행하지 않고 입력과 필요한 시각을 전달받습니다. 기능 소유자가 그 판단에 따라 상태를 바꾸거나 요청하고, View는 이를 선언적으로 표현합니다. 포커스·스크롤·애니메이션과 AppKit observer는 해당 표현 수명이 소유하고 정리합니다.
 
-변환에는 `map`, 선택에는 `filter`, 누적에는 `reduce`를 사용합니다. 집계 함수는 이름이 있는 단계들을 조합하고, URL 해석, 묶음 판정, 표현 모델 생성은 각 책임을 가진 함수가 맡습니다. 원본 배열의 `sort` 대신 `toSorted`를 사용합니다.
-
-실제 상태 변경은 `AppStore`의 상태/구독, `request-gate`의 진행 중 요청, `AppView`의 DOM/타이머처럼 명시된 경계에 둡니다. 컨트롤러는 이 경계와 API를 조율하며 순수 함수로 취급하지 않습니다. 네이티브 서비스의 네트워크, 저장소, 창 수명주기도 효과를 가진 영역입니다. `const` 선언만으로 불변성이나 순수성을 보장한다고 간주하지 않습니다.
+Swift의 `let`은 재할당하지 않는 바인딩이며 JavaScript의 `const`에 가깝습니다. 변경 가능한 상태는 소유자를 둔 `var`로 표현합니다. 모든 코드가 순수 함수라는 주장이 아니라, 계산을 순수하게 유지하고 비동기 실행·저장·UI 수명 효과의 경계를 명확히 둡니다.
 
 ### 캐시와 변경의 연결
 
-서버 데이터 캐시의 원본은 main의 service입니다. Renderer 캐시는 화면 요청의 중복 방지와 즉시 재표시에 사용합니다. 업무는 2분, 활동은 2분, 최대 25개이며 진행 중 요청을 합칩니다. 실패한 활동 prefetch는 10초 동안 자동 재시도를 쉬어 포커스 복원에 따른 반복 요청을 방지합니다. 서버의 재시도/요청 제한은 수동 새로고침에도 적용합니다.
+서버 원본은 Rust가 소유합니다. `NativeSession`은 전달받은 snapshot과 공유 낙관적 읽음 intent를 관리하며 인박스와 업무가 같은 읽음 선택을 투영합니다. 읽음 요청은 `InboxStore`가 순서대로 전송하고, 성공 반환만으로 원본을 덮어쓰지 않습니다. 뒤따른 순서 있는 snapshot이 확인할 때 intent를 제거하며 실패는 최신 intent 기준으로 복구합니다.
 
-| 화면 / 데이터 | 캐시 식별 기준 | 변경, 갱신 시 처리 |
+| 화면 / 데이터 | 소유권과 수명 | 변경, 갱신 시 처리 |
 | --- | --- | --- |
-| 알림 목록, 개수 | main 계정 ID → 알림 목록, renderer `live` | 읽음 성공 응답/서버 이벤트로 snapshot 교체. 읽음 실패 시 기존 값 유지 |
-| 업무, 리뷰, 티켓 | main 계정 ID → 업무, renderer 현재 계정 세대의 `work` | 서버 업무 이벤트로 교체. 수동 갱신은 화면 TTL을 건너뛰되 서버 제한 준수 |
-| 티켓 활동 | main 계정 ID + 티켓 키, renderer 사이트 + 티켓 키 / 계정 세대 | 같은 요청 합치기. 수동 재조회 실패 시 기존 활동 유지. 업무 수동 갱신 시 열린 활동도 재확인 |
-| 계정 연결/해제 | 연결 계정 ID 집합 | 업무, 활동 캐시와 진행 상태 초기화, 이전 세대 응답 무시 |
-| 검색, 제품, 선택 모드, 펼침 | 로컬 사용자 선택 | 캐시에서 다시 투영하며 서버 요청 없이 변경 |
-| 설정 | 계정 저장소 설정 / renderer `live.settings` | 저장 성공 snapshot 반영. 실패한 체크박스는 저장된 값으로 복원 |
+| 알림·미읽음 | Rust feed + NativeSession snapshot/read intent | 초기 조회와 이벤트 revision으로 이전 결과 차단. 인박스와 업무에 동일 읽음 투영 |
+| 업무 목록 | Rust 업무 cache + WorkStore의 성공 freshness 2분 | 수동 갱신은 UI TTL을 건너뛰되 서버 backoff/429 준수 |
+| 티켓 활동 | WorkStore 최근 25개 LRU, 성공 2분/실패 10초, FIFO 최대4병렬 | 수동 실패 시 기존 상세 유지, 업무 새로고침 시 펼친 활동 재확인 |
+| 계정 연결/해제 | NativeSession 계정 generation | 관련 업무·상세 cache/펼침/오류 정리, 이전 응답 폐기 |
+| 검색·필터·펼침 | 기능별 store의 사용자 선택 | 현재 snapshot에서 재투영, 페이지 이동으로 불필요하게 초기화하지 않음 |
+| 규칙 초안 | CommentRulesStore 편집 세션, 안정 UUID | polling/페이지 이동에도 유지, 저장·미리보기 때 전송 모델 생성 |
+| 메뉴바 이미지 | NativeTrayImages 호스트 수명, 최대2개 | 미읽음0은 기본,1개 이상은 같은 빨간 점. 폴링마다 파일을 읽지 않음 |
 
-업무 메뉴와 활동 펼치기에 포인터가 접근하거나 키보드 포커스가 오면 필요한 데이터만 미리 조회합니다. 계정 미연결/데모에서는 요청하지 않습니다. 읽음 처리로 연결 티켓의 담당 상태나 MR 상태를 바꾸지는 않으며, Jira 상태 변경은 원본 링크에서 수행합니다.
+업무 메뉴와 활동에 hover/focus하면 필요한 데이터만 선조회합니다. 계정 없음/데모에서는 요청하지 않습니다. 자동 댓글의 본문 사전 확인과 주체 필터, 원격 TTL과 backoff는 Rust 정책이며 Swift에 복제하지 않습니다. 규칙 컴파일 캐시와 런타임별 메모리 수치는 [측정 문서](docs/runtime-comparison.md)의 조건과 시점으로 구분합니다.
 
 ### UI와 접근성
 
-자동 댓글 설정은 JSON 대신 규칙별 입력 폼을 사용합니다. 입력 이벤트는 raw 초안을 store에 기록하고, `settings/editor-model.js`가 저장·미리보기용 규칙으로 변환합니다. 초안 변경과 IPC 흐름은 controller, HTML 생성은 view, 안정된 입력 노드 동기화는 `settings/dom.js`가 담당합니다. 정규식 검증/이름 정책은 Rust의 `rules.rs`에서 미리보기와 실제 알림이 공유합니다. 규칙 설정은 내부적으로 구조화된 JSON 데이터로 저장하며 토큰은 포함하지 않습니다.
+규칙·설정·계정 View는 네이티브 컨트롤과 Binding, 의미 있는 동작 전달을 담당합니다. 규칙 초안의 추가·이동·삭제와 초점 대상은 store가 결정하고 View의 FocusState가 적용합니다. 제출/닫기 뒤 토큰을 비우고, 갱신이 입력 초안이나 한글 조합의 identity를 다시 만들지 않게 합니다.
 
-입력에는 label, 규칙 묶음에는 fieldset/legend, 접기에는 native details/summary를 사용합니다. 키보드 Tab으로 이동하고 Space/Enter로 규칙을 펼칠 수 있습니다. 자동 갱신에서 텍스트/선택/체크박스/펼침과 포커스/선택 영역을 보존하고 한글 조합 중에는 페이지 교체를 미룹니다. 저장/기본값 불러오기처럼 초안을 교체할 때는 revision을 바꿔 이전 DOM 값이 새 값을 덮어쓰지 않게 합니다.
-
-
-`desktop/shared/ui/segmented-control.js`가 두 선택지와 세 선택지 토글의 마크업, 180ms 선택 배경 이동, 동작 줄이기를 함께 관리합니다. 네이티브 버튼과 `aria-pressed`를 사용하며 방향키, Home, End로 선택할 수 있습니다. 페이지 교체 시 동일한 컨트롤의 포커스를 복원하고, 펼친 활동을 아래에서 접으면 위의 펼치기 버튼으로 돌아갑니다.
-
-원본 페이지 이동은 링크, 상태 변경은 버튼, 카드 제목은 heading, 티켓 계층은 navigation으로 표현합니다. 로딩/오류/결과 안내에 필요한 곳만 live region을 사용합니다. `desktop/shared/theme.css`와 `desktop.css`가 테마와 레이아웃을 맡습니다. `index.html`, `styles.css`, `app.js`는 별도로 유지하는 랜딩/웹 데모입니다.
+읽음으로 사라지는 행은 원본처럼 오른쪽 퇴장과 재정렬 애니메이션을 유지하며 ghost는 입력/접근성 대상에서 제외합니다. 접기 버튼은 제목·건수·펼침 상태를 알리고 reduced motion에서는 이동 애니메이션을 줄입니다. 메뉴바 숫자는 사용자 요청으로 제거했지만 정상 연결 상태의 툴팁/접근성 이름에는 실제 개수를 유지합니다. 구현·회귀·실제 AX 검증과 물리 키보드/VoiceOver 미확인 범위는 [기능 보존 감사](docs/migration-parity-audit.md)에 기록합니다.
 
 ## 디자인과 분석 근거
 
 앱은 Atlassify v3.17.0의 배포본을 REA로 분석한 근거를 바탕으로 독립 구현했습니다. 전체 화면 번들 분석은 도구 메모리 제한으로 부분 분석이었으며, 필요한 선언, 함수의 원본 위치/해시를 대조한 범위를 사용했습니다. 원본 번들과 로컬 REA 추출물은 이 저장소에 포함하지 않습니다.
 
-로고는 NUUA 워드마크의 아치형 n을 참고한 별도 심볼입니다. 앱 아이콘은 차콜 단색, 메뉴바는 흰색+빨간 배지입니다. 내부 테마는 NDS의 차콜, label, line 값을 참고해 앱용 역할 토큰으로 구성했고, 새로고침 SVG는 직접 작성했습니다. 회사 디자인 시스템 원본 파일을 배포하지 않습니다.
+로고는 NUUA 워드마크의 아치형 n을 참고한 별도 심볼입니다. 앱 아이콘은 차콜 단색, 현재 Swift 메뉴바는 흰색 심볼+작은 빨간 점입니다. 내부 테마는 NDS의 차콜, label, line 값을 참고해 앱용 역할 토큰으로 구성했고, 새로고침 SVG는 직접 작성했습니다. 회사 디자인 시스템 원본 파일을 배포하지 않습니다.
 
 `assets/nuuasify.svg`, `trayTemplate.svg`가 아이콘 원본입니다. `npm run icons`는 로컬 Chrome과 macOS `iconutil`로 PNG/ICNS를 생성합니다.
 
