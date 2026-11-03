@@ -6,6 +6,7 @@ mod desktop;
 mod desktop_notifications;
 mod login;
 mod native_service;
+mod notification_activity;
 mod notification_model;
 mod providers;
 mod rules;

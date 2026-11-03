@@ -262,9 +262,10 @@ impl NativeService {
         let online = state.online;
         drop(state);
         let items = visible_activities(items, &accounts, &settings);
-        let mut notifications = self
+        let notifications = self
             .notification_rules
             .format_items(&items, &settings["notificationRules"]);
+        let mut notifications = crate::notification_activity::annotate(&notifications);
         notifications.sort_by_key(|item| std::cmp::Reverse(timestamp(item)));
         json!({"accounts":public_accounts,"notifications":notifications,"settings":settings,"online":online})
     }
@@ -602,6 +603,32 @@ impl NativeService {
                     fresh.push(item.clone());
                 }
             }
+            // Reuse the existing detail queue only for attachment arrivals whose
+            // matching comment is still unresolved. Unrelated arrivals stay prompt.
+            let deferred_attachments: HashSet<_> =
+                crate::notification_activity::groups(&result.items)
+                    .into_iter()
+                    .filter(|group| {
+                        result.items.iter().any(|item| {
+                            item["id"] == group.comment_id
+                                && pending_arrivals.contains(&arrival_identity(item, &account))
+                        })
+                    })
+                    .flat_map(|group| {
+                        group
+                            .member_ids
+                            .into_iter()
+                            .filter(move |id| id != &group.comment_id)
+                    })
+                    .collect();
+            fresh.retain(|item| {
+                if deferred_attachments.contains(text(item, "id")) {
+                    pending_arrivals.insert(arrival_identity(item, &account));
+                    false
+                } else {
+                    true
+                }
+            });
             if let Some(previous) = previous.as_ref().filter(|p| p.history_loaded) {
                 result.continuation = previous.feed.continuation.clone();
                 result.truncated = has_value(&result.continuation);
@@ -665,6 +692,7 @@ impl NativeService {
             self.providers.forget_comment_schedule(id);
         }
         flight.finish(Ok(Value::Null));
+        let arrivals = crate::notification_activity::annotate(&arrivals);
         let notified = !arrivals.is_empty()
             && self.online()
             && self.active(id, generation)
@@ -714,14 +742,30 @@ impl NativeService {
             return;
         };
         let mut queued = HashSet::new();
+        let mut activity_prompt_available = true;
         let mut resolved = |items: &[Value]| {
             for candidate in self.merge_comment_details(&account, generation, items) {
                 queued.insert(arrival_identity(&candidate, &account));
             }
-            // One prompt group, then one final digest, including ordinary feed
-            // arrivals. Streaming UI updates must not create a banner per body.
-            if !notified && !queued.is_empty() {
-                notified = self.emit_comment_arrivals(&account, generation, &queued);
+            let ready_activity = activity_prompt_available && {
+                let state = self.state.lock().unwrap();
+                state.notifications.get(id).is_some_and(|entry| {
+                    crate::notification_activity::groups(&entry.feed.items)
+                        .iter()
+                        .any(|group| {
+                            entry.feed.items.iter().any(|item| {
+                                item["id"] == group.comment_id
+                                    && queued.contains(&arrival_identity(item, &account))
+                            })
+                        })
+                })
+            };
+            // One ready activity may bypass an earlier ordinary banner. Remaining
+            // details share the final digest rather than sending a banner per body.
+            if (!notified || ready_activity) && !queued.is_empty() {
+                let emitted = self.emit_comment_arrivals(&account, generation, &queued);
+                notified |= emitted;
+                activity_prompt_available &= !(ready_activity && emitted);
                 queued.clear();
             }
         };
@@ -765,6 +809,22 @@ impl NativeService {
                 .ok()
         };
         let _ = run();
+        // A failed or budget-limited detail pass must not strand its attachment.
+        // The unresolved comment keeps its own retry eligibility.
+        {
+            let state = self.state.lock().unwrap();
+            if let Some(entry) = state.notifications.get(id) {
+                queued.extend(
+                    entry
+                        .feed
+                        .items
+                        .iter()
+                        .filter(|item| item["jiraAttachmentChange"].is_object())
+                        .map(|item| arrival_identity(item, &account))
+                        .filter(|identity| entry.pending_arrivals.contains(identity)),
+                );
+            }
+        }
         self.emit_comment_arrivals(&account, generation, &queued);
     }
     fn emit_comment_arrivals(
@@ -785,6 +845,22 @@ impl NativeService {
             let Some(entry) = state.notifications.get_mut(id) else {
                 return false;
             };
+            let mut identities = identities.clone();
+            for group in crate::notification_activity::groups(&entry.feed.items) {
+                if entry.feed.items.iter().any(|item| {
+                    item["id"] == group.comment_id
+                        && identities.contains(&arrival_identity(item, account))
+                }) {
+                    identities.extend(
+                        entry
+                            .feed
+                            .items
+                            .iter()
+                            .filter(|item| group.member_ids.iter().any(|id| item["id"] == *id))
+                            .map(|item| arrival_identity(item, account)),
+                    );
+                }
+            }
             let candidates = entry
                 .feed
                 .items
@@ -807,6 +883,7 @@ impl NativeService {
             &visible_activities(candidates, &self.store_accounts(), &settings),
             &settings["notificationRules"],
         );
+        let arrivals = crate::notification_activity::annotate(&arrivals);
         if arrivals.is_empty() || !self.comment_details_active(id, generation) {
             return false;
         }
@@ -3224,6 +3301,195 @@ mod tests {
             .is_empty());
         f.service.refresh(0);
         assert_eq!(arrivals(&f), emitted);
+    }
+
+    #[test]
+    fn jira_activity_ready_group_does_not_wait_for_a_slow_unrelated_detail() {
+        let gate = Arc::new(Gate::default());
+        let blocked = gate.clone();
+        let (f, _, id) = detail_fixture(move |comment| {
+            if comment == 2 {
+                blocked.enter();
+            }
+            plain_comment(comment)
+        });
+        let account = f.service.store_credentials(&id).unwrap();
+        let request = json!({"account":account});
+        let mut items = vec![
+            comment_item(&request, "comment", 1, false),
+            comment_item(&request, "slow", 2, false),
+            item(&request, "attachment", false),
+        ];
+        for item in &mut items {
+            item["url"] =
+                json!(text(item, "url").replace("team.atlassian.net", "nuuainc.atlassian.net"));
+            item["actorId"] = json!("writer");
+            item["actorName"] = json!("표시 작성자");
+        }
+        items[0]["eventType"] = json!("mentioned");
+        items[1]["timestamp"] = json!("2026-01-01T00:00:10Z");
+        items[2]["jiraAttachmentChange"] = json!({"addedCount":1});
+        let pending_arrivals = items
+            .iter()
+            .map(|item| arrival_identity(item, &account))
+            .collect();
+        f.service.state.lock().unwrap().notifications.insert(
+            id.clone(),
+            NotificationEntry {
+                feed: NotificationFeed {
+                    items,
+                    ..Default::default()
+                },
+                pending_arrivals,
+                ..Default::default()
+            },
+        );
+        let service = f.service.clone();
+        let task = thread::spawn(move || service.hydrate_comment_details(&id, 0, true));
+        gate.wait(1);
+        let prompt = arrivals(&f);
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(
+            prompt.len(),
+            2,
+            "Ready activity must not wait for unrelated body after an ordinary banner"
+        );
+        assert!(prompt.iter().all(|item| item["jiraActivity"].is_object()));
+        assert_eq!(arrivals(&f).len(), 3);
+    }
+
+    #[test]
+    fn jira_activity_arrivals_wait_only_for_related_comment_and_keep_mention_intent() {
+        for mention in [false, true] {
+            let stage = Arc::new(AtomicU64::new(0));
+            let supplied = stage.clone();
+            let gate = Arc::new(Gate::default());
+            let blocked = gate.clone();
+            let f = Fixture::new(move |request| match text(&request, "method") {
+                "notifications" if supplied.load(Ordering::SeqCst) > 0 => {
+                    let mut comment = comment_item(&request, "comment", 42, false);
+                    comment["actorId"] = json!("writer");
+                    comment["eventType"] = json!(if mention { "mentioned" } else { "created" });
+                    if mention {
+                        comment["title"] = json!("댓글에서 회원님을 언급했습니다");
+                    }
+                    let mut attachment = item(&request, "attachment", false);
+                    attachment["actorId"] = json!("writer");
+                    attachment["actorName"] = json!("표시 작성자");
+                    attachment["title"] = json!("첨부파일을 변경했습니다");
+                    attachment["jiraAttachmentChange"] = json!({"addedCount":2});
+                    attachment["timestamp"] = json!("2026-01-01T00:00:00.300Z");
+                    ok(json!({"items":[comment,attachment,item(&request,"ordinary",false)]}))
+                }
+                "notifications" => ok(json!({"items":[]})),
+                "enrichNotificationComments" if supplied.load(Ordering::SeqCst) > 0 => {
+                    blocked.enter();
+                    let mut items = array(&request["items"]);
+                    for item in items.iter_mut().filter(|i| i["id"] == "comment") {
+                        item["commentText"] = json!("합성 댓글 내용");
+                    }
+                    ok(json!(items))
+                }
+                _ => default_response(&request),
+            });
+            let id = f.account("atlassian");
+            f.service.refresh(0);
+            stage.store(1, Ordering::SeqCst);
+            let service = f.service.clone();
+            let task = thread::spawn(move || service.refresh(0));
+            gate.wait(1);
+            let immediate = arrivals(&f);
+            gate.release();
+            task.join().unwrap();
+            assert_eq!(
+                immediate.iter().map(|i| text(i, "id")).collect::<Vec<_>>(),
+                ["ordinary"]
+            );
+            let events = f.events.lock().unwrap();
+            let emitted: Vec<_> = events
+                .iter()
+                .filter(|(name, _)| name == "new-notifications")
+                .collect();
+            assert_eq!(emitted.len(), 2);
+            let group = array(&emitted[1].1);
+            assert_eq!(group.len(), 2);
+            assert_eq!(
+                group[0]["jiraActivity"]["id"],
+                group[1]["jiraActivity"]["id"]
+            );
+            assert_eq!(group[0]["jiraActivity"]["attachmentCount"], 2);
+            assert_eq!(group[0]["jiraActivity"]["hasMention"], mention);
+            if mention {
+                assert!(text(&group[0]["jiraActivity"], "title").contains("언급"));
+            }
+            assert!(f.service.state.lock().unwrap().notifications[&id]
+                .pending_arrivals
+                .is_empty());
+            let snapshot = f.service.snapshot();
+            assert_eq!(
+                array(&snapshot["notifications"])
+                    .iter()
+                    .filter(|i| i["jiraActivity"].is_object())
+                    .count(),
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn jira_activity_attachment_releases_if_comment_body_fails_or_is_filtered() {
+        for outcome in ["failed", "filtered"] {
+            let stage = Arc::new(AtomicU64::new(0));
+            let supplied = stage.clone();
+            let f = Fixture::new(move |request| match text(&request, "method") {
+                "notifications" => {
+                    if supplied.load(Ordering::SeqCst) == 0 {
+                        return ok(json!({"items":[]}));
+                    }
+                    let mut comment = comment_item(&request, "comment", 42, false);
+                    comment["actorId"] = json!("writer");
+                    comment["eventType"] = json!("mentioned");
+                    let mut attachment = item(&request, "attachment", false);
+                    attachment["actorId"] = json!("writer");
+                    attachment["actorName"] = json!("표시 작성자");
+                    attachment["jiraAttachmentChange"] = json!({"addedCount":1});
+                    ok(json!({"items":[comment,attachment]}))
+                }
+                "enrichNotificationComments" => {
+                    if outcome == "failed" {
+                        return error("synthetic failure", Some(503), None);
+                    }
+                    let mut items = array(&request["items"]);
+                    for item in items.iter_mut().filter(|i| i["id"] == "comment") {
+                        item["commentText"]=json!("차단 주체 mentioned this issue in a commit of Sample / App:\n\nfix(example): 합성 변경");
+                    }
+                    ok(json!(items))
+                }
+                _ => default_response(&request),
+            });
+            let id = f.account("atlassian");
+            let mut rules = rules::default_rules();
+            rules[1]["actorFilter"] = json!({"mode":"blocklist","names":["차단 주체"]});
+            f.service
+                .dispatch("settings", json!({"notificationRules":rules}))
+                .unwrap();
+            f.service.refresh(0);
+            stage.store(1, Ordering::SeqCst);
+            f.service.refresh(0);
+            let emitted = arrivals(&f);
+            assert_eq!(emitted.len(), 1, "{outcome}");
+            assert_eq!(emitted[0]["id"], "attachment");
+            assert!(emitted[0].get("jiraActivity").is_none());
+            f.service.refresh(0);
+            assert_eq!(arrivals(&f).len(), 1, "{outcome}: no duplicate attachment");
+            assert_eq!(
+                f.service.state.lock().unwrap().notifications[&id]
+                    .pending_arrivals
+                    .len(),
+                usize::from(outcome == "failed")
+            );
+        }
     }
 
     #[test]

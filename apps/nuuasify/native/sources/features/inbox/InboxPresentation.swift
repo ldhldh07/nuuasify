@@ -14,11 +14,33 @@ func formattedDate(_ value: String) -> String {
   return date.formatted(date: .abbreviated, time: .shortened)
 }
 
+private func jiraActivityIdentity(_ item: JSONValue) -> String? {
+  let activity = item["jiraActivity"]
+  guard item["product"].string == "jira", !item["accountId"].string.isEmpty,
+    !activity["id"].string.isEmpty, !activity["title"].string.isEmpty
+  else { return nil }
+  return JSONValue.array([
+    .string("jira-activity"), item["accountId"], activity["id"],
+  ]).pretty
+}
+
+struct InboxArrivalPresentation {
+  let items: [JSONValue]
+  var count: Int {
+    let activities = items.compactMap(jiraActivityIdentity)
+    return items.count - activities.count + Set(activities).count
+  }
+  var targets: JSONValue {
+    .array(items.map { .object(["id": $0["id"], "accountId": $0["accountId"]]) })
+  }
+}
+
 struct InboxBundle: Identifiable {
   let items: [InboxNotification]
   let identity: String
   var id: String {
-    items.count > 1 ? "bundle:" + (items.last?.id ?? identity) : (items.first?.id ?? identity)
+    guard items.count > 1 else { return items.first?.id ?? identity }
+    return "bundle:" + (items.first.flatMap { jiraActivityIdentity($0.raw) } ?? items.last?.id ?? identity)
   }
   var isRead: Bool { items.allSatisfy(\.isRead) }
   var timestamp: String { items.first?.timestamp ?? "" }
@@ -35,10 +57,15 @@ struct InboxBundle: Identifiable {
       return "\(space), \(pages.isEmpty ? "각 페이지를 펼쳐서 확인하세요" : pages.joined(separator: ", "))"
     }
     let subject = newest.raw["subjectTitle"].string
+    if jiraActivityIdentity(newest.raw) != nil {
+      return [actor, subject, newest.raw["jiraActivity"]["correlation"].string == "proximity" ? "동시 활동" : ""]
+        .filter { !$0.isEmpty }.joined(separator: ", ")
+    }
     return "\(actor), \(subject.isEmpty ? "연속된 댓글 알림" : subject)"
   }
   var title: String {
     guard let newest = items.first else { return "" }
+    if jiraActivityIdentity(newest.raw) != nil { return newest.raw["jiraActivity"]["title"].string }
     if newest.product == "confluence" {
       return "\(newest.raw["actorName"].string), 페이지 업데이트 \(items.count)개"
     }
@@ -97,6 +124,17 @@ func bundleInbox(_ items: [InboxNotification]) -> [InboxBundle] {
   var latest: [String: Int] = [:]
   for entry in chronological {
     let item = entry.item
+    if let key = jiraActivityIdentity(item.raw) {
+      let time = entry.date ?? .distantPast
+      if let index = latest[key] {
+        windows[index].items.append(item)
+        windows[index].newest = time
+      } else {
+        latest[key] = windows.count
+        windows.append(Window(items: [item], identity: key, start: time, newest: time))
+      }
+      continue
+    }
     guard let (key, duration) = identity(item), let time = entry.date else {
       windows.append(
         Window(

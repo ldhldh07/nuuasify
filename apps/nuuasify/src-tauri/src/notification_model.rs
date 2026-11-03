@@ -298,18 +298,54 @@ fn field_label(change: &Value) -> String {
     }
 }
 pub(crate) fn normalize_histories(histories: &[Value]) -> Vec<Value> {
-    histories.iter().take(100).filter(|history|history.is_object()||history.is_array()).map(|history|{
-        let items:Vec<Value>=history["items"].as_array().map(|items|items.iter().take(20).filter(|change|change["field"].is_string()).map(|change| {
-            let mut value=json!({"field":limit(&plain_text(&change["field"]),80)});
-            if let Some(id)=change.get("fieldId") {value["fieldId"]=id.clone();}
-            if !body_change(change) {value["fromString"]=json!(limit(&plain_text(&change["fromString"]),120));value["toString"]=json!(limit(&plain_text(&change["toString"]),120));}
+    histories.iter().take(100)
+        .filter(|history| history.is_object() || history.is_array())
+        .map(|history| {
+            let source_items = history["items"].as_array();
+            let items: Vec<Value> = source_items.into_iter().flatten().take(20)
+                .filter(|change| change["field"].is_string())
+                .map(|change| {
+                    let mut value = json!({"field":limit(&plain_text(&change["field"]),80)});
+                    if let Some(id) = change.get("fieldId") { value["fieldId"] = id.clone(); }
+                    if !body_change(change) {
+                        value["fromString"] = json!(limit(&plain_text(&change["fromString"]),120));
+                        value["toString"] = json!(limit(&plain_text(&change["toString"]),120));
+                    }
+                    if field_key(change) == "attachment" {
+                        for key in ["from", "to"] {
+                            if let Some(id) = change.get(key) { value[key] = id.clone(); }
+                        }
+                    }
+                    value
+                }).collect();
+            // Display truncation must never turn a deletion/replacement into addition evidence.
+            let incomplete = history["itemsIncomplete"] == true || source_items.is_some_and(|source| {
+                source.len() != items.len() || source.iter().zip(&items)
+                    .any(|(original, normalized)| attachment_addition(original) != attachment_addition(normalized))
+            });
+            let mut value = json!({"author":{"displayName":plain_text(&history["author"]["displayName"])},"items":items});
+            for key in ["id", "created"] {
+                if let Some(data) = history.get(key) { value[key] = data.clone(); }
+            }
+            if let Some(id) = history["author"].get("accountId") { value["author"]["accountId"] = id.clone(); }
+            if incomplete { value["itemsIncomplete"] = json!(true); }
             value
-        }).collect()).unwrap_or_default();
-        let mut value=json!({"author":{"displayName":plain_text(&history["author"]["displayName"])},"items":items});
-        if let Some(created)=history.get("created") {value["created"]=created.clone();} value
-    }).collect()
+        }).collect()
 }
+
+fn attachment_addition(change: &Value) -> bool {
+    field_key(change) == "attachment"
+        && string(&change["from"]).trim().is_empty()
+        && string(&change["fromString"]).trim().is_empty()
+        && (!string(&change["to"]).trim().is_empty()
+            || !string(&change["toString"]).trim().is_empty())
+}
+
 pub(crate) fn describe_update(item: &Value, histories: &[Value]) -> Value {
+    let mut output = item.clone();
+    if let Some(object) = output.as_object_mut() {
+        object.remove("jiraAttachmentChange");
+    }
     let event = timestamp(&item["timestamp"]);
     let matches: Vec<&Value> = histories
         .iter()
@@ -322,10 +358,10 @@ pub(crate) fn describe_update(item: &Value, histories: &[Value]) -> Value {
         })
         .collect();
     if matches.len() != 1 {
-        return item.clone();
+        return output;
     }
     let Some(items) = matches[0]["items"].as_array() else {
-        return item.clone();
+        return output;
     };
     let changes: Vec<&Value> = items
         .iter()
@@ -337,7 +373,7 @@ pub(crate) fn describe_update(item: &Value, histories: &[Value]) -> Value {
         .take(20)
         .collect();
     if changes.is_empty() {
-        return item.clone();
+        return output;
     }
     let mut seen = HashSet::new();
     let fields: Vec<String> = changes
@@ -370,7 +406,19 @@ pub(crate) fn describe_update(item: &Value, histories: &[Value]) -> Value {
             String::new()
         }
     };
-    let mut output = item.clone();
+    let same_actor = matches[0]["author"]["accountId"]
+        .as_str()
+        .zip(item["actorId"].as_str())
+        .is_some_and(|(history_actor, notification_actor)| {
+            !history_actor.trim().is_empty() && history_actor == notification_actor
+        });
+    if same_actor
+        && matches[0]["itemsIncomplete"] != true
+        && items.len() == changes.len()
+        && changes.iter().all(|change| attachment_addition(change))
+    {
+        output["jiraAttachmentChange"] = json!({"addedCount":changes.len()});
+    }
     output["title"] = json!(format!(
         "{}님이 {}{} 항목을 변경했습니다",
         string(&item["actorName"]),
@@ -408,6 +456,97 @@ pub(crate) fn child_summary(row: &Value, hostname: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn attachment_event() -> Value {
+        json!({"actorName":"Writer","actorId":"writer-id","timestamp":"2026-11-03T00:00:01Z","title":"Writer updated an issue"})
+    }
+    fn attachment_history(changes: Vec<Value>) -> Value {
+        json!({"id":"history-1","created":"2026-11-03T00:00:00Z","author":{"displayName":"Writer","accountId":"writer-id"},"items":changes})
+    }
+    #[test]
+    fn attachment_evidence_requires_unique_complete_additions_by_the_same_actor() {
+        let addition = json!({"field":"Attachment","fieldId":"attachment","from":null,"to":"100","fromString":null,"toString":"sample.png"});
+        let history = attachment_history(vec![addition.clone(), addition.clone()]);
+        let normalized = normalize_histories(&[history]);
+        assert_eq!(normalized[0]["author"]["accountId"], "writer-id");
+        assert_eq!(normalized[0]["id"], "history-1");
+        assert_eq!(normalized[0]["items"][0]["to"], "100");
+        let item = attachment_event();
+        let enriched = describe_update(&item, &normalized);
+        assert_eq!(enriched["jiraAttachmentChange"], json!({"addedCount":2}));
+        assert_eq!(enriched["title"], "Writer님이 첨부파일 항목을 변경했습니다");
+        assert!(
+            describe_update(&item, &[normalized[0].clone(), normalized[0].clone()])
+                .get("jiraAttachmentChange")
+                .is_none()
+        );
+        let invalid = [
+            vec![
+                json!({"field":"attachment","from":"100","to":"101","toString":"replacement.png"}),
+            ],
+            vec![json!({"field":"attachment","fromString":"deleted.png"})],
+            vec![
+                addition.clone(),
+                json!({"field":"status","toString":"Done"}),
+            ],
+            vec![addition.clone(), json!({"field":null})],
+            vec![addition.clone(); 21],
+            vec![
+                json!({"field":"attachment","fromString":format!("{}deleted.png", " ".repeat(120)),"toString":"new.png"}),
+            ],
+        ];
+        for changes in invalid {
+            let normalized = normalize_histories(&[attachment_history(changes)]);
+            assert!(
+                describe_update(&item, &normalized)
+                    .get("jiraAttachmentChange")
+                    .is_none(),
+                "{normalized:?}"
+            );
+        }
+        let mut wrong_actor = normalized[0].clone();
+        wrong_actor["author"]["accountId"] = json!("another-writer");
+        let mismatch = describe_update(&item, &[wrong_actor]);
+        assert!(mismatch.get("jiraAttachmentChange").is_none());
+        assert_eq!(mismatch["title"], enriched["title"]);
+        assert_eq!(mismatch["description"], enriched["description"]);
+    }
+    #[test]
+    fn attachment_metadata_needs_both_actor_ids_but_display_enrichment_keeps_its_fallback() {
+        let item = attachment_event();
+        let histories = normalize_histories(&[attachment_history(vec![
+            json!({"field":"attachment","toString":"file.png"}),
+        ])]);
+        let mut display = describe_update(&item, &histories);
+        display
+            .as_object_mut()
+            .unwrap()
+            .remove("jiraAttachmentChange");
+        for actor_id in [Value::Null, json!(""), json!(" "), json!(123)] {
+            let mut missing_history_actor = histories[0].clone();
+            missing_history_actor["author"]["accountId"] = actor_id.clone();
+            assert_eq!(describe_update(&item, &[missing_history_actor]), display);
+            let mut missing_event_actor = item.clone();
+            missing_event_actor["actorId"] = actor_id.clone();
+            let mut expected = display.clone();
+            expected["actorId"] = actor_id;
+            assert_eq!(describe_update(&missing_event_actor, &histories), expected);
+        }
+    }
+    #[test]
+    fn recomputes_stale_attachment_metadata_and_preserves_incomplete_history_evidence() {
+        let mut item = attachment_event();
+        item["jiraAttachmentChange"] = json!({"addedCount":9});
+        assert!(describe_update(&item, &[])
+            .get("jiraAttachmentChange")
+            .is_none());
+        let mut history =
+            attachment_history(vec![json!({"field":"attachment","toString":"file.png"})]);
+        history["itemsIncomplete"] = json!(true);
+        let normalized = normalize_histories(&[history]);
+        assert!(describe_update(&item, &normalized)
+            .get("jiraAttachmentChange")
+            .is_none());
+    }
     #[test]
     fn matches_javascript_normalization_adf_and_changelog_oracle() {
         let fixture: Value =
