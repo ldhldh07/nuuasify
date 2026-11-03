@@ -7,6 +7,7 @@ mod context_presenter;
 mod control;
 mod ffi;
 mod native_service;
+mod notification_activity;
 mod notification_model;
 mod providers;
 mod rules;

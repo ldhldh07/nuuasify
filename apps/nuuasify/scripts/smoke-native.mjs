@@ -51,6 +51,16 @@ async function main() {
     await fs.writeFile(fixture, JSON.stringify(server.configuration), { mode: 0o600 });
     const rules = defaultNotificationRules();
     const blockedRules = rules.map(rule => ({ ...rule, actorFilter: { mode: "blocklist", names: ["예시 작성자"] } }));
+    const activityTitle = "예시 작성자님이 댓글에서 회원님을 언급하고 첨부파일 2개를 추가했습니다";
+    const activity = { id: "jira-activity:synthetic-mention", correlation: "proximity", attachmentCount: 2, hasMention: true, title: activityTitle };
+    const activityItems = [
+      { id: "mention", eventType: "mentioned", title: "예시 작성자님이 댓글에서 회원님을 언급했습니다",
+        description: "@합성 사용자 검토 부탁드립니다.", url: "https://team.atlassian.net/browse/DEMO-3?focusedCommentId=42" },
+      { id: "attachments", eventType: "updated", title: "예시 작성자님이 첨부파일 항목을 변경했습니다",
+        description: "첨부파일: 화면.png, 설명.pdf", url: "https://team.atlassian.net/browse/DEMO-3" },
+    ].map((item, index) => ({ ...item, accountId: "activity-sample", product: "jira", actorName: "예시 작성자",
+      subjectTitle: "합성 댓글 언급과 첨부 확인", read: false, jiraActivity: activity,
+      timestamp: new Date(Date.now() - 1000 + index * 300).toISOString() }));
     const commands = [
       ["state"], ["native-capture"],
       ["native-press", "다시 연결"], ["native-wait-idle"], ["state"],
@@ -92,6 +102,15 @@ async function main() {
           url: `https://team.atlassian.net/browse/DEMO-2?focusedCommentId=${index}`,
           timestamp: new Date(Date.now() - 60000 + index * 5000).toISOString() })),
       }], ["native-capture"], ["native-presentation", "end-demo"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "activity-sample", provider: "atlassian", name: "합성 Jira 계정" }], online: true,
+        notifications: activityItems.map(({ jiraActivity, ...item }) => item),
+      }], ["native-capture"], ["native-presentation", "end-demo"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "activity-sample", provider: "atlassian", name: "합성 Jira 계정" }], online: true,
+        notifications: activityItems,
+      }], ["native-capture"], ["native-press", activityTitle], ["native-capture"],
+      ["native-presentation", "end-demo"],
       ["native-demo-fixture", {
         accounts: [{ id: "scroll-sample", provider: "atlassian", name: "합성 스크롤 계정" }], online: true,
         notifications: Array.from({ length: 30 }, (_, index) => ({ id: `scroll-${index}`, accountId: "scroll-sample",
@@ -164,7 +183,7 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 6);
+    assert.equal(controls.length, 7);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -204,7 +223,7 @@ async function main() {
     // Further inbox activations may legitimately refresh the recovered account.
     assert.ok(metrics.gitlabAttempts >= 3); assert.ok(metrics.contextReads >= 1); assert.equal(metrics.unexpectedNetwork, 0);
     const cipher = await checkNativeCipher(executable);
-    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
+    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment bundle, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");
   } catch (error) {
     failure = error;

@@ -587,6 +587,66 @@ private actor ControlledReads {
       bundles.count == 2 && bundles.flatMap(\.items).count == 3,
       "bundle window anchors first event and preserves all members")
     let initialBundle = bundleInbox(Array(raw.prefix(2)).map(InboxNotification.init))[0]
+    let activityTitle = "작성자님이 댓글에서 나를 언급하고 첨부파일 2개를 추가했습니다"
+    let activityMetadata: JSONValue = .object([
+      "id": .string("comment-attachment"), "correlation": .string("proximity"),
+      "attachmentCount": .number(2), "hasMention": .bool(true), "title": .string(activityTitle),
+    ])
+    var mentionedComment = raw[0].object
+    mentionedComment["id"] = .string("mentioned-comment")
+    mentionedComment["title"] = .string("작성자님이 댓글에서 나를 언급했습니다")
+    mentionedComment["eventType"] = .string("mentioned")
+    mentionedComment["subjectTitle"] = .string("합성 이슈 제목")
+    mentionedComment["jiraActivity"] = activityMetadata
+    var attachedFiles = mentionedComment
+    attachedFiles["id"] = .number(100)
+    attachedFiles["title"] = .string("작성자님이 첨부파일을 변경했습니다")
+    attachedFiles["eventType"] = .string("updated")
+    attachedFiles["url"] = .string("https://example.test/browse/TEST-1")
+    attachedFiles["timestamp"] = .string("2026-11-02T02:00:00.300Z")
+    let activityItems = [mentionedComment, attachedFiles].map { InboxNotification(raw: .object($0)) }
+    let activityBundles = bundleInbox(activityItems)
+    expect(activityBundles.count == 1 && activityBundles[0].items.map(\.serviceID) == [.number(100), .string("mentioned-comment")],
+      "comment mention and attachment activity groups preserve all original provider IDs")
+    let activityBundle = activityBundles[0]
+    expect(activityBundle.title == activityTitle && activityBundle.description.contains("동시 활동")
+      && activityBundle.description.contains("합성 이슈 제목"),
+      "activity summary retains the mention and describes proximity without asserting the same comment")
+    let arrival = InboxArrivalPresentation(items: activityItems.map(\.raw))
+    expect(arrival.count == 1 && arrival.targets.array.map { $0["id"] } == [.string("mentioned-comment"), .number(100)],
+      "one activity banner retains every original notification navigation target")
+    expect(InboxArrivalPresentation(items: []).count == 0,
+      "empty arrivals do not invent a logical notification")
+    var separateActivityAccount = attachedFiles
+    separateActivityAccount["accountId"] = .string("another-account")
+    let differentAccountItems = activityItems + [InboxNotification(raw: .object(separateActivityAccount))]
+    expect(bundleInbox(differentAccountItems).count == 2
+      && InboxArrivalPresentation(items: differentAccountItems.map(\.raw)).count == 2,
+      "activity IDs never merge notifications or banners across accounts")
+    var independentAttachment = attachedFiles
+    independentAttachment.removeValue(forKey: "jiraActivity")
+    expect(bundleInbox([activityItems[0], InboxNotification(raw: .object(independentAttachment))]).count == 2,
+      "matching timestamps and titles alone cannot create a client-side attachment relationship")
+    var readAttachment = attachedFiles
+    readAttachment["read"] = .bool(true)
+    let partiallyReadActivity = bundleInbox([activityItems[0], InboxNotification(raw: .object(readAttachment))])[0]
+    expect(!partiallyReadActivity.isRead && partiallyReadActivity.id == activityBundle.id,
+      "one unread activity member keeps the stable bundle unread")
+    let unreadActivityItems = partiallyReadActivity.items.filter { !$0.isRead }
+    expect(bundleInbox(unreadActivityItems)[0].items.count == 1
+      && bundleInbox(unreadActivityItems)[0].id == activityItems[0].id,
+      "filtering a read member retains the original remaining notification identity")
+    let activityRows = inboxRows(
+      notifications: activityItems, accounts: fixture["accounts"].array.map(ConnectedAccount.init),
+      collapsedProducts: [], expandedBundleIDs: [activityBundle.id])
+    expect(activityRows.compactMap { row -> String? in
+      if case .notification(let item) = row { return item.id }
+      return nil
+    } == activityBundle.items.map(\.id),
+      "expanded activity bundles expose the original rows to focus and read-exit animation")
+    expect(notificationReadBatches(activityBundle.items).first?.items.map(\.serviceID)
+      == activityBundle.items.map(\.serviceID),
+      "activity read requests address both originals through the existing account boundary")
     expect(initialBundle.description == "작성자, 연속된 댓글 알림"
       && initialBundle.timestamp == "2026-11-02T02:00:25Z",
       "comment bundle summarizes actor and newest time rather than first comment body")

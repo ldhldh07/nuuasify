@@ -380,13 +380,12 @@ private final class MenuPanel: NSPanel {
       guard snapshot["settings"]["desktopNotifications"].bool == true, !value.array.isEmpty else {
         return
       }
-      let items = value.array
-      let targets = items.map { JSONValue.object(["id": $0["id"], "accountId": $0["accountId"]]) }
+      let arrival = InboxArrivalPresentation(items: value.array)
       Task { [weak self] in
         guard let self else { return }
         do {
           _ = try await system?.notify(
-            body: "\(items.count)개의 새 알림이 있어요.", targets: .array(targets))
+            body: "\(arrival.count)개의 새 알림이 있어요.", targets: arrival.targets)
         } catch {
           if !closing {
             store?.receive(

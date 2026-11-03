@@ -35,6 +35,30 @@ private func input(_ items: [InboxNotification], context: String = "unread") -> 
       "whole bundle and its emptied product exit together")
     expect(!inboxReadExitIDs(previous: grouped, current: firstRead).contains(bundle.id),
       "a partially dissolved bundle never duplicates its surviving unread child")
+    let activityMembers = ["comment-mention", "attachments"].map { id -> InboxNotification in
+      var item = notification(id).raw.object
+      item["jiraActivity"] = .object([
+        "id": .string("same-activity"), "correlation": .string("proximity"),
+        "title": .string("합성 댓글 언급과 첨부파일 동시 활동"),
+      ])
+      return InboxNotification(raw: .object(item))
+    }
+    let activity = bundleInbox(activityMembers)[0]
+    let expandedActivity = InboxExitInput(
+      rows: [.bundleHeader(activity)] + activity.items.map(InboxRow.notification),
+      notifications: activityMembers, context: "unread")
+    let readActivityMembers = activityMembers.map { item -> InboxNotification in
+      var raw = item.raw.object
+      raw["read"] = .bool(true)
+      return InboxNotification(raw: .object(raw))
+    }
+    expect(inboxReadExitIDs(previous: expandedActivity, current: input(readActivityMembers))
+      == Set(expandedActivity.rows.map(\.id)),
+      "reading a comment-mention attachment activity exits its header and both original children")
+    let partialActivity = input([activityMembers[0], readActivityMembers[1]])
+    expect(inboxReadExitIDs(previous: expandedActivity, current: partialActivity)
+      == [activityMembers[1].id],
+      "reading one activity member only animates that child while the unread comment survives")
     let allMode = InboxExitInput(rows: [.notification(notification("1", read: true))],
       notifications: [notification("1", read: true)], context: "unread")
     expect(inboxReadExitIDs(previous: before, current: allMode).isEmpty,
