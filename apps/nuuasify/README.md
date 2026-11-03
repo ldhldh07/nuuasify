@@ -575,7 +575,7 @@ npm run pack:local
 npm run smoke
 ```
 
-로컬 증거는 저장소의 ignored `.workflow` 등에 보관하며 회사 프로필·키체인을 집으로 복사하지 않습니다. 현재 CI는 Node 계약 테스트, Rust `native-core` 검사와 Swift 테스트·패키징·서명·CLI를 검증하며 Tauri UI 준비와 앱 빌드는 실행하지 않습니다. CI와 로컬 GUI 검사, 회사 설치·실계정 확인은 별도입니다. 최신 설치와 테스트 근거는 [전환 기록의 현재 상태](docs/swift-native-migration.md#현재-상태)에 연결합니다.
+로컬 증거는 저장소의 ignored `.workflow` 등에 보관하며 회사 프로필·키체인을 집으로 복사하지 않습니다. 현재 CI는 Node 계약 테스트, Rust `native-core` 검사와 Swift 테스트·패키징·서명·CLI를 검증하며 Tauri 패키징을 위한 UI 준비 단계와 앱 빌드는 실행하지 않습니다. CI와 로컬 GUI 검사, 회사 설치·실계정 확인은 별도입니다. 최신 설치와 테스트 근거는 [전환 기록의 현재 상태](docs/swift-native-migration.md#현재-상태)에 연결합니다.
 
 ### 아키텍처와 코드 위치
 

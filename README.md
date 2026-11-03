@@ -75,6 +75,6 @@ PR마다 GitHub Actions가 main과 합쳐진 코드에서 다음을 검사합니
 - Node.js 22에서 JavaScript 문법 검사와 `npm test`
 - macOS에서 Rust `native-core` 테스트·포맷·clippy, Swift 회귀 검사와 앱 패키징·임시 서명·번들 경계·CLI 검증
 
-Tauri UI 준비와 Tauri 앱 빌드는 CI에서 실행하지 않습니다. CI 결과는 PR의 Checks에서 확인합니다. 현재 필수 통과 조건으로 강제하지는 않습니다. 충돌이 있는 PR은 GitHub에서 먼저 해결해야 하며, CI 성공이 동작이나 요구사항 전체를 보장하지는 않습니다.
+Tauri 패키징을 위한 UI 준비 단계와 Tauri 앱 빌드는 CI에서 실행하지 않습니다. CI 결과는 PR의 Checks에서 확인합니다. 현재 필수 통과 조건으로 강제하지는 않습니다. 충돌이 있는 PR은 GitHub에서 먼저 해결해야 하며, CI 성공이 동작이나 요구사항 전체를 보장하지는 않습니다.
 
 실제 계정 연결, macOS 알림 권한, 키체인과 창 포커스는 설치한 Mac에서 확인합니다. `npm run pack:native` 후 `npm run smoke:native`로 실제 Swift 패키지와 CLI를 합성 계정으로 검사합니다. Tauri의 WKWebView 비교는 `pack:local`과 `smoke`를 사용합니다. 이 GUI 스모크는 로컬 검증이며 CI에서 실행하지 않습니다. CI에서는 앱 설치, 공증, 릴리스 게시도 하지 않습니다. 버전 변경과 DMG 배포는 기능 PR과 별도로 처리합니다.

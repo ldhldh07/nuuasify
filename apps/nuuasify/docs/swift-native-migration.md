@@ -118,7 +118,7 @@ Tauri 호스트도 동일한 Rust 서비스 소스와 정책을 계속 사용합
 
 Rust는 기존 `providers::{diagnostics, work}`와 `runtime::tests`의 부모·자식을 각각 `providers/`, `runtime/`에 모아 `#[path]` 우회를 없앴습니다. 다른 Rust 파일을 임의의 새 계층으로 감싸지 않았으며 Swift·Tauri가 쓰는 crate 경계와 명령은 동일합니다.
 
-현재 CI는 Node 계약 테스트와 Rust `native-core` test/clippy, Swift 테스트·패키징·서명·번들 경계·CLI를 검증합니다. Tauri UI 준비, 기본 `tauri-host` 구성의 중복 검사와 Tauri 앱 빌드는 CI에서 제거했습니다. 과거 PR의 양 호스트 CI 기록은 당시 증거로 유지하며, 보존된 Tauri 비교 경로는 필요할 때 로컬에서 명시적으로 실행합니다.
+현재 CI는 Node 계약 테스트와 Rust `native-core` test/clippy, Swift 테스트·패키징·서명·번들 경계·CLI를 검증합니다. Tauri 패키징을 위한 UI 준비 단계, 기본 `tauri-host` 구성의 중복 검사와 Tauri 앱 빌드는 CI에서 제거했습니다. 과거 PR의 양 호스트 CI 기록은 당시 증거로 유지하며, 보존된 Tauri 비교 경로는 필요할 때 로컬에서 명시적으로 실행합니다.
 
 ### 서버 상태, 화면 상태와 순수 계산
 
