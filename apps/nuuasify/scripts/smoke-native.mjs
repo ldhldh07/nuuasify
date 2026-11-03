@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
-import { startFixture, checkNativeCipher } from "./synthetic-provider.mjs";
+import { startFixture, checkNativeCipher, jiraWorkflowItems } from "./synthetic-provider.mjs";
 import { checkBundledRuntime } from "./release-check.mjs";
 
 const execute = promisify(execFile);
@@ -47,7 +47,7 @@ async function main() {
   let server, child, failure, runtimeLog = "";
   const cleanup = { appExited: false, socketRemoved: false, profileRemoved: false };
   try {
-    server = await startFixture(profile, executable, { itemCount: items, readDelayMs: 1500 });
+    server = await startFixture(profile, executable, { itemCount: items, readDelayMs: 1500, includeWorkflow: true });
     await fs.writeFile(fixture, JSON.stringify(server.configuration), { mode: 0o600 });
     const rules = defaultNotificationRules();
     const blockedRules = rules.map(rule => ({ ...rule, actorFilter: { mode: "blocklist", names: ["예시 작성자"] } }));
@@ -61,6 +61,10 @@ async function main() {
     ].map((item, index) => ({ ...item, accountId: "activity-sample", product: "jira", actorName: "예시 작성자",
       subjectTitle: "합성 댓글 언급과 첨부 확인", read: false, jiraActivity: activity,
       timestamp: new Date(Date.now() - 1000 + index * 300).toISOString() }));
+    const workflowTitle = "합성 검토자님이 QA 상태, 상태, 첨부파일, 댓글 멘션 항목을 변경했습니다";
+    const workflowSummary = ["QA 상태: 검토 중 → 확인 완료", "상태: 진행 중 → 완료", "첨부파일: 없음 → 검증.png", "댓글 1개, 회원님 언급 포함", "첨부파일 1개 추가"];
+    const workflowMetadata = { id: "jira-activity-window:synthetic-qa", correlation: "activity-window",
+      title: workflowTitle, summary: workflowSummary, attachmentCount: 1, hasMention: true, changeCount: 4 };
     const commands = [
       ["state"], ["native-capture"],
       ["native-press", "다시 연결"], ["native-wait-idle"], ["state"],
@@ -115,6 +119,18 @@ async function main() {
       }], ["native-capture"], ["native-press", "알림 묶음 접기"], ["native-capture"],
       ["native-press", "알림 묶음 펼치기"], ["native-capture"], ["native-ui-state"],
       ["native-press", activityTitle], ["native-wait", 100], ["native-ui-state"], ["native-capture"],
+      ["native-presentation", "end-demo"],
+      ["native-wait", 3500],
+      ["native-demo-fixture", {
+        accounts: [{ id: "workflow-sample", provider: "atlassian", name: "합성 QA 계정" }], online: true,
+        notifications: jiraWorkflowItems("workflow-sample"),
+      }], ["native-capture"], ["native-presentation", "end-demo"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "workflow-sample", provider: "atlassian", name: "합성 QA 계정" }], online: true,
+        settings: { markAsReadOnOpen: true },
+        notifications: jiraWorkflowItems("workflow-sample").map(item => ({ ...item, jiraActivity: workflowMetadata })),
+      }], ["native-capture"], ["native-press", "알림 묶음 접기"], ["native-capture"], ["native-ui-state"],
+      ["native-press", workflowTitle], ["native-wait", 100], ["native-ui-state"], ["native-capture"],
       ["native-presentation", "end-demo"],
       ["native-demo-fixture", {
         accounts: [{ id: "scroll-sample", provider: "atlassian", name: "합성 스크롤 계정" }], online: true,
@@ -179,6 +195,12 @@ async function main() {
     assert.equal(states[0].notifications[0].title, "예시 작성자님이 커밋에서 이 티켓을 언급했습니다");
     assert.equal(states[3].notifications.some(item => item.id === "sample-comment"), false, "Body actor blocklist did not hide comment");
     assert.equal(states[4].notifications.find(item => item.id === "sample-comment").read, true);
+    const workflow = states[0].notifications.filter(item => item.id.startsWith("workflow-"));
+    assert.equal(workflow.length, 4, "Actual Rust snapshot must preserve every workflow original");
+    assert.equal(new Set(workflow.map(item => item.jiraActivity.id)).size, 1);
+    assert.ok(workflow.every(item => item.jiraActivity.correlation === "activity-window"));
+    assert.equal(workflow[0].jiraActivity.title, workflowTitle);
+    assert.deepEqual(workflow[0].jiraActivity.summary, workflowSummary);
     assert.equal(report.actions.find(action => action.method === "native-attempt").ok, false, "Malformed rule must return an error");
     const context = report.actions.find(action => action.method === "full-context").result;
     assert.equal(context.full, true);
@@ -188,7 +210,7 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 10);
+    assert.equal(controls.length, 12);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -199,6 +221,8 @@ async function main() {
     assert.deepEqual(ui[3].expandedActivityIDs, [], "Actual collapse control must close the activity");
     assert.equal(ui[4].unread, 2, "Separate bundle disclosure must preserve both unread members");
     assert.equal(ui[5].unread, 0, "Actual bundle title must read both members together in the synthetic sample");
+    assert.equal(ui[6].unread, 4, "Collapsed workflow must preserve all four unread original activities");
+    assert.equal(ui[7].unread, 0, "One workflow title press must read QA, status, comment and attachment together");
     const scroll = report.actions.filter(action => action.method === "native-scroll");
     assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
     assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,

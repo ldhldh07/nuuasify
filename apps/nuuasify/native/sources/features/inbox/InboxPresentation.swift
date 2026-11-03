@@ -41,9 +41,15 @@ struct InboxBundle: Identifiable {
   var openTarget: InboxNotification? {
     // Attachments can arrive after their comment; keep the comment anchor when available.
     items.first { item in
-      item.product == "jira" && URLComponents(string: item.destination)?.queryItems?
-        .contains { $0.name == "focusedCommentId" && !($0.value ?? "").isEmpty } == true
+      guard item.product == "jira", let url = URLComponents(string: item.destination) else { return false }
+      let reference = url.queryItems?.first { ["focusedCommentId", "commentId"].contains($0.name) }?.value
+        ?? url.fragment.flatMap { $0.hasPrefix("comment-") ? String($0.dropFirst(8)) : nil }
+      return reference.map { !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } } ?? false
     } ?? items.first { !$0.destination.isEmpty }
+  }
+  var activitySummary: [String] {
+    guard let newest = items.first, jiraActivityIdentity(newest.raw) != nil else { return [] }
+    return newest.raw["jiraActivity"]["summary"].array.map(\.string).filter { !$0.isEmpty }
   }
   var id: String {
     guard items.count > 1 else { return items.first?.id ?? identity }
@@ -65,7 +71,8 @@ struct InboxBundle: Identifiable {
     }
     let subject = newest.raw["subjectTitle"].string
     if jiraActivityIdentity(newest.raw) != nil {
-      return [actor, subject, newest.raw["jiraActivity"]["correlation"].string == "proximity" ? "동시 활동" : ""]
+      let correlation = ["proximity": "동시 활동", "activity-window": "연속 활동"][newest.raw["jiraActivity"]["correlation"].string] ?? ""
+      return [actor, subject, correlation]
         .filter { !$0.isEmpty }.joined(separator: ", ")
     }
     return "\(actor), \(subject.isEmpty ? "연속된 댓글 알림" : subject)"

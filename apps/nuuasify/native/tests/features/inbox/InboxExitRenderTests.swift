@@ -25,6 +25,11 @@ import SwiftUI
   guard object.responds(to: selector) else { return "" }
   return object.perform(selector)?.takeUnretainedValue() as? String ?? ""
 }
+@MainActor private func accessibilityValue(_ object: NSObject) -> String {
+  let selector = NSSelectorFromString("accessibilityValue")
+  guard object.responds(to: selector) else { return "" }
+  return object.perform(selector)?.takeUnretainedValue() as? String ?? ""
+}
 @MainActor private func press(_ object: NSObject) -> Bool {
   let selector = NSSelectorFromString("accessibilityPerformPress")
   guard object.responds(to: selector) else { return false }
@@ -242,6 +247,49 @@ import SwiftUI
     capture(host, name: "bundle-open-after")
     expect(descendants(host).allSatisfy { label($0) != bundle.title },
       "read bundle exits the actual view through its existing animation")
+    reads.finish(); pump(0.1)
+    let workflowTitle = "합성 주체님이 QA 상태, 상태, 댓글 멘션, 첨부파일 항목을 변경했습니다"
+    let workflowSummary = ["QA 상태: 검토 중 → 확인 완료", "상태: 진행 중 → 완료", "댓글에서 회원님을 언급했습니다", "첨부파일 1개 추가"]
+    let workflowMetadata: JSONValue = .object([
+      "id": .string("jira-activity-window:synthetic"), "correlation": .string("activity-window"),
+      "title": .string(workflowTitle), "summary": .array(workflowSummary.map(JSONValue.string)),
+      "changeCount": .number(4), "hasMention": .bool(true), "attachmentCount": .number(1),
+    ])
+    account["id"] = .string("workflow-account")
+    bundleFixture["accounts"] = .array([.object(account)])
+    bundleFixture["notifications"] = .array((0..<4).map { index in
+      .object([
+        "id": .string("workflow-\(index)"), "accountId": .string("workflow-account"), "product": .string("jira"),
+        "actorName": .string("합성 주체"), "title": .string(index == 0 ? "합성 주체님이 댓글에서 회원님을 언급했습니다" : "합성 주체님이 티켓을 변경했습니다"),
+        "subjectTitle": .string("합성 QA 확인 작업"), "read": .bool(false),
+        "url": .string("https://example.test/browse/TEST-1" + (index == 0 ? "?focusedCommentId=42" : "")),
+        "timestamp": .string("2026-11-03T01:00:0\(index)Z"), "jiraActivity": workflowMetadata,
+      ])
+    })
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(bundleFixture)]))
+    pump(0.4)
+    guard let workflowHeader = descendants(host).first(where: { label($0) == workflowTitle }),
+      let workflowBundle = bundleInbox(store.inbox.notifications).first
+    else {
+      fatalError("actual QA workflow header did not mount")
+    }
+    expect(!store.inbox.expandedBundleIDs.contains(workflowBundle.id),
+      "a new workflow bundle starts collapsed without hiding its summary")
+    expect(workflowSummary.allSatisfy { accessibilityValue(workflowHeader).contains($0) },
+      "collapsed actual header exposes QA and status transitions, mention and attachment summary")
+    capture(host, name: "workflow-collapsed")
+    let previousOpens = reads.opens.count
+    expect(press(workflowHeader), "actual collapsed workflow title accepts a press")
+    pump(0.08)
+    expect(reads.opens.count == previousOpens + 1
+      && reads.opens.last?.first?.string == "https://example.test/browse/TEST-1?focusedCommentId=42",
+      "QA workflow opens one original comment link")
+    expect(store.inbox.unreadCount == 0 && reads.calls.last?["ids"].array.count == 4,
+      "one workflow press immediately reads all four original activities")
+    pump(0.4)
+    capture(host, name: "workflow-read")
+    expect(descendants(host).allSatisfy { label($0) != workflowTitle },
+      "workflow bundle uses the same existing read-exit animation")
     reads.finish(); pump(0.1)
     store.receive(frame: .object(["event": .string("changed"), "value": .object([
       "accounts": .array([]), "notifications": .array([]), "settings": .object([:]), "online": .bool(true),

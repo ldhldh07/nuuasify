@@ -97,8 +97,9 @@ extension Notification.Name {
   }
 
   private func applySnapshot(_ value: JSONValue) {
+    let previous = session.displayedSnapshot
     guard let accountsChanged = session.applySnapshot(value) else { return }
-    inbox.snapshotChanged(accountsChanged: accountsChanged)
+    inbox.snapshotChanged(previous: previous, accountsChanged: accountsChanged)
     work.snapshotChanged(accountsChanged: accountsChanged)
     onSnapshot?(session.snapshot(applying: session.readOverrides))
     if page == .work && !session.isDemo { Task { await work.loadBoard() } }

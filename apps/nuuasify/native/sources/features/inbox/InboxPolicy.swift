@@ -33,6 +33,32 @@ func notificationReadBatches(_ items: [InboxNotification]) -> [NotificationReadB
   }
 }
 
+// A late detail can move a window's anchor. Preserve navigation by original
+// account-scoped notification identity rather than retaining an obsolete header ID.
+func reconcileInboxBundleNavigation(
+  previous: [InboxBundle], current: [InboxBundle], expandedIDs: Set<String>, focusedID: String?
+) -> (expandedIDs: Set<String>, focusedID: String?) {
+  var nextExpanded = expandedIDs
+  var nextFocus = focusedID
+  for old in previous where old.items.count > 1
+    && (expandedIDs.contains(old.id) || focusedID == old.id)
+  {
+    let members = Set(old.items.map(\.id))
+    let replacements = current.compactMap { bundle -> (bundle: InboxBundle, overlap: Int)? in
+      let overlap = bundle.items.filter { members.contains($0.id) }.count
+      return overlap > 0 ? (bundle, overlap) : nil
+    }
+    if expandedIDs.contains(old.id) {
+      nextExpanded.remove(old.id)
+      nextExpanded.formUnion(replacements.filter { $0.bundle.items.count > 1 }.map { $0.bundle.id })
+    }
+    if focusedID == old.id {
+      nextFocus = replacements.max { $0.overlap < $1.overlap }?.bundle.id
+    }
+  }
+  return (nextExpanded, nextFocus)
+}
+
 enum InboxKeyboardAction {
   case focus(String)
   case toggleBundle(String)

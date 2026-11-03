@@ -3,7 +3,7 @@ use crate::notification_model::{timestamp, valid_issue_key};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::OnceLock,
 };
 use url::Url;
@@ -136,21 +136,25 @@ fn comment_kind(item: &Value, activity: &Activity<'_>) -> Option<bool> {
     }
 }
 
-fn correlated_groups(items: &[Value]) -> Vec<CorrelatedGroup> {
+fn unique_activities(items: &[Value]) -> Vec<Activity<'_>> {
     let mut identities = HashMap::new();
     for item in items {
         if let (Some(account), Some(id)) = (nonempty(item, "accountId"), nonempty(item, "id")) {
             *identities.entry((account, id)).or_insert(0usize) += 1;
         }
     }
-    let activities: Vec<Activity<'_>> = items
+    items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| activity(item, index))
         .filter(|activity| {
             identities.get(&(activity.context.account_id.as_str(), activity.id)) == Some(&1)
         })
-        .collect();
+        .collect()
+}
+
+fn correlated_groups(items: &[Value]) -> Vec<CorrelatedGroup> {
+    let activities = unique_activities(items);
     let mut comments: HashMap<&ActivityContext, Vec<&Activity<'_>>> = HashMap::new();
     for activity in &activities {
         if comment_kind(&items[activity.index], activity).is_some()
@@ -229,6 +233,241 @@ pub(crate) fn groups(items: &[Value]) -> Vec<ActivityGroup> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum WindowActivity {
+    Comment { mention: bool },
+    Update,
+}
+
+fn window_activity(item: &Value, activity: &Activity<'_>) -> Option<WindowActivity> {
+    // A rule can display a body actor while the provider identity belongs to a bot.
+    if item.get("commentRuleId").is_some() {
+        return None;
+    }
+    let event_type = item["eventType"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let event = event_type
+        .rsplit(|character: char| !character.is_ascii_alphanumeric())
+        .find(|part| !part.is_empty())
+        .unwrap_or("");
+    let addition = item["jiraAttachmentChange"]["addedCount"]
+        .as_u64()
+        .is_some_and(|count| count > 0);
+    if activity.comment_reference.is_some()
+        && ["updated", "edited", "deleted"].contains(&event)
+        && !addition
+    {
+        return None;
+    }
+    if item["jiraChanges"]
+        .as_array()
+        .is_some_and(|changes| !changes.is_empty())
+        || addition
+    {
+        return Some(WindowActivity::Update);
+    }
+    if let Some(mention) = comment_kind(item, activity) {
+        return Some(WindowActivity::Comment { mention });
+    }
+    let title = item["title"].as_str().unwrap_or("").to_ascii_lowercase();
+    (activity.comment_reference.is_none()
+        && event == "updated"
+        && !event_type.contains("comment")
+        && !["comment", "댓글", "코멘트"]
+            .iter()
+            .any(|word| title.contains(word)))
+    .then_some(WindowActivity::Update)
+}
+
+fn change_priority(field_id: &str, label: &str) -> u8 {
+    let lower = label.to_lowercase();
+    if ["qa", "검수", "테스트"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        0
+    } else if field_id == "status" || label == "상태" {
+        1
+    } else {
+        2
+    }
+}
+
+fn window_metadata(window: &[(&Activity<'_>, WindowActivity)], items: &[Value]) -> Value {
+    let anchor = window[0].0;
+    let mut transitions = Vec::new();
+    let mut comments = 0usize;
+    let mut has_mention = false;
+    let mut attachment_count = 0usize;
+    let mut unknown_updates = 0usize;
+    for (activity, kind) in window {
+        let item = &items[activity.index];
+        if let WindowActivity::Comment { mention } = kind {
+            comments += 1;
+            has_mention |= mention;
+        }
+        let additions = item["jiraAttachmentChange"]["addedCount"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(0);
+        attachment_count = attachment_count.saturating_add(additions);
+        let changes = item["jiraChanges"].as_array();
+        if matches!(kind, WindowActivity::Update)
+            && additions == 0
+            && changes.is_none_or(Vec::is_empty)
+        {
+            unknown_updates += 1;
+        }
+        for change in changes.into_iter().flatten() {
+            let Some(label) = nonempty(change, "field") else {
+                continue;
+            };
+            let field_id = change["fieldId"].as_str().unwrap_or("");
+            let before = change["from"].as_str().unwrap_or("");
+            let after = change["to"].as_str().unwrap_or("");
+            let summary = if before.is_empty() && after.is_empty() {
+                format!("{label} 수정")
+            } else {
+                format!(
+                    "{label}: {} → {}",
+                    if before.is_empty() { "없음" } else { before },
+                    if after.is_empty() { "없음" } else { after }
+                )
+            };
+            transitions.push((change_priority(field_id, label), label.to_owned(), summary));
+        }
+    }
+    transitions.sort_by_key(|(priority, _, _)| *priority);
+    let mut seen = HashSet::new();
+    transitions.retain(|(_, _, summary)| seen.insert(summary.clone()));
+    let mut summary: Vec<String> = transitions
+        .iter()
+        .take(6)
+        .map(|(_, _, summary)| summary.clone())
+        .collect();
+    if transitions.len() > 6 {
+        summary.push(format!("외 {}개 변경", transitions.len() - 6));
+    }
+    if unknown_updates > 0 {
+        summary.push(format!("티켓 변경 {unknown_updates}건"));
+    }
+    if comments > 0 {
+        summary.push(if has_mention {
+            format!("댓글 {comments}개, 회원님 언급 포함")
+        } else {
+            format!("댓글 {comments}개 추가")
+        });
+    }
+    if attachment_count > 0 {
+        summary.push(format!("첨부파일 {attachment_count}개 추가"));
+    }
+    let mut labels = Vec::new();
+    let mut fields = HashSet::new();
+    for (_, field, _) in &transitions {
+        if fields.insert(field.clone()) {
+            labels.push(field.clone());
+        }
+    }
+    if unknown_updates > 0 {
+        labels.push("티켓".into());
+    }
+    if comments > 0 {
+        labels.push(
+            if has_mention {
+                "댓글 멘션"
+            } else {
+                "댓글"
+            }
+            .into(),
+        );
+    }
+    if attachment_count > 0 && !fields.contains("첨부파일") {
+        labels.push("첨부파일".into());
+    }
+    let mut title_fields = labels
+        .iter()
+        .take(4)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if labels.len() > 4 {
+        title_fields.push_str(&format!(" 외 {}개", labels.len() - 4));
+    }
+    json!({
+        "id":format!("jira-activity-window:{}", json!([anchor.context.account_id, anchor.id])),
+        "correlation":"activity-window",
+        "title":format!("{}님이 {} 항목을 변경했습니다", anchor.actor_name, title_fields),
+        "summary":summary,
+        "attachmentCount":attachment_count,
+        "hasMention":has_mention,
+        "changeCount":window.len(),
+    })
+}
+
+fn annotate_windows(items: &[Value], output: &mut [Value]) {
+    let activities = unique_activities(items);
+    let mut candidates = activities
+        .iter()
+        .filter_map(|activity| {
+            window_activity(&items[activity.index], activity).map(|kind| (activity, kind))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|(left, _), (right, _)| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| left.id.cmp(right.id))
+    });
+    let mut latest: HashMap<&ActivityContext, usize> = HashMap::new();
+    let mut windows: Vec<Vec<(&Activity<'_>, WindowActivity)>> = Vec::new();
+    for (activity, kind) in candidates {
+        if let Some(index) = latest.get(&activity.context).copied() {
+            if activity.timestamp.abs_diff(windows[index][0].0.timestamp) <= 5000 {
+                windows[index].push((activity, kind));
+                continue;
+            }
+        }
+        latest.insert(&activity.context, windows.len());
+        windows.push(vec![(activity, kind)]);
+    }
+    let mut strict_members: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, item) in output.iter().enumerate() {
+        if let Some(id) = nonempty(&item["jiraActivity"], "id") {
+            strict_members.entry(id.into()).or_default().push(index);
+        }
+    }
+    for mut window in windows {
+        let indices: HashSet<usize> = window.iter().map(|(activity, _)| activity.index).collect();
+        // A narrower activity window cannot take just one side of a proven pair.
+        window.retain(|(activity, _)| {
+            nonempty(&output[activity.index]["jiraActivity"], "id")
+                .and_then(|id| strict_members.get(id))
+                .is_none_or(|members| members.iter().all(|index| indices.contains(index)))
+        });
+        if window.len() < 2
+            || !window
+                .iter()
+                .any(|(_, kind)| matches!(kind, WindowActivity::Update))
+        {
+            continue;
+        }
+        let strict_id = nonempty(&output[window[0].0.index]["jiraActivity"], "id");
+        // Keep the existing exact/proximity comment+addition contract intact.
+        if strict_id.is_some_and(|id| {
+            window
+                .iter()
+                .all(|(activity, _)| output[activity.index]["jiraActivity"]["id"] == id)
+        }) {
+            continue;
+        }
+        let metadata = window_metadata(&window, items);
+        for (activity, _) in window {
+            output[activity.index]["jiraActivity"] = metadata.clone();
+        }
+    }
+}
+
 pub(crate) fn annotate(items: &[Value]) -> Vec<Value> {
     let mut output = items.to_vec();
     for item in &mut output {
@@ -248,6 +487,7 @@ pub(crate) fn annotate(items: &[Value]) -> Vec<Value> {
             output[index]["jiraActivity"] = metadata.clone();
         }
     }
+    annotate_windows(items, &mut output);
     output
 }
 
@@ -267,6 +507,267 @@ mod tests {
         item["jiraAttachmentChange"] = json!({"addedCount":1});
         item["read"] = json!(true);
         item
+    }
+    fn update(id: &str, milliseconds: i64, field: &str, label: &str) -> Value {
+        let mut item = attachment(id);
+        item.as_object_mut().unwrap().remove("jiraAttachmentChange");
+        item["eventType"] = json!("jira-issue-updated");
+        item["timestamp"] = json!(format!(
+            "2026-11-03T00:00:{:02}.{:03}Z",
+            milliseconds / 1000,
+            milliseconds % 1000
+        ));
+        item["jiraChanges"] =
+            json!([{"fieldId":field,"field":label,"from":"확인 전","to":"확인 완료"}]);
+        item
+    }
+    #[test]
+    fn groups_qa_status_comment_and_attachment_as_one_visible_activity() {
+        let mut mention = comment("c");
+        mention["eventType"] = json!("mentioned");
+        let items = vec![
+            mention,
+            attachment("a"),
+            update("qa", 1000, "customfield_10000", "QA 상태"),
+            update("status", 2000, "status", "상태"),
+        ];
+        let original = items.clone();
+        let annotated = annotate(&items);
+        let activity = &annotated[0]["jiraActivity"];
+        assert_eq!(activity["correlation"], "activity-window");
+        assert_eq!(activity["hasMention"], true);
+        assert_eq!(activity["attachmentCount"], 1);
+        assert_eq!(activity["changeCount"], 4);
+        for label in ["QA 상태", "상태", "댓글", "첨부파일"] {
+            assert!(activity["title"].as_str().unwrap().contains(label));
+        }
+        let summary = activity["summary"].as_array().unwrap();
+        assert_eq!(summary[0], "QA 상태: 확인 전 → 확인 완료");
+        assert_eq!(summary[1], "상태: 확인 전 → 확인 완료");
+        assert!(summary
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("언급")));
+        for (row, source) in annotated.iter().zip(&items) {
+            assert_eq!(row["jiraActivity"], *activity);
+            for key in ["id", "read", "url", "description"] {
+                assert_eq!(row[key], source[key]);
+            }
+        }
+        assert_eq!(items, original);
+        assert_eq!(
+            groups(&items).len(),
+            1,
+            "hydration grouping remains the existing strict pair"
+        );
+    }
+    #[test]
+    fn general_window_is_fixed_at_first_activity_and_includes_exact_boundary() {
+        let first = update("first", 0, "status", "상태");
+        assert_eq!(
+            annotate(&[first.clone(), update("edge", 5000, "priority", "우선순위")])[0]
+                ["jiraActivity"]["correlation"],
+            "activity-window"
+        );
+        assert!(
+            annotate(&[first.clone(), update("late", 5001, "priority", "우선순위")])[0]
+                .get("jiraActivity")
+                .is_none()
+        );
+        let rows = annotate(&[
+            first,
+            update("middle", 4000, "priority", "우선순위"),
+            update("last", 8000, "status", "상태"),
+        ]);
+        assert_eq!(rows[0]["jiraActivity"], rows[1]["jiraActivity"]);
+        assert!(
+            rows[2].get("jiraActivity").is_none(),
+            "the middle event cannot extend the first window"
+        );
+    }
+    #[test]
+    fn general_window_keeps_a_strict_pair_atomic_when_it_crosses_the_boundary() {
+        let mut late_comment = comment("comment");
+        late_comment["timestamp"] = json!("2026-11-03T00:00:04.500Z");
+        let mut late_attachment = attachment("attachment");
+        late_attachment["timestamp"] = json!("2026-11-03T00:00:06Z");
+        let initial = update("status", 0, "status", "상태");
+        let rows = annotate(&[
+            initial.clone(),
+            late_comment.clone(),
+            late_attachment.clone(),
+        ]);
+        assert!(rows[0].get("jiraActivity").is_none());
+        assert_eq!(rows[1]["jiraActivity"], rows[2]["jiraActivity"]);
+        assert_eq!(rows[1]["jiraActivity"]["correlation"], "proximity");
+        let rows = annotate(&[
+            initial,
+            update("qa", 1000, "customfield_qa", "QA 상태"),
+            late_comment,
+            late_attachment,
+        ]);
+        assert_eq!(rows[0]["jiraActivity"], rows[1]["jiraActivity"]);
+        assert_eq!(rows[0]["jiraActivity"]["changeCount"], 2);
+        assert_eq!(rows[2]["jiraActivity"], rows[3]["jiraActivity"]);
+        assert_eq!(rows[2]["jiraActivity"]["correlation"], "proximity");
+        assert_ne!(rows[0]["jiraActivity"]["id"], rows[2]["jiraActivity"]["id"]);
+        let pair_id = &rows[2]["jiraActivity"]["id"];
+        assert_eq!(
+            rows.iter()
+                .filter(|row| &row["jiraActivity"]["id"] == pair_id)
+                .map(|row| row["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["comment", "attachment"]
+        );
+    }
+    #[test]
+    fn comment_only_windows_leave_legacy_thirty_second_bundles_unannotated() {
+        let first = comment("first");
+        let mut second = comment("second");
+        second["timestamp"] = json!("2026-11-03T00:00:01Z");
+        let mut later = comment("later");
+        later["timestamp"] = json!("2026-11-03T00:00:10Z");
+        let rows = annotate(&[first, second, later]);
+        assert!(
+            rows.iter().all(|row| row.get("jiraActivity").is_none()),
+            "a five-second subset must not fracture the existing comment-only bundle"
+        );
+    }
+    #[test]
+    fn general_window_identity_and_summary_are_deterministic_across_order_and_later_arrival() {
+        let first = update("first", 0, "status", "상태");
+        let second = update("second", 1000, "customfield_qa", "QA 상태");
+        let ordered = annotate(&[first.clone(), second.clone()]);
+        let shuffled = annotate(&[second.clone(), first.clone()]);
+        assert_eq!(ordered[0]["jiraActivity"], shuffled[0]["jiraActivity"]);
+        let later = annotate(&[second, update("later", 3000, "priority", "우선순위"), first]);
+        assert_eq!(
+            later[0]["jiraActivity"]["id"],
+            ordered[0]["jiraActivity"]["id"]
+        );
+        assert!(
+            groups(&later).is_empty(),
+            "general issue changes never enter comment hydration deferral"
+        );
+    }
+    #[test]
+    fn general_windows_require_real_identity_scope_and_unique_provider_ids() {
+        let first = update("first", 0, "status", "상태");
+        for (key, value) in [
+            ("accountId", json!("other")),
+            ("actorId", json!("other")),
+            ("actorId", json!("")),
+            ("actorId", json!(null)),
+            ("product", json!("confluence")),
+            ("url", json!("https://other.example/browse/DEMO-1")),
+            ("url", json!("https://team.example:444/browse/DEMO-1")),
+            ("url", json!("https://team.example/browse/DEMO-2")),
+            ("url", json!("http://team.example/browse/DEMO-1")),
+            ("url", json!("https://user@team.example/browse/DEMO-1")),
+            ("timestamp", json!("invalid")),
+        ] {
+            let mut second = update("second", 1000, "priority", "우선순위");
+            second[key] = value;
+            assert!(
+                annotate(&[first.clone(), second])[0]
+                    .get("jiraActivity")
+                    .is_none(),
+                "{key}"
+            );
+        }
+        assert!(annotate(&[
+            first.clone(),
+            first,
+            update("second", 1000, "priority", "우선순위")
+        ])
+        .iter()
+        .all(|row| row.get("jiraActivity").is_none()));
+    }
+    #[test]
+    fn general_group_excludes_templates_edits_and_malformed_comment_references() {
+        let updated = update("updated", 1000, "status", "상태");
+        let mut templated = comment("template");
+        templated["commentRuleId"] = json!("gitlab-commit");
+        templated["eventType"] = json!("created");
+        for row in [
+            templated,
+            {
+                let mut row = comment("edited");
+                row["eventType"] = json!("updated");
+                row
+            },
+            {
+                let mut row = comment("deleted");
+                row["eventType"] = json!("deleted");
+                row["jiraChanges"] = updated["jiraChanges"].clone();
+                row
+            },
+            {
+                let mut row = comment("bad");
+                row["url"] = json!("https://team.example/browse/DEMO-1?focusedCommentId=bad");
+                row
+            },
+        ] {
+            assert!(annotate(&[updated.clone(), row])
+                .iter()
+                .all(|row| row.get("jiraActivity").is_none()));
+        }
+    }
+    #[test]
+    fn unresolved_updates_and_multiple_comments_group_without_waiting_or_fabricating_fields() {
+        let mut unresolved = update("update", 1000, "status", "상태");
+        unresolved.as_object_mut().unwrap().remove("jiraChanges");
+        let mut second_comment = comment("second");
+        second_comment["url"] = json!("https://team.example/browse/DEMO-1?focusedCommentId=11");
+        second_comment["timestamp"] = json!("2026-11-03T00:00:03Z");
+        let items = [comment("first"), unresolved, second_comment];
+        let annotated = annotate(&items);
+        let metadata = &annotated[0]["jiraActivity"];
+        assert_eq!(metadata["changeCount"], 3);
+        assert_eq!(metadata["attachmentCount"], 0);
+        assert_eq!(
+            metadata["summary"],
+            json!(["티켓 변경 1건", "댓글 2개 추가"])
+        );
+        assert_eq!(annotated[0]["commentBodyStatus"], "pending");
+        assert_eq!(annotated[2]["commentBodyStatus"], "pending");
+        assert!(groups(&items).is_empty());
+    }
+    #[test]
+    fn equal_timestamps_use_provider_identity_to_choose_a_stable_anchor() {
+        let left = update("b", 0, "status", "상태");
+        let right = update("a", 0, "priority", "우선순위");
+        let first = annotate(&[left.clone(), right.clone()]);
+        let second = annotate(&[right, left]);
+        assert_eq!(first[0]["jiraActivity"], second[0]["jiraActivity"]);
+        assert_eq!(
+            first[0]["jiraActivity"]["id"],
+            "jira-activity-window:[\"a\",\"a\"]"
+        );
+    }
+    #[test]
+    fn general_summary_keeps_transitions_bounded_and_never_calls_attachment_removal_an_addition() {
+        let mut many = update("many", 0, "status", "상태");
+        let mut changes: Vec<Value> = (0..9).map(|i| json!({"fieldId":format!("customfield_{i}"),"field":format!("기타 {i}"),"from":"전","to":"후"})).collect();
+        changes.push(json!({"fieldId":"attachment","field":"첨부파일","from":"old.png","to":""}));
+        changes.push(json!({"fieldId":"status","field":"상태","from":"진행 중","to":"완료"}));
+        changes.push(
+            json!({"fieldId":"customfield_qa","field":"QA 결과","from":"확인 전","to":"통과"}),
+        );
+        many["jiraChanges"] = json!(changes);
+        let rows = annotate(&[many, comment("comment")]);
+        let metadata = &rows[0]["jiraActivity"];
+        let summary = metadata["summary"].as_array().unwrap();
+        assert_eq!(summary[0], "QA 결과: 확인 전 → 통과");
+        assert_eq!(summary[1], "상태: 진행 중 → 완료");
+        assert!(summary.len() <= 9);
+        assert!(summary
+            .iter()
+            .any(|line| line.as_str().unwrap().starts_with("외 ")));
+        assert_eq!(metadata["attachmentCount"], 0);
+        assert!(!metadata["title"]
+            .as_str()
+            .unwrap()
+            .contains("첨부파일 추가"));
     }
     #[test]
     fn annotates_pending_comment_and_multiple_additions_without_consuming_originals() {

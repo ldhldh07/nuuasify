@@ -30,7 +30,23 @@ export async function checkNativeCipher(executable) {
   };
 }
 
-export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0 } = {}) {
+export function jiraWorkflowItems(accountId, read = false) {
+  return [
+    { id: "workflow-comment", eventType: "mentioned", title: "합성 검토자님이 댓글에서 회원님을 언급했습니다",
+      url: "https://team.atlassian.net/browse/DEMO-3?focusedCommentId=42", commentText: "QA 확인을 부탁드립니다." },
+    { id: "workflow-qa", eventType: "updated", title: "합성 검토자님이 QA 상태 항목을 변경했습니다",
+      jiraChanges: [{ fieldId: "customfield_qa", field: "QA 상태", from: "검토 중", to: "확인 완료" }] },
+    { id: "workflow-status", eventType: "updated", title: "합성 검토자님이 상태 항목을 변경했습니다",
+      jiraChanges: [{ fieldId: "status", field: "상태", from: "진행 중", to: "완료" }] },
+    { id: "workflow-attachment", eventType: "updated", title: "합성 검토자님이 첨부파일 항목을 변경했습니다",
+      jiraAttachmentChange: { addedCount: 1 },
+      jiraChanges: [{ fieldId: "attachment", field: "첨부파일", from: "", to: "검증.png" }] },
+  ].map((item, index) => ({ accountId, product: "jira", actorId: "synthetic-reviewer", actorName: "합성 검토자",
+    url: "https://team.atlassian.net/browse/DEMO-3", subjectTitle: "합성 QA 상태 확인 작업", read,
+    description: "실제 업무가 아닌 합성 확인 기록", timestamp: `2026-11-02T00:54:5${index}Z`, ...item }));
+}
+
+export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0, includeWorkflow = false } = {}) {
   const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
   const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
   const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {
@@ -137,7 +153,7 @@ export async function startFixture(profile, executable, { failureCount = 2, item
           } else {
             metrics.atlassianReads++;
             value = {
-              items: Array.from({ length: itemCount }, (_, index) => ({
+              items: [...Array.from({ length: itemCount }, (_, index) => ({
                 id: index === 0 ? "sample-comment" : `sample-comment-${index}`,
                 accountId: account.id,
                 product: "jira",
@@ -151,7 +167,7 @@ export async function startFixture(profile, executable, { failureCount = 2, item
                 url: issue.url + `?focusedCommentId=${index + 1}`,
                 timestamp: "2026-11-02T00:55:00Z",
                 read,
-              })),
+              })), ...(includeWorkflow ? jiraWorkflowItems(account.id, read) : [])],
               continuation: null,
             };
           }

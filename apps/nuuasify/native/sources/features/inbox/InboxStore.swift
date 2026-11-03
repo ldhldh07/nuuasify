@@ -224,7 +224,7 @@ import SwiftUI
     return true
   }
 
-  func snapshotChanged(accountsChanged: Bool) {
+  func snapshotChanged(previous: JSONValue, accountsChanged: Bool) {
     if accountsChanged {
       markAllSequence += 1
       isMarkingAllRead = false
@@ -233,6 +233,13 @@ import SwiftUI
       operations.busy.remove("read")
     }
     retireAcknowledgedReadIntents()
+    if !expandedBundleIDs.isEmpty || focusedNotificationID?.hasPrefix("bundle:") == true {
+      let navigation = reconcileInboxBundleNavigation(
+        previous: bundleInbox(previous["notifications"].array.map(InboxNotification.init)),
+        current: bundleInbox(notifications), expandedIDs: expandedBundleIDs, focusedID: focusedNotificationID)
+      expandedBundleIDs = navigation.expandedIDs
+      focusedNotificationID = navigation.focusedID
+    }
   }
   func reveal(_ item: InboxNotification) {
     setInboxMode(false)
