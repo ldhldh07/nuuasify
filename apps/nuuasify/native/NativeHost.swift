@@ -516,6 +516,14 @@ private final class MenuPanel: NSPanel {
             store?.receive(
               frame: .object(["event": .string(method), "value": args.first ?? .null]))
             try await Task.sleep(nanoseconds: 250_000_000)
+          } else if method == "native-work-group", let groupID = args.first?.string {
+            store?.toggleWorkGroup(groupID)
+            try await Task.sleep(nanoseconds: 250_000_000)
+            results.append([
+              "method": method, "groupID": groupID,
+              "collapsedGroupIDs": store?.collapsedWorkGroupIDs.sorted() ?? [],
+            ])
+            continue
           } else if method == "native-capture" {
             try await Task.sleep(nanoseconds: 200_000_000)
             let name = "capture-\(index).png"
