@@ -21,6 +21,16 @@ function xml(value) {
   return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[character]);
 }
 
+export async function nativeSwiftSources(directory) {
+  const entries = await fs.readdir(directory, { withFileTypes: true });
+  const sources = await Promise.all(entries.map(entry => {
+    const location = path.join(directory, entry.name);
+    if (entry.isDirectory()) return nativeSwiftSources(location);
+    return entry.isFile() && entry.name.endsWith(".swift") ? [location] : [];
+  }));
+  return sources.flat().sort();
+}
+
 export async function packNative() {
   if (process.platform !== "darwin") throw new Error("Native app packaging requires macOS and the Swift toolchain.");
   const identity = JSON.parse(await fs.readFile(path.join(root, "identity.json"), "utf8"));
@@ -36,7 +46,7 @@ export async function packNative() {
   await fs.rm(app, { recursive: true, force: true });
   await fs.mkdir(path.join(contents, "MacOS"), { recursive: true });
   await fs.mkdir(path.join(contents, "Resources"), { recursive: true });
-  const sources = (await fs.readdir(native)).filter(name => name.endsWith(".swift")).sort().map(name => path.join(native, name));
+  const sources = await nativeSwiftSources(path.join(native, "sources"));
   if (!sources.length) throw new Error("Native Swift sources are missing.");
   await run("/usr/bin/xcrun", [
     "swiftc", "-O", "-whole-module-optimization", "-parse-as-library", "-sdk", sdk, "-target", `${architecture}-apple-macos12.0`,

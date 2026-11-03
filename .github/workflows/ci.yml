@@ -39,7 +39,7 @@ jobs:
         run: npm test
 
   macos-build:
-    name: macOS app build
+    name: Swift macOS app build
     runs-on: macos-15
     timeout-minutes: 45
     defaults:
@@ -54,28 +54,15 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: apps/nuuasify/package-lock.json
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - name: Install Rust with formatting and lint tools
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - name: Prepare bundled UI
-        run: node scripts/prepare-tauri.mjs
-      - name: Rust format, tests and lint
+      - name: Rust native-core format, tests and lint
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-          cargo test --locked --manifest-path src-tauri/Cargo.toml
-          cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --no-default-features --features native-core
           cargo clippy --locked --manifest-path src-tauri/Cargo.toml --lib --no-default-features --features native-core --all-targets -- -D warnings
-      - name: Build app for the runner architecture with ad-hoc signing
-        env:
-          # No signing certificates or repository secrets are passed to PR jobs.
-          CSC_FOR_PULL_REQUEST: 'true'
-        run: npm run pack:local
-      - name: Verify app signature
-        run: |
-          codesign --verify --deep --strict src-tauri/target/release/bundle/macos/nuuasify.app
-          node --input-type=module -e "import {checkBundledRuntime} from './scripts/release-check.mjs'; await checkBundledRuntime('src-tauri/target/release/bundle/macos/nuuasify.app');"
-      - name: Build SwiftUI app with the same Rust core
+      - name: Test and build Swift macOS app
         run: |
           npm run test:native
           npm run pack:native

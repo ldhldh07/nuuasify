@@ -1,0 +1,13 @@
+import Foundation
+
+struct ConnectedAccount: Identifiable {
+  let raw: JSONValue
+  var id: String { raw["id"].string }
+  var name: String { raw["name"].string }
+  var provider: String { raw["provider"].string }
+  var serviceName: String { provider == "gitlab" ? "GitLab" : "Atlassian" }
+  var host: String { URL(string: raw["baseUrl"].string)?.host ?? raw["baseUrl"].string }
+  var error: String { raw["error"].string }
+  var syncing: Bool { raw["syncing"].bool }
+  var hasOlder: Bool { raw["hasOlder"].bool }
+}
