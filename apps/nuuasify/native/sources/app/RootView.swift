@@ -132,9 +132,15 @@ public struct RootView: View {
     HStack(spacing: 0) {
       TextField(store.page == .work ? "티켓, 담당자, MR 검색" : "알림, 문서, 프로젝트 검색", text: $store.query)
         .textFieldStyle(.plain).focused($searchFocused).padding(.leading, 9).padding(.vertical, 8).accessibilityLabel("검색어")
-      Button { store.query = ""; searchFocused = true } label: { AppIcon(name: "close", size: 12) }
-        .buttonStyle(AppButtonStyle(.icon)).opacity(store.query.isEmpty ? 0 : 1)
-        .disabled(store.query.isEmpty).accessibilityLabel("검색어 지우기")
+      Button {
+        // The field editor owns marked text before SwiftUI receives the query.
+        if searchFocused, let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor {
+          editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        store.query = ""
+        searchFocused = true
+      } label: { AppIcon(name: "close", size: 12) }
+        .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("검색어 지우기")
     }.background(AppTheme.surface).cornerRadius(5)
       .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(AppTheme.lineStrong, lineWidth: 1))
       .padding(.horizontal, 12).padding(.vertical, 8)
