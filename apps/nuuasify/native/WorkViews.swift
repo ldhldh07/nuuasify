@@ -124,22 +124,35 @@ private struct WorkGroupView: View {
   let nodes: [WorkPresentationNode]
   let count: Int
   let isFirst: Bool
+  private var isExpanded: Bool { !store.collapsedWorkGroupIDs.contains(group.id) }
   var body: some View {
     VStack(spacing: 0) {
-      HStack {
-        Text(group.title).font(.system(size: 12, weight: .semibold))
-        Spacer()
-        Text("\(count)").font(.system(size: 10, weight: .semibold))
-          .frame(minWidth: 22).frame(height: 20).background(group.color.opacity(0.07)).cornerRadius(
-            4)
-      }.foregroundColor(group.color).padding(.horizontal, 11).padding(.vertical, 9)
-        .background(group.color.opacity(0.08)).cornerRadius(6)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(group.color.opacity(0.22), lineWidth: 1))
-      ForEach(nodes) { node in
-        WorkCardView(
-          store: store, scrollPosition: scrollPosition, card: node.card,
-          nestedChildren: node.children
-        ).padding(.top, 9)
+      Button {
+        store.toggleWorkGroup(group.id)
+      } label: {
+        HStack(spacing: 7) {
+          AppIcon(name: "chevron", size: 12)
+            .rotationEffect(.degrees(isExpanded ? 90 : 0)).accessibilityHidden(true)
+          Text(group.title).font(.system(size: 12, weight: .semibold))
+          Spacer()
+          Text("\(count)").font(.system(size: 10, weight: .semibold))
+            .frame(minWidth: 22).frame(height: 20).background(group.color.opacity(0.07))
+            .cornerRadius(4)
+        }.foregroundColor(group.color).padding(.horizontal, 11).padding(.vertical, 9)
+          .background(group.color.opacity(0.08)).cornerRadius(6)
+          .overlay(RoundedRectangle(cornerRadius: 6).stroke(group.color.opacity(0.22), lineWidth: 1))
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel(group.title)
+        .accessibilityValue("\(count)개, \(isExpanded ? "펼쳐짐" : "접힘")")
+        .accessibilityHint(isExpanded ? "이 분류의 티켓 접기" : "이 분류의 티켓 펼치기")
+        .accessibilityIdentifier("work-group-" + group.id)
+      if isExpanded {
+        ForEach(nodes) { node in
+          WorkCardView(
+            store: store, scrollPosition: scrollPosition, card: node.card,
+            nestedChildren: node.children
+          ).padding(.top, 9)
+        }
       }
     }.padding(.top, isFirst ? 14 : 16)
       .overlay(alignment: .top) {

@@ -88,6 +88,37 @@ private actor ControlledReads {
       precondition(condition, message)
       checked += 1
     }
+    let disclosureRequests = Requests()
+    let disclosureStore = AppStore(
+      request: { try await disclosureRequests.request($0, $1) }, openURL: { _, _ in })
+    expect(disclosureStore.collapsedWorkGroupIDs.isEmpty, "work groups start expanded")
+    disclosureStore.toggleWorkGroup("in-progress")
+    expect(disclosureStore.collapsedWorkGroupIDs == ["in-progress"],
+      "closing one work group leaves other groups expanded")
+    disclosureStore.toggleWorkGroup("backlog")
+    expect(disclosureStore.collapsedWorkGroupIDs == ["in-progress", "backlog"],
+      "multiple work groups can be collapsed independently")
+    disclosureStore.toggleWorkGroup("in-progress")
+    expect(disclosureStore.collapsedWorkGroupIDs == ["backlog"],
+      "reopening a work group preserves the other group's choice")
+    expect(await disclosureRequests.calls.isEmpty,
+      "work disclosures are presentation state and never invoke the service")
+    disclosureStore.selectPage(.accounts)
+    disclosureStore.selectPage(.work)
+    await disclosureStore.refreshWork()
+    disclosureStore.receive(frame: value(#"{"event":"work-changed","value":{"loaded":true,"accounts":[]}}"#))
+    await Task.yield()
+    expect(disclosureStore.collapsedWorkGroupIDs == ["backlog"],
+      "page navigation, refresh and work events preserve work disclosures")
+    disclosureStore.workMode = "tickets"
+    disclosureStore.query = "합성 검색"
+    disclosureStore.workMode = "mine"
+    disclosureStore.query = ""
+    expect(disclosureStore.collapsedWorkGroupIDs == ["backlog"],
+      "view and search changes preserve the selected work disclosures")
+    let newSession = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
+    expect(newSession.collapsedWorkGroupIDs.isEmpty,
+      "a new app session starts expanded without persisting settings")
     let presentation = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
     func showInbox(accounts: String, notifications: String = "[]", online: Bool = true) {
       presentation.receive(frame: value("""

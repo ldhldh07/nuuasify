@@ -243,6 +243,7 @@ struct CommentRuleDraft: Identifiable {
   @Published var work: JSONValue = .null
   @Published var board: JSONValue = .null
   @Published var workMode = "mine"
+  @Published private(set) var collapsedWorkGroupIDs: Set<String> = []
   @Published var contexts: [String: JSONValue] = [:]
   var expandedContextIDs: Set<String> = []
   @Published var contextErrors: [String: String] = [:]
@@ -444,6 +445,11 @@ struct CommentRuleDraft: Identifiable {
     do { return try await request(method, input.map { [$0] } ?? []) } catch {
       self.error = error.localizedDescription
       return nil
+    }
+  }
+  func toggleWorkGroup(_ groupID: String) {
+    if !collapsedWorkGroupIDs.insert(groupID).inserted {
+      collapsedWorkGroupIDs.remove(groupID)
     }
   }
   func selectPage(_ next: AppPage) {

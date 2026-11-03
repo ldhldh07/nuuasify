@@ -59,6 +59,9 @@ async function main() {
       ["read", { accountId: "sample-atlassian", ids: ["sample-comment"], read: true }],
       ["work", true], ["workboard", { mode: "mine", query: "" }],
       ["native-select", "work"], ["native-capture"],
+      ["native-work-group", "in-progress"], ["native-capture"],
+      ["native-select", "accounts"], ["native-select", "work"], ["native-capture"],
+      ["native-work-group", "in-progress"], ["native-capture"],
       ["full-context", { key: "DEMO-1", site: "team.atlassian.net" }],
       ["comment-rules-preview", { rules, text: "예시 작성자 mentioned this issue in a commit of Sample / App on branch fix/DEMO-1:\n\nfix(app): 합성 커밋을 확인한다" }],
       ["native-attempt", { method: "comment-rules-preview", args: [{ rules: [{ ...rules[0], pattern: "[" }], text: "합성 입력" }] }],
@@ -129,6 +132,8 @@ async function main() {
     assert.ok(Array.isArray(context.timeline.items));
     assert.ok(JSON.stringify(report.actions.find(action => action.method === "comment-rules-preview").result).includes("예시 작성자님이 커밋에서"));
     assert.equal(JSON.stringify(report).includes("synthetic-only-token"), false);
+    const disclosures = report.actions.filter(action => action.method === "native-work-group");
+    assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const screenshots = report.actions.filter(action => action.capture).map(action => action.capture);
     for (const name of [...screenshots, "window.png"]) {
       const data = await fs.readFile(path.join(output, name));
