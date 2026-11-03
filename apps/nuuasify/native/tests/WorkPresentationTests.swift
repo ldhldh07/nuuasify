@@ -206,6 +206,40 @@ private func nodeIDs(_ nodes: [WorkPresentationNode]) -> [String] {
     expect(timelineDay("2026-11-02T02:00:00.125Z") == timelineDay("2026-11-02T11:00:00.125+09:00")
       && timelineTime("2026-11-02T02:00:00.125Z") == timelineTime("2026-11-02T11:00:00.125+09:00"),
       "timeline formatting preserves fractional timestamp and timezone identity")
+    expect(list(error: "연결 실패").emptyTitle == "업무를 확인하지 못했어요"
+      && list(error: "연결 실패").emptyDescription == "위의 연결 안내를 확인해 주세요.",
+      "work errors remain distinct from an empty successful result")
+    let unavailableWork = list(.object(["online": .bool(false), "accounts": .array([
+      .object(["provider": .string("gitlab"), "error": .string("접속 실패"), "nextRetryAt": .number(1)]),
+      .object(["commentsUnavailable": .bool(true)]), .object(["commentsUnavailable": .bool(true)]),
+    ])]))
+    expect(unavailableWork.errors == ["GitLab 업무, 접속 실패 잠시 후 자동으로 다시 확인해요."]
+      && unavailableWork.warnings.count == 2 && unavailableWork.emptyTitle == "업무를 확인하지 못했어요",
+      "offline cached-work warning, retry guidance and deduplicated comment warning retain original meaning")
+    expect(list(error: "실패").hidesUncachedCounts
+      && !list(.object(["accounts": .array([.object(["lastSyncAt": .number(1)])])]), error: "실패").hidesUncachedCounts,
+      "failed initial work does not imply zero counts while existing cached counts remain")
+    let event = JSONValue.object(["kind": .string("mr-created"), "timestamp": .string("2026-10-20T09:00:00Z")])
+    let fallbackCard = WorkCard(raw: .object(["key": .null, "timeline": .object(["items": .array([event])])]))
+    func activity(_ context: JSONValue = .null, error: String? = nil, loading: Bool = false) -> WorkActivityPresentation {
+      WorkActivityPresentation(card: fallbackCard, context: context, error: error, isLoading: loading)
+    }
+    expect(activity().events == [event], "standalone MR source milestones remain available without detail request")
+    expect(activity(loading: true).events.isEmpty && activity(loading: true).isInitialLoading,
+      "first detail loading replaces fallback history")
+    let cachedHistory = JSONValue.object(["timeline": .object(["items": .array([event])])])
+    expect(activity(cachedHistory, loading: true).events == [event]
+      && !activity(cachedHistory, loading: true).isInitialLoading,
+      "refresh retains cached history without initial loading skeleton")
+    expect(activity(cachedHistory, error: "실패").errorText == "실패 이전 활동을 표시합니다."
+      && activity(cachedHistory, error: "실패").refreshLabel == "다시 확인",
+      "failed refresh retains history with retry and stale guidance")
+    let incompleteHistory = JSONValue.object(["partial": .bool(true), "changes": .object(["unavailable": .bool(true)]),
+      "timeline": .object(["items": .array([]), "truncated": .bool(true), "undated": .number(2)])])
+    expect(activity(incompleteHistory).warnings == ["상태 변경 이력을 가져오지 못했어요.", "최근 활동 일부를 표시하고 있어요.", "시각이 없는 활동은 제외했어요."],
+      "specific timeline limitations remain distinguishable instead of one generic warning")
+    expect(activity(.object(["partial": .bool(true)])).warnings == ["일부 서비스의 활동을 확인하지 못했어요."],
+      "generic partial warning is used only without a specific source warning")
     print("Swift work presentation tests passed: \(checked)")
   }
 }

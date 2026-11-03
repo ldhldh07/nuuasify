@@ -1,6 +1,25 @@
 import Combine
 import Foundation
 
+enum CommentRuleSection: Hashable {
+  case card(UUID), display(UUID), advanced(UUID), help, defaults
+  var draftID: UUID? {
+    switch self {
+    case .card(let id), .display(let id), .advanced(let id): return id
+    case .help, .defaults: return nil
+    }
+  }
+}
+
+enum CommentRuleFocus: Hashable {
+  case name(UUID), summary(UUID), add
+}
+
+struct CommentRuleFocusRequest: Equatable {
+  let id = UUID()
+  let target: CommentRuleFocus
+}
+
 @MainActor final class CommentRulesStore: ObservableObject {
   private let session: NativeSession
   private let operations: NativeOperations
@@ -9,6 +28,8 @@ import Foundation
   private static let maximumRules = 20
   @Published var drafts: [CommentRuleDraft] = []
   @Published private(set) var isEditing = false
+  @Published private(set) var expandedSections: Set<CommentRuleSection> = []
+  @Published private(set) var focusRequest: CommentRuleFocusRequest?
   @Published var sample =
     "작성자 mentioned this issue in a merge request of Team / App on branch fix/example:\nDraft: fix(app): 예시 오류를 수정한다"
   @Published private(set) var preview: JSONValue?
@@ -41,28 +62,62 @@ import Foundation
   }
 
   func toggleEditor() {
+    guard !isBusy else { return }
     if isEditing { isEditing = false } else { openEditor() }
   }
 
   func addRule() {
-    guard canAddRule, !isBusy else { return }
-    drafts.append(CommentRuleDraft(.object([
-      "id": .string("rule-" + UUID().uuidString.lowercased()), "name": .string("새 규칙"),
-      "enabled": .bool(true), "pattern": .string(""),
-      "titleTemplate": .string("${actor}님이 이 티켓을 언급했습니다"),
-    ])))
+    guard canAddRule, !isBusy,
+      let number = (1...Self.maximumRules).first(where: { number in
+        !drafts.contains { $0.ruleID == "rule-\(number)" }
+      }) else { return }
+    let draft = CommentRuleDraft(.object([
+      "id": .string("rule-\(number)"), "name": .string("새 규칙"),
+      "enabled": .bool(false), "pattern": .string("(?<actor>.+)"), "flags": .string("s"),
+      "titleTemplate": .string("${actor}"), "descriptionTemplate": .string(""),
+    ]))
+    drafts.append(draft)
+    expandedSections.insert(.card(draft.id))
+    focusRequest = CommentRuleFocusRequest(target: .name(draft.id))
   }
 
   func moveRule(_ id: UUID, by direction: Int) {
-    guard !isBusy, let index = drafts.firstIndex(where: { $0.id == id }),
+    guard !isBusy, [-1, 1].contains(direction), let index = drafts.firstIndex(where: { $0.id == id }),
       drafts.indices.contains(index + direction)
     else { return }
     drafts.swapAt(index, index + direction)
+    expandedSections.insert(.card(id))
+    focusRequest = CommentRuleFocusRequest(target: .summary(id))
   }
 
   func removeRule(_ id: UUID) {
-    guard !isBusy else { return }
-    drafts.removeAll { $0.id == id }
+    guard !isBusy, let index = drafts.firstIndex(where: { $0.id == id }) else { return }
+    drafts.remove(at: index)
+    expandedSections = expandedSections.filter { $0.draftID != id }
+    if drafts.isEmpty {
+      focusRequest = CommentRuleFocusRequest(target: .add)
+    } else {
+      let nextID = drafts[min(index, drafts.count - 1)].id
+      expandedSections.insert(.card(nextID))
+      focusRequest = CommentRuleFocusRequest(target: .summary(nextID))
+    }
+  }
+
+  func isExpanded(_ section: CommentRuleSection) -> Bool { expandedSections.contains(section) }
+
+  func setExpanded(_ expanded: Bool, for section: CommentRuleSection) {
+    guard !isBusy, section.draftID.map({ id in drafts.contains { $0.id == id } }) ?? true else { return }
+    if expanded { expandedSections.insert(section) } else { expandedSections.remove(section) }
+  }
+
+  func consumeFocusRequest(_ id: UUID) {
+    if focusRequest?.id == id { focusRequest = nil }
+  }
+
+  private func replaceDrafts(_ values: [JSONValue]) {
+    drafts = values.map(CommentRuleDraft.init)
+    expandedSections = []
+    focusRequest = nil
   }
 
   @discardableResult func saveRules() async -> Bool {
@@ -84,7 +139,7 @@ import Foundation
 
   func resetDrafts() async {
     if let defaults = await operations.perform("default-comment-rules") {
-      drafts = defaults.array.map(CommentRuleDraft.init)
+      replaceDrafts(defaults.array)
       hasPreview = false
       status = "기본 규칙을 불러왔어요. 적용하려면 저장하세요."
     }
@@ -92,7 +147,7 @@ import Foundation
 
   func discardDrafts() {
     guard !isBusy else { return }
-    drafts = savedRules.map(CommentRuleDraft.init)
+    replaceDrafts(savedRules)
     hasPreview = false
     status = "편집 내용을 취소했어요."
   }

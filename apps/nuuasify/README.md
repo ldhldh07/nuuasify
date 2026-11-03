@@ -21,6 +21,7 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 | 개발, 구조, 검증 | [개발과 검증](#개발과-검증) |
 | Electron에서 Tauri와 Rust로 전환한 과정과 검증 범위 | [마이그레이션 기록](docs/tauri-migration.md) |
 | Rust 코어와 SwiftUI/AppKit 병렬 빌드, 상태/수명과 성능 비교 | [Swift 네이티브 전환 기록](docs/swift-native-migration.md) |
+| 이전 기능 이관 누락, 원인과 실제 상호작용 대조 | [마이그레이션 기능 감사](docs/migration-parity-audit.md) |
 | 기존 Tauri 디자인을 유지하는 Swift 화면과 합성 비교 | [Swift UI 동등성 기록](docs/native-ui-parity.md) |
 | Electron, Tauri, Swift 세 버전의 동일 조건 용량/메모리와 규칙 캐시 | [세 런타임 비교](docs/runtime-comparison.md) |
 
@@ -38,9 +39,9 @@ Jira, Confluence, GitLab의 알림, 내 업무와 리뷰 요청을 확인하는 
 
 ## 설치와 업데이트
 
-앱은 Tauri 2의 Rust 호스트와 macOS WKWebView로 실행합니다. 계정 저장, Jira/GitLab 동기화, 규칙 엔진과 CLI는 Rust 실행 파일에 포함됩니다. 웹 UI는 기존 JavaScript를 유지하며 배포 앱에는 Node.js나 Chromium/Electron 런타임을 포함하지 않습니다.
+현재 설치해 검증하는 앱은 SwiftUI/AppKit 화면과 Rust 코어입니다. 계정 저장, Jira/GitLab 동기화, 규칙 엔진과 CLI는 Rust 코어를 공유하며 Node.js나 Chromium/Electron 런타임을 포함하지 않습니다. 네이티브 앱은 `npm run pack:native`로 `native/build/nuuasify.app`에 빌드합니다. 기존 Tauri/WKWebView 실행과 아래 `npm start`, `pack:local`은 비교와 호환성 검증용으로 함께 유지합니다. 이관 범위와 한계는 [Swift 전환 기록](docs/swift-native-migration.md)과 [기능 감사](docs/migration-parity-audit.md)를 참고하세요.
 
-개발에는 macOS Command Line Tools, Rust/Cargo, Node.js 22가 필요합니다. 설정상 최소 macOS 버전은 12.0이며 화면은 Safari 16.4 이상에 해당하는 WebKit 업데이트가 필요합니다. Tauri가 운영체제의 WebView를 사용하므로 macOS와 Safari 업데이트를 적용해야 합니다. 구형 macOS 실기기는 별도로 검증하지 않았습니다. 설치 사용자는 개발 도구가 필요 없습니다. JavaScript 패키지와 Rust 의존성은 각각 `package-lock.json`, `src-tauri/Cargo.lock`으로 고정합니다.
+개발에는 macOS Command Line Tools, Rust/Cargo, Node.js 22가 필요합니다. 설정상 최소 macOS 버전은 12.0입니다. 비교용 Tauri 빌드는 운영체제의 WebView를 사용하므로 Safari 16.4 이상에 해당하는 WebKit 업데이트가 필요합니다. SwiftUI/AppKit 앱은 웹 화면을 사용하지 않습니다. 구형 macOS 실기기는 별도로 검증하지 않았습니다. 설치 사용자는 개발 도구가 필요 없습니다. JavaScript 패키지와 Rust 의존성은 각각 `package-lock.json`, `src-tauri/Cargo.lock`으로 고정합니다.
 
 ### 개발 실행
 

@@ -101,6 +101,7 @@ impl Runtime {
             } else {
                 Providers::new()?
             };
+            let providers = providers.with_diagnostics(directory.join("logs"));
             let arrivals = Arc::new(Mutex::new(Arrivals::default()));
             let tracker = arrivals.clone();
             let emit_callback = callback.clone();
@@ -251,12 +252,16 @@ impl Runtime {
                 {
                     return Err("업무 필터를 확인해 주세요.".into());
                 }
-                Ok(workboard::build(
-                    &self.service.work_snapshot(),
-                    &workboard::list(&self.service.snapshot()["notifications"]),
-                    mode,
-                    query,
-                ))
+                let notifications =
+                    workboard_notifications(&self.service.snapshot(), input.get("readOverrides"))?;
+                let mut board =
+                    workboard::build(&self.service.work_snapshot(), &notifications, mode, query);
+                if let Some(cards) = board["cards"].as_array_mut() {
+                    for card in cards {
+                        card["timeline"] = workboard::timeline(card, &Value::Null);
+                    }
+                }
+                Ok(board)
             }
             "default-comment-rules" => Ok(rules::default_rules()),
             "comment-rules-preview" => {
@@ -371,6 +376,55 @@ impl Runtime {
             let _ = sender.send(Err("앱이 종료 중이에요.".into()));
         }
     }
+}
+
+// Read intent is a request-local presentation overlay. It must never mutate
+// the service cache or call providers while a read waits behind a refresh.
+fn workboard_notifications(
+    snapshot: &Value,
+    overrides: Option<&Value>,
+) -> Result<Vec<Value>, String> {
+    let mut notifications = workboard::list(&snapshot["notifications"]);
+    let Some(overrides) = overrides else {
+        return Ok(notifications);
+    };
+    let invalid = "업무 읽음 상태를 확인해 주세요.";
+    let overrides = overrides
+        .as_array()
+        .filter(|values| values.len() <= 10_000)
+        .ok_or(invalid)?;
+    let accounts = workboard::list(&snapshot["accounts"]);
+    let mut reads = HashMap::new();
+    for value in overrides {
+        let fields = value.as_object().ok_or(invalid)?;
+        let account = value["accountId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 1024)
+            .ok_or(invalid)?;
+        let valid_id = match &value["id"] {
+            Value::String(id) => !id.is_empty() && id.len() <= 1024,
+            Value::Number(id) => id.is_i64() || id.is_u64(),
+            _ => false,
+        };
+        if fields.len() != 3 || !valid_id || !accounts.iter().any(|item| item["id"] == account) {
+            return Err(invalid.into());
+        }
+        let read = value["read"].as_bool().ok_or(invalid)?;
+        reads.insert((account.to_owned(), value["id"].to_string()), read);
+    }
+    for notification in &mut notifications {
+        let key = (
+            notification["accountId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            notification["id"].to_string(),
+        );
+        if let Some(read) = reads.get(&key) {
+            notification["read"] = json!(read);
+        }
+    }
+    Ok(notifications)
 }
 impl Drop for Runtime {
     fn drop(&mut self) {

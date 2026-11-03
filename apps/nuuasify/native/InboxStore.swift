@@ -2,12 +2,6 @@ import Foundation
 import SwiftUI
 
 @MainActor final class InboxStore: ObservableObject {
-  private struct ReadIntent {
-    let sequence: Int
-    let isRead: Bool
-    var startedAtRevision: Int?
-    var requestSucceeded = false
-  }
   private let session: NativeSession
   private let navigation: NativeNavigation
   private let operations: NativeOperations
@@ -22,7 +16,12 @@ import SwiftUI
   private var readQueue: Task<Void, Never>?
   private var readSequence = 0
   private var activeReadSequences: Set<Int> = []
-  @Published private var pendingReads: [String: ReadIntent] = [:]
+  @Published private(set) var isMarkingAllRead = false
+  private var markAllSequence = 0
+  private var pendingReads: [String: NativeSession.ReadIntent] {
+    get { session.pendingReads }
+    set { session.setPendingReads(newValue) }
+  }
   init(session: NativeSession, navigation: NativeNavigation, operations: NativeOperations) {
     self.session = session
     self.navigation = navigation
@@ -46,13 +45,7 @@ import SwiftUI
     account.raw["loadingOlder"].bool || operations.busy.contains("older-" + account.id)
   }
   var notifications: [InboxNotification] {
-    session.displayedSnapshot["notifications"].array.map { raw in
-      let item = InboxNotification(raw: raw)
-      guard !isDemo, let intent = pendingReads[item.id] else { return item }
-      var projection = raw.object
-      projection["read"] = .bool(intent.isRead)
-      return InboxNotification(raw: .object(projection))
-    }
+    session.displayedSnapshot["notifications"].array.map(InboxNotification.init)
   }
   var unreadCount: Int { notifications.filter { !$0.isRead }.count }
   var isInitialInboxLoading: Bool {
@@ -111,7 +104,7 @@ import SwiftUI
     readSequence += 1
     let sequence = readSequence
     var intents = pendingReads
-    for item in items { intents[item.id] = ReadIntent(sequence: sequence, isRead: read) }
+    for item in items { intents[item.id] = NativeSession.ReadIntent(sequence: sequence, isRead: read) }
     pendingReads = intents
     activeReadSequences.insert(sequence)
     operations.busy.insert("read")
@@ -217,6 +210,8 @@ import SwiftUI
 
   func snapshotChanged(accountsChanged: Bool) {
     if accountsChanged {
+      markAllSequence += 1
+      isMarkingAllRead = false
       pendingReads = [:]
       activeReadSequences = []
       operations.busy.remove("read")
@@ -242,7 +237,16 @@ import SwiftUI
     if selected { selectedProducts.insert(product) } else { selectedProducts.remove(product) }
   }
   func resetProducts() { selectedProducts = []; product = "all" }
-  func markAllRead() async { await markRead(notifications.filter { !$0.isRead }, read: true) }
+  func markAllRead() async {
+    guard !isMarkingAllRead else { return }
+    let unread = notifications.filter { !$0.isRead }
+    guard !unread.isEmpty else { return }
+    markAllSequence += 1
+    let sequence = markAllSequence
+    isMarkingAllRead = true
+    defer { if sequence == markAllSequence { isMarkingAllRead = false } }
+    await markRead(unread, read: true)
+  }
   func loadOlder(_ account: ConnectedAccount) async {
     _ = await operations.perform("older-notifications", .string(account.id), key: "older-" + account.id)
   }

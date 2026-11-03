@@ -1,6 +1,10 @@
 import Combine
 import Foundation
 
+extension Notification.Name {
+  static let nativePresentation = Notification.Name("nuuasify.presentation")
+}
+
 // Composition, navigation and ordered event routing are the app-level concerns.
 @MainActor public final class AppStore: ObservableObject {
   public typealias Request = NativeRequest
@@ -42,6 +46,7 @@ import Foundation
     set {
       guard newValue != navigation.query else { return }
       navigation.query = newValue
+      inbox.focusedNotificationID = nil
       if page == .work && !session.isDemo { Task { await work.loadBoard() } }
     }
   }
@@ -99,7 +104,7 @@ import Foundation
     guard !session.isDemo else { return }
     Task {
       _ = try? await operations.request("inbox-selected", [.bool(next == .inbox)])
-      if next == .work { await work.refreshWork() }
+      if next == .work { await work.loadForDisplay() }
     }
   }
 
@@ -131,7 +136,12 @@ import Foundation
 
   func refresh() async {
     guard !session.isDemo else { operations.message = "데모에서는 자동으로 샘플을 갱신하지 않아요."; return }
-    if page == .work { await work.refreshWork() } else { _ = await operations.perform("refresh") }
+    if page == .work { await work.refreshWork(); return }
+    guard !session.accounts.isEmpty else {
+      NotificationCenter.default.post(name: .nativePresentation, object: "account-dialog")
+      return
+    }
+    _ = await operations.perform("refresh")
   }
 
   func retryAccount(_ account: ConnectedAccount) async {

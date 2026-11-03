@@ -4,11 +4,13 @@ struct NativeTrayPresentation {
   let unreadCount: Int
   let showsCount: Bool
   let hasErrors: Bool
+  let hasAccounts: Bool
   let online: Bool
 
   init(_ snapshot: JSONValue) {
     unreadCount = snapshot["notifications"].array.filter { !$0["read"].bool }.count
     showsCount = snapshot["settings"]["showUnreadCount"].bool
+    hasAccounts = !snapshot["accounts"].array.isEmpty
     hasErrors = snapshot["accounts"].array.contains { !$0["error"].string.isEmpty }
     online = snapshot["online"].bool
   }
@@ -19,7 +21,11 @@ struct NativeTrayPresentation {
     return "tray-badges/" + badge
   }
   var title: String { hasErrors ? "!" : "" }
-  var status: String { !online ? "오프라인" : (hasErrors ? "연결 확인 필요" : "\(unreadCount)개 읽지 않음") }
+  var status: String {
+    if !online { return "오프라인" }
+    if hasErrors { return "연결 확인 필요" }
+    return hasAccounts ? "\(unreadCount)개 읽지 않음" : "계정을 연결해 주세요"
+  }
   var tooltip: String { "nuuasify, " + status }
 }
 

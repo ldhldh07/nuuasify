@@ -10,9 +10,12 @@ use std::{
     time::Duration,
 };
 
+#[path = "provider_diagnostics.rs"]
+mod diagnostics;
 #[path = "work_provider.rs"]
 mod work_provider;
 use crate::notification_model as model;
+use diagnostics::{graphql_diagnostic, ProviderDiagnostics};
 
 const COMPANY: &str = "nuuainc.atlassian.net";
 const API: &str = "https://api.atlassian.com";
@@ -199,6 +202,7 @@ pub struct Providers {
     comment_owners: Mutex<HashSet<String>>,
     histories: Mutex<DetailCache>,
     references: Mutex<HashMap<String, (u64, Value)>>,
+    diagnostics: Option<ProviderDiagnostics>,
     #[cfg(test)]
     transport: Option<TestTransport>,
     #[cfg(test)]
@@ -221,11 +225,19 @@ impl Providers {
             comment_owners: Mutex::default(),
             histories: Mutex::new(DetailCache::new(100)),
             references: Mutex::default(),
+            diagnostics: None,
             #[cfg(test)]
             transport: None,
             #[cfg(test)]
             test_clock: None,
         })
+    }
+    pub(crate) fn with_diagnostics(mut self, directory: std::path::PathBuf) -> Self {
+        self.diagnostics = Some(ProviderDiagnostics {
+            directory,
+            writer: Mutex::new(()),
+        });
+        self
     }
     fn current_time(&self) -> u64 {
         #[cfg(test)]
@@ -392,6 +404,9 @@ impl Providers {
             15000,
         )?;
         if !array(&value["errors"]).is_empty() {
+            if let Some(diagnostics) = &self.diagnostics {
+                diagnostics.record(&graphql_diagnostic(query, array(&value["errors"])));
+            }
             return Err(ProviderError::new(
                 "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
             ));
@@ -1221,6 +1236,118 @@ pub(crate) mod tests {
             "ari:cloud:platform::site/cloud"
         );
         assert!(text(&calls[1], "query").contains("markNotificationsByIdsAsUnread"));
+    }
+    #[test]
+    fn graphql_diagnostics_preserve_safe_fields_and_redact_server_text() {
+        let directory = std::env::temp_dir().join(format!(
+            "nuuasify-provider-diagnostic-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let p = provider(|_, _, _, _, _, _| Ok(json!({"errors":[{
+            "message":"private-message-token",
+            "path":["notifications", "markNotificationsByIdsAsRead"],
+            "extensions":{"statusCode":403,"errorType":"UNAUTHORIZED","classification":"DataFetchingException","code":"FORBIDDEN","body":"private-response-body"}
+        }]}))).with_diagnostics(directory.clone());
+        let error = p
+            .mark_read(&jira(), &[json!("private-notification-id")], true)
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요."
+        );
+        let written = std::fs::read_to_string(directory.join("provider-diagnostics.log")).unwrap();
+        let entry: Value = serde_json::from_str(written.trim()).unwrap();
+        assert_eq!(entry["event"], "atlassian-graphql-error");
+        assert_eq!(entry["operation"], "NuuasifyRead");
+        assert_eq!(
+            entry["errors"][0],
+            json!({"path":["notifications","markNotificationsByIdsAsRead"],"statusCode":403,"errorType":"UNAUTHORIZED","classification":"DataFetchingException","code":"FORBIDDEN"})
+        );
+        for secret in [
+            "private-",
+            "synthetic-secret",
+            "synthetic@example.com",
+            "team.atlassian.net",
+        ] {
+            assert!(!written.contains(secret));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(directory.join("provider-diagnostics.log"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn graphql_diagnostics_bound_and_allowlist_every_server_field() {
+        let errors = vec![
+            json!({"message":"private-message", "path":["notifications", 2, "private_path", {"token":"private-object"}], "extensions":{
+                "statusCode":"private-status", "errorType":"private_type", "classification":{"token":"private-classification"}, "code":"PRIVATE_TOKEN"
+            }});
+            8
+        ];
+        let diagnostic = graphql_diagnostic("query PrivateOperation { notifications }", &errors);
+        let encoded = diagnostic.to_string();
+        assert!(!encoded.to_ascii_lowercase().contains("private"));
+        assert_eq!(diagnostic["operation"], "unknown");
+        assert_eq!(diagnostic["errors"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            diagnostic["errors"][0]["path"],
+            json!(["notifications", 2, "[redacted]", "[redacted]"])
+        );
+        let long = vec![json!("notifications"); 1000];
+        let diagnostic = graphql_diagnostic(ME_QUERY, &[json!({"path":long})]);
+        assert_eq!(
+            diagnostic["errors"][0]["path"].as_array().unwrap().len(),
+            16
+        );
+    }
+    #[test]
+    fn graphql_diagnostic_write_failure_does_not_replace_provider_error() {
+        let path = std::env::temp_dir().join(format!(
+            "nuuasify-provider-diagnostic-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, b"not a directory").unwrap();
+        let p = provider(|_, _, _, _, _, _| Ok(json!({"errors":[{"message":"private-token"}]})))
+            .with_diagnostics(path.clone());
+        let error = p.profile(&jira()).unwrap_err();
+        assert_eq!(
+            error.message,
+            "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요."
+        );
+        assert!(error.status.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn graphql_diagnostic_rotation_bounds_log_storage() {
+        let directory = std::env::temp_dir().join(format!(
+            "nuuasify-provider-diagnostic-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let writer = ProviderDiagnostics {
+            directory: directory.clone(),
+            writer: Mutex::new(()),
+        };
+        let value = graphql_diagnostic(ME_QUERY, &[json!({"extensions":{"code":"FORBIDDEN"}})]);
+        for _ in 0..700 {
+            writer.write(&value).unwrap();
+        }
+        for name in [
+            "provider-diagnostics.log",
+            "provider-diagnostics.previous.log",
+        ] {
+            assert!(std::fs::metadata(directory.join(name)).unwrap().len() <= 64 * 1024);
+        }
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn graphql_error_bodies_and_missing_company_tenant_are_redacted() {

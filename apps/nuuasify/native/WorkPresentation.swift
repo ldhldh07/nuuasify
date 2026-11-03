@@ -26,15 +26,67 @@ struct WorkListPresentation {
     }
     return initialLoad || isRefreshing && awaitingFirstSync
   }
+  var errors: [String] {
+    let accountErrors = work["accounts"].array.compactMap { account -> String? in
+      guard !account["error"].string.isEmpty else { return nil }
+      let provider = account["provider"].string == "gitlab" ? "GitLab" : "Jira"
+      let retry = !account["nextRetryAt"].isNull && account["nextRetryAt"].string != "0"
+      return "\(provider) 업무, \(account["error"].string)" + (retry ? " 잠시 후 자동으로 다시 확인해요." : "")
+    }
+    return (error.isEmpty ? [] : [error]) + accountErrors
+  }
+  var warnings: [String] {
+    [
+      work["online"] == .bool(false) ? "오프라인이에요. 마지막으로 가져온 업무를 표시합니다." : nil,
+      work["accounts"].array.contains { $0["commentsUnavailable"].bool }
+        ? "일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요." : nil,
+    ].compactMap { $0 }
+  }
+  var hidesUncachedCounts: Bool { !error.isEmpty && !hasWorkCache }
   var emptyTitle: String {
     if !query.isEmpty { return "일치하는 업무가 없어요" }
+    if !errors.isEmpty { return "업무를 확인하지 못했어요" }
     return ["mine": "표시할 내 업무가 없어요", "reviews": "대기 중인 리뷰 요청이 없어요"][mode]
       ?? "표시할 티켓이 없어요"
   }
   var emptyDescription: String {
-    ["mine": "내 담당 업무와 미읽은 멘션이 여기에 모여요.", "reviews": "나에게 검토가 요청된 MR이 여기에 모여요."][mode]
+    if !errors.isEmpty { return "위의 연결 안내를 확인해 주세요." }
+    return ["mine": "내 담당 업무와 미읽은 멘션이 여기에 모여요.", "reviews": "나에게 검토가 요청된 MR이 여기에 모여요."][mode]
       ?? "Jira 업무와 알림의 티켓을 모아 보여드려요."
   }
+}
+
+
+// Rust supplies the same source-timestamp timeline used by the legacy presenter.
+// A failed detail refresh keeps cached history; initial loading replaces fallback.
+struct WorkActivityPresentation {
+  let card: WorkCard
+  let context: JSONValue
+  let error: String?
+  let isLoading: Bool
+
+  var isInitialLoading: Bool { isLoading && context.isNull }
+  private var timeline: JSONValue {
+    context["timeline"].isNull ? card.raw["timeline"] : context["timeline"]
+  }
+  var events: [JSONValue] { isInitialLoading ? [] : timeline["items"].array }
+  var errorText: String {
+    let message = error.flatMap { $0.isEmpty ? nil : $0 } ?? context["error"].string
+    return message + (!message.isEmpty && !context.isNull ? " 이전 활동을 표시합니다." : "")
+  }
+  var warnings: [String] {
+    guard !isInitialLoading else { return [] }
+    let source: [String?] = [
+      context["changes"]["unavailable"].bool ? "상태 변경 이력을 가져오지 못했어요." : nil,
+      context["changes"]["truncated"].bool || timeline["truncated"].bool
+        ? "최근 활동 일부를 표시하고 있어요." : nil,
+      (Int(timeline["undated"].string) ?? 0) > 0 ? "시각이 없는 활동은 제외했어요." : nil,
+    ]
+    let warnings = source.compactMap { $0 }
+    return warnings.isEmpty && context["partial"].bool
+      ? ["일부 서비스의 활동을 확인하지 못했어요."] : warnings
+  }
+  var refreshLabel: String { !errorText.isEmpty || context["partial"].bool ? "다시 확인" : "활동 새로고침" }
 }
 
 struct WorkGroupPresentation: Identifiable {

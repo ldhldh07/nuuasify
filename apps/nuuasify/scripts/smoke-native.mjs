@@ -53,12 +53,15 @@ async function main() {
     const blockedRules = rules.map(rule => ({ ...rule, actorFilter: { mode: "blocklist", names: ["예시 작성자"] } }));
     const commands = [
       ["state"], ["native-capture"],
-      ["account-retry", "sample-gitlab"], ["state"],
-      ["account-retry", "sample-gitlab"], ["native-wait", 300], ["state"], ["native-capture"],
+      ["native-press", "다시 연결"], ["native-wait-idle"], ["state"],
+      ["native-press", "다시 연결"], ["native-wait-idle"], ["state"], ["native-capture"],
       ["native-select", "accounts"], ["native-capture"],
-      ["read", { accountId: "sample-atlassian", ids: ["sample-comment"], read: true }],
+      ["native-select", "inbox"], ["native-press", "읽음으로 표시"], ["native-wait-idle"], ["native-ui-state"],
       ["work", true], ["workboard", { mode: "mine", query: "" }],
       ["native-select", "work"], ["native-capture"],
+      ["native-press", "활동 펼치기"], ["native-wait-idle"], ["native-ui-state"], ["native-capture"],
+      ["native-select", "accounts"], ["native-select", "work"], ["native-ui-state"],
+      ["native-press", "활동 접기"], ["native-ui-state"],
       ["native-work-group", "in-progress"], ["native-capture"],
       ["native-select", "accounts"], ["native-select", "work"], ["native-capture"],
       ["native-work-group", "in-progress"], ["native-capture"],
@@ -89,9 +92,17 @@ async function main() {
           url: `https://team.atlassian.net/browse/DEMO-2?focusedCommentId=${index}`,
           timestamp: new Date(Date.now() - 60000 + index * 5000).toISOString() })),
       }], ["native-capture"], ["native-presentation", "end-demo"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "scroll-sample", provider: "atlassian", name: "합성 스크롤 계정" }], online: true,
+        notifications: Array.from({ length: 30 }, (_, index) => ({ id: `scroll-${index}`, accountId: "scroll-sample",
+          product: "jira", title: `합성 스크롤 알림 ${index + 1}`, read: false,
+          url: `https://team.atlassian.net/browse/DEMO-${index + 1}`, timestamp: new Date().toISOString() })),
+      }], ["native-scroll", "bottom"], ["native-press", "맨 위로"], ["native-wait", 500], ["native-scroll"],
+      ["native-presentation", "end-demo"],
     ];
     const trayFixtures = [
       { unread: 0, showCount: true, image: "trayTemplate" },
+      { unread: 0, showCount: true, noAccounts: true, image: "trayTemplate" },
       { unread: 1, showCount: true, image: "tray-badges/1" },
       { unread: 9, showCount: true, image: "tray-badges/9" },
       { unread: 12, showCount: true, image: "tray-badges/9plus" },
@@ -99,10 +110,10 @@ async function main() {
       { unread: 12, showCount: true, error: true, image: "tray-badges/9plus" },
       { unread: 12, showCount: true, offline: true, image: "tray-badges/9plus" },
     ];
-    commands.push(...trayFixtures.map(({ unread, showCount, image, error = false, offline = false }) => [
+    commands.push(...trayFixtures.map(({ unread, showCount, image, error = false, offline = false, noAccounts = false }) => [
       "native-tray-fixture", {
         notifications: Array.from({ length: unread }, () => ({ read: false })),
-        accounts: [{ error: error ? "합성 연결 오류" : "" }], online: !offline,
+        accounts: noAccounts ? [] : [{ error: error ? "합성 연결 오류" : "" }], online: !offline,
         settings: { showUnreadCount: showCount },
         expectedImage: image,
       },
@@ -152,6 +163,20 @@ async function main() {
     assert.equal(JSON.stringify(report).includes("synthetic-only-token"), false);
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
+    const controls = report.actions.filter(action => action.method === "native-press");
+    assert.equal(controls.length, 6);
+    assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
+    const ui = report.actions.filter(action => action.method === "native-ui-state");
+    assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
+      "Actual read control must update its row while preserving unrelated unread notifications");
+    assert.equal(ui[1].expandedActivityIDs.length, 1);
+    assert.ok(ui[1].contextCount > 0, "Actual activity disclosure must load its Rust context");
+    assert.deepEqual(ui[2].expandedActivityIDs, ui[1].expandedActivityIDs, "Page teardown must preserve activity intent");
+    assert.deepEqual(ui[3].expandedActivityIDs, [], "Actual collapse control must close the activity");
+    const scroll = report.actions.filter(action => action.method === "native-scroll");
+    assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
+    assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,
+      "Actual top control must move the real native viewport to its beginning");
     const screenshots = report.actions.filter(action => action.capture).map(action => action.capture);
     const trayResults = report.actions.filter(action => action.method === "native-tray-fixture");
     assert.equal(trayResults.length, trayFixtures.length);
@@ -162,7 +187,7 @@ async function main() {
       assert.equal(action.matchesOriginal, true, "Actual selected image must match the original count/dot/overflow artwork");
       assert.equal(action.width, 24); assert.equal(action.height, 18);
       assert.equal(action.redPixels > 10, fixture.unread > 0, "Badge must retain actual red pixels");
-      assert.equal(action.tooltip, `nuuasify, ${fixture.offline ? "오프라인" : fixture.error ? "연결 확인 필요" : `${fixture.unread}개 읽지 않음`}`);
+      assert.equal(action.tooltip, `nuuasify, ${fixture.offline ? "오프라인" : fixture.error ? "연결 확인 필요" : fixture.noAccounts ? "계정을 연결해 주세요" : `${fixture.unread}개 읽지 않음`}`);
     }
     for (const name of ["trayTemplate.png", ...["dot", "1", "2", "3", "4", "5", "6", "7", "8", "9", "9plus"].map(badge => `tray-badges/${badge}.png`)]) {
       assert.deepEqual(await fs.readFile(path.join(app, "Contents/Resources", name)), await fs.readFile(path.join(root, "assets", name)), "Packaged tray assets must match Electron/Tauri originals");
@@ -177,7 +202,7 @@ async function main() {
     // Further inbox activations may legitimately refresh the recovered account.
     assert.ok(metrics.gitlabAttempts >= 3); assert.ok(metrics.contextReads >= 1); assert.equal(metrics.unexpectedNetwork, 0);
     const cipher = await checkNativeCipher(executable);
-    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
+    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");
   } catch (error) {
     failure = error;

@@ -34,8 +34,15 @@ try {
   await run(path.join(output, "account-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/WorkFlowTests.swift", "-o", path.join(output, "work-flow-tests")]);
   await run(path.join(output, "work-flow-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/NavigationParityTests.swift", "-o", path.join(output, "navigation-tests")]);
+  await run(path.join(output, "navigation-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, "native/JSONValue.swift", "native/Models.swift", "native/InboxPresentation.swift", "native/DatePresentation.swift", "native/WorkPresentation.swift", "native/tests/WorkPresentationTests.swift", "-o", path.join(output, "work-tests")]);
   await run(path.join(output, "work-tests"), []);
+  const exitSources = ["JSONValue", "Models", "InboxPresentation", "DatePresentation", "Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation"].map(name => `native/${name}.swift`);
+  await run("/usr/bin/xcrun", [...compiler, ...exitSources, "native/tests/InboxExitPresentationTests.swift", "-o", path.join(output, "inbox-exit-tests")]);
+  await run(path.join(output, "inbox-exit-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, "native/NativeWindowLifecycle.swift", "native/tests/WindowLifecycleTests.swift", "-o", path.join(output, "window-lifecycle-tests")]);
+  await run(path.join(output, "window-lifecycle-tests"), []);
   await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
   await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/JSONValue.swift", "native/CoreBridge.swift", "native/tests/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
   await run(path.join(output, "bridge-tests"), []);
@@ -47,6 +54,16 @@ try {
       "-o", path.join(output, "termination-tests"),
     ]);
     await run(path.join(output, "termination-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler, ...modelSources,
+      ...["Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation", "NotificationTitle", "Views", "WorkViews", "SettingsViews", "AccountViews"].map(name => `native/${name}.swift`),
+      "native/tests/InboxExitRenderTests.swift", "-o", path.join(output, "inbox-exit-render-tests"),
+    ]);
+    await run(path.join(output, "inbox-exit-render-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler, ...modelSources,
+      ...["Theme", "LoadingViews", "InboxScrollView", "InboxExitPresentation", "NotificationTitle", "Views", "WorkViews", "SettingsViews", "AccountViews"].map(name => `native/${name}.swift`),
+      "native/tests/SettingsRenderTests.swift", "-o", path.join(output, "settings-render-tests"),
+    ]);
+    await run(path.join(output, "settings-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler,
       "native/Theme.swift", "native/LoadingViews.swift", "native/InboxScrollView.swift", "native/tests/ScrollViewTests.swift",
       "-o", path.join(output, "scroll-tests"),

@@ -294,7 +294,7 @@ impl NativeService {
                 Ok(self.snapshot())
             }
             "refresh-on-open" => {
-                self.refresh(10_000);
+                self.refresh(0);
                 self.start_work();
                 self.refresh_work(0)
             }
@@ -2323,6 +2323,55 @@ mod tests {
         )
         .is_err());
         assert_eq!(validate_account(&json!({"provider":"atlassian","baseUrl":"https://ignored.invalid/path","token":"token","username":" sample@example.com "})).unwrap()["baseUrl"],"https://home.atlassian.com");
+    }
+    #[test]
+    fn refresh_on_open_rechecks_fresh_notifications_but_preserves_server_backoff() {
+        let notification_calls = Arc::new(AtomicU64::new(0));
+        let work_calls = Arc::new(AtomicU64::new(0));
+        let limited = Arc::new(AtomicBool::new(false));
+        let notifications = notification_calls.clone();
+        let work = work_calls.clone();
+        let rate_limit = limited.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                notifications.fetch_add(1, Ordering::SeqCst);
+                if rate_limit.load(Ordering::SeqCst) {
+                    return error("synthetic server limit", Some(429), Some(90_000));
+                }
+            }
+            if request["method"] == "work" {
+                work.fetch_add(1, Ordering::SeqCst);
+            }
+            default_response(&request)
+        });
+        f.account("gitlab");
+        for expected in 1..=2 {
+            f.service.dispatch("refresh-on-open", Value::Null).unwrap();
+            assert_eq!(notification_calls.load(Ordering::SeqCst), expected,
+                "opening again at the same clock must not reuse the ten-second feed freshness window");
+            assert_eq!(
+                work_calls.load(Ordering::SeqCst),
+                expected,
+                "each completed open also rechecks work without a freshness window"
+            );
+        }
+        limited.store(true, Ordering::SeqCst);
+        f.service.dispatch("refresh-on-open", Value::Null).unwrap();
+        assert_eq!(notification_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
+        f.service.dispatch("refresh-on-open", Value::Null).unwrap();
+        f.advance(89_999);
+        f.service.dispatch("refresh-on-open", Value::Null).unwrap();
+        assert_eq!(
+            notification_calls.load(Ordering::SeqCst),
+            3,
+            "zero freshness must not bypass Retry-After or account backoff"
+        );
+        limited.store(false, Ordering::SeqCst);
+        f.advance(1);
+        f.service.dispatch("refresh-on-open", Value::Null).unwrap();
+        assert_eq!(notification_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(f.service.snapshot()["accounts"][0]["error"], Value::Null);
     }
     #[test]
     fn refresh_coalesces_without_blocking_state_or_resurrecting_removed_accounts() {

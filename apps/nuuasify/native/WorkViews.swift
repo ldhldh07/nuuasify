@@ -21,9 +21,9 @@ struct WorkView: View {
         AppSegmentedControl(
           options: [("mine", "내 업무"), ("reviews", "리뷰 요청"), ("tickets", "전체 티켓")],
           counts: [
-            "mine": store.work.displayedBoard["mine"].string,
-            "reviews": store.work.displayedBoard["reviews"].string,
-            "tickets": store.work.displayedBoard["total"].string,
+            "mine": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["mine"].string,
+            "reviews": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["reviews"].string,
+            "tickets": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["total"].string,
           ],
           countsLoading: store.work.presentation.isCountLoading,
           selection: Binding(
@@ -33,15 +33,11 @@ struct WorkView: View {
             })
         )
         .accessibilityElement(children: .contain).accessibilityLabel("업무 보기")
-        ForEach(Array(store.work.displayedWork["accounts"].array.enumerated()), id: \.offset) {
-          _, account in
-          if !account["error"].string.isEmpty {
-            NoticeView(
-              text: "\(account["name"].string) 업무: \(account["error"].string)", isError: true)
-          }
-          if account["commentsUnavailable"].bool {
-            NoticeView(text: "일부 Jira 댓글을 읽을 권한이 없어 MR 연결을 모두 확인하지 못했어요.")
-          }
+        ForEach(store.work.presentation.errors, id: \.self) { message in
+          NoticeView(text: message, isError: true)
+        }
+        ForEach(store.work.presentation.warnings, id: \.self) { message in
+          NoticeView(text: message)
         }
         if store.work.presentation.isCountLoading && !store.work.presentation.hasWorkCache {
           LoadingSkeletonView(kind: .work)
@@ -115,13 +111,17 @@ struct WorkCardView: View {
   let scrollPosition: NativeScrollPosition
   let card: WorkCard
   var nestedChildren: [WorkPresentationNode] = []
-  @State private var expanded = false
-  @State private var referencesExpanded = false
-  @State private var childrenExpanded = false
+  @FocusState private var focusedActivityControl: String?
+  private var expanded: Bool { store.work.isActivityExpanded(card.id) }
+  private var referencesExpanded: Bool { store.work.isReferencesExpanded(card.id) }
+  private var childrenExpanded: Bool { store.work.isChildrenExpanded(card.id) }
   private var context: JSONValue { store.work.context(for: card) }
   private var contextError: String? { store.work.contextError(for: card) }
   private var isContextLoading: Bool { store.work.isLoadingContext(card) }
   private var presentation: WorkCardPresentation { WorkCardPresentation(card: card) }
+  private var activityPresentation: WorkActivityPresentation {
+    WorkActivityPresentation(card: card, context: context, error: contextError, isLoading: isContextLoading)
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ticketIdentity
@@ -190,7 +190,7 @@ struct WorkCardView: View {
         VStack(spacing: 0) {
           workDivider
           Button {
-            referencesExpanded.toggle()
+            store.work.toggleReferences(card.id)
           } label: {
             HStack {
               Text(
@@ -221,7 +221,7 @@ struct WorkCardView: View {
           }
         }.padding(.top, 8)
       }
-      if !card.key.isEmpty { activity }
+      activity
       if !nestedChildren.isEmpty {
         VStack(alignment: .leading, spacing: 0) {
           HStack(spacing: 6) {
@@ -269,7 +269,7 @@ struct WorkCardView: View {
     if presentation.isVisible {
       VStack(alignment: .leading, spacing: 0) {
         Button {
-          childrenExpanded.toggle()
+          store.work.toggleChildren(card.id)
         } label: {
           HStack(spacing: 7) {
             AppIcon(name: "work", size: 14).foregroundColor(AppTheme.muted)
@@ -349,31 +349,33 @@ struct WorkCardView: View {
         Spacer()
         if expanded {
           Text("최신순").font(.system(size: 9))
-          Button {
-            Task { await store.work.loadContext(card, refresh: true) }
-          } label: {
-            AppIcon(name: "refresh", size: 14).frame(width: 24, height: 24)
-              .overlay(RoundedRectangle(cornerRadius: 4).stroke(AppTheme.line, lineWidth: 1))
-          }.buttonStyle(.plain).disabled(isContextLoading)
-            .accessibilityLabel("활동 새로고침")
+          if !card.key.isEmpty {
+            Button {
+              Task { await store.work.loadContext(card, refresh: true) }
+            } label: {
+              RefreshIcon(isRefreshing: isContextLoading, size: 14).frame(width: 24, height: 24)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(AppTheme.line, lineWidth: 1))
+            }.buttonStyle(.plain).disabled(isContextLoading)
+              .accessibilityLabel(activityPresentation.refreshLabel)
+              .accessibilityValue(isContextLoading ? "새로고침 중" : "")
+          }
         }
-        disclosureButton
+        disclosureButton("heading")
       }.foregroundColor(AppTheme.muted).frame(minHeight: 30)
       if expanded {
         VStack(alignment: .leading, spacing: 0) {
-          if context["partial"].bool {
-            NoticeView(text: "일부 서비스의 활동을 확인하지 못했거나 최근 활동 일부를 표시하고 있어요.")
+          ForEach(activityPresentation.warnings, id: \.self) { warning in
+            NoticeView(text: warning)
           }
           if context["stale"].bool { NoticeView(text: "이전에 가져온 내용을 표시합니다.") }
-          if let failure = contextError { NoticeView(text: failure, isError: true) }
-          if !context["error"].string.isEmpty {
-            NoticeView(text: context["error"].string, isError: true)
+          if !activityPresentation.errorText.isEmpty {
+            NoticeView(text: activityPresentation.errorText, isError: true)
           }
-          if isContextLoading {
+          if activityPresentation.isInitialLoading {
             ProgressView("활동을 가져오고 있어요").controlSize(.small).font(.system(size: 10)).padding(
               .vertical, 8)
           }
-          let events = context["timeline"]["items"].array
+          let events = activityPresentation.events
           ForEach(Array(events.enumerated()), id: \.offset) { index, event in
             if index == 0
               || timelineDay(event["timestamp"].string)
@@ -385,13 +387,13 @@ struct WorkCardView: View {
             }
             ActivityRow(store: store, event: event)
           }
-          if (store.session.isDemo || !context.isNull) && events.isEmpty {
+          if !activityPresentation.isInitialLoading && events.isEmpty {
             Text("확인할 활동이 없어요.").font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(
               .vertical, 4)
           }
           HStack {
             Spacer()
-            disclosureButton
+            disclosureButton("footer")
           }.padding(.top, 8)
         }.padding(.top, 8)
       }
@@ -399,13 +401,13 @@ struct WorkCardView: View {
       position: scrollPosition, expanded: expanded,
       loading: isContextLoading
     )
-    .padding(.top, 9).onChange(of: expanded) { open in
-      store.work.setContextExpanded(card, expanded: open)
+    .padding(.top, 9).onAppear {
+      if expanded { store.work.setContextExpanded(card, expanded: true) }
     }.onDisappear { store.work.stopObservingContext(card.id) }
   }
-  private var disclosureButton: some View {
+  private func disclosureButton(_ position: String) -> some View {
     Button {
-      expanded.toggle()
+      store.work.toggleActivity(card)
     } label: {
       HStack(spacing: 5) {
         Text(expanded ? "접기" : "펼치기").font(.system(size: 10, weight: .medium))
@@ -413,6 +415,11 @@ struct WorkCardView: View {
       }.foregroundColor(AppTheme.muted).frame(minHeight: 30).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(expanded ? "활동 접기" : "활동 펼치기")
       .accessibilityValue(expanded ? "펼쳐짐" : "접힘")
+      .focused($focusedActivityControl, equals: position)
+      .onHover { hovering in if hovering { store.work.prefetchContext(card) } }
+      .onChange(of: focusedActivityControl) { focused in
+        if focused == position { store.work.prefetchContext(card) }
+      }
   }
 }
 

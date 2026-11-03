@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -5,21 +6,44 @@ import SwiftUI
   private let session: NativeSession
   private let navigation: NativeNavigation
   private let operations: NativeOperations
+  private let now: () -> Date
+  private var loadedAt: Date?
+  private var requestedWork = false
+  private var contextLoadedAt: [String: Date] = [:]
+  private var contextFailedAt: [String: Date] = [:]
   @Published private(set) var snapshot: JSONValue = .null
   @Published private(set) var board: JSONValue = .null
   @Published private(set) var mode = "mine"
+  @Published private(set) var workError = ""
   @Published private(set) var collapsedGroupIDs: Set<String> = []
+  @Published private(set) var expandedActivityIDs: Set<String> = []
+  @Published private(set) var expandedReferenceIDs: Set<String> = []
+  @Published private(set) var expandedChildrenIDs: Set<String> = []
   @Published private(set) var contexts: [String: JSONValue] = [:]
   @Published private(set) var contextErrors: [String: String] = [:]
   private var expandedContextIDs: Set<String> = []
   private var contextRecency: [String] = []
+  private var activeContextRequests = 0
+  private var contextWaiters: [CheckedContinuation<Void, Never>] = []
   private var workRevision = 0
   private var boardGeneration = 0
+  private var readObservation: AnyCancellable?
 
-  init(session: NativeSession, navigation: NativeNavigation, operations: NativeOperations) {
+  init(session: NativeSession, navigation: NativeNavigation, operations: NativeOperations,
+    now: @escaping () -> Date = Date.init) {
     self.session = session
     self.navigation = navigation
     self.operations = operations
+    self.now = now
+    readObservation = session.$readOverrides.dropFirst().sink { [weak self] _ in
+      guard let self, !self.isDemo else { return }
+      self.boardGeneration += 1
+      // The shared projection is published before assignment. Rebuild afterward
+      // through the existing Rust policy, without fetching providers again.
+      if !self.board.isNull || self.navigation.page == .work {
+        Task { @MainActor [weak self] in await self?.loadBoard() }
+      }
+    }
   }
   private var isDemo: Bool { session.isDemo }
   private var query: String { navigation.query }
@@ -32,7 +56,7 @@ import SwiftUI
   var nodes: [WorkPresentationNode] { workPresentationNodes(cards, mode: mode, query: query) }
   var presentation: WorkListPresentation {
     WorkListPresentation(work: displayedWork, mode: mode, query: query, isDemo: isDemo,
-      online: session.online, error: operations.error, refreshing: operations.busy.contains("work"))
+      online: session.online, error: workError, refreshing: operations.busy.contains("work"))
   }
   func selectMode(_ next: String) {
     guard next != mode else { return }
@@ -42,15 +66,38 @@ import SwiftUI
   func toggleGroup(_ id: String) {
     if !collapsedGroupIDs.insert(id).inserted { collapsedGroupIDs.remove(id) }
   }
+  func isActivityExpanded(_ id: String) -> Bool { expandedActivityIDs.contains(id) }
+  func isReferencesExpanded(_ id: String) -> Bool { expandedReferenceIDs.contains(id) }
+  func isChildrenExpanded(_ id: String) -> Bool { expandedChildrenIDs.contains(id) }
+  func toggleActivity(_ card: WorkCard) {
+    setContextExpanded(card, expanded: !isActivityExpanded(card.id))
+  }
+  func toggleReferences(_ id: String) {
+    if !expandedReferenceIDs.insert(id).inserted { expandedReferenceIDs.remove(id) }
+  }
+  func toggleChildren(_ id: String) {
+    if !expandedChildrenIDs.insert(id).inserted { expandedChildrenIDs.remove(id) }
+  }
   func receive(_ value: JSONValue) {
     workRevision += 1
     boardGeneration += 1
     snapshot = value
+    if requestedWork && !value["accounts"].array.contains(where: { $0["loading"].bool }) {
+      loadedAt = now()
+    }
     Task { await loadBoard() }
   }
   func snapshotChanged(accountsChanged: Bool) {
     boardGeneration += 1
     if accountsChanged {
+      loadedAt = nil
+      requestedWork = false
+      contextLoadedAt = [:]
+      contextFailedAt = [:]
+      workError = ""
+      expandedActivityIDs = []
+      expandedReferenceIDs = []
+      expandedChildrenIDs = []
       contexts = [:]
       contextErrors = [:]
       contextRecency = []
@@ -59,9 +106,11 @@ import SwiftUI
   }
   func setContextExpanded(_ card: WorkCard, expanded: Bool) {
     if expanded {
+      expandedActivityIDs.insert(card.id)
       expandedContextIDs.insert(card.id)
       Task { await loadContext(card) }
     } else {
+      expandedActivityIDs.remove(card.id)
       expandedContextIDs.remove(card.id)
     }
   }
@@ -73,15 +122,42 @@ import SwiftUI
     }
     operations.openURL(url, background)
   }
-  func refreshWork() async {
-    guard !isDemo else { return }
+  func prefetchWork() {
+    guard !isDemo, !session.connectedAccounts.isEmpty else { return }
+    Task { await loadForDisplay() }
+  }
+  func prefetchContext(_ card: WorkCard) {
+    guard !isDemo, !card.key.isEmpty else { return }
+    Task { await loadContext(card) }
+  }
+  func refreshWork() async { await loadWork(refresh: true) }
+  func loadForDisplay() async { await loadWork(refresh: false) }
+  private func loadWork(refresh: Bool) async {
+    guard !isDemo, !session.connectedAccounts.isEmpty, !operations.busy.contains("work") else { return }
+    if !refresh, let loadedAt, now().timeIntervalSince(loadedAt) < 120 { return }
+    let generation = session.accountGeneration
     let initialWorkRevision = workRevision
-    if let result = await operations.perform("work", .bool(true)) {
+    operations.busy.insert("work")
+    requestedWork = true
+    workError = ""
+    defer { operations.busy.remove("work") }
+    do {
+      let result = try await operations.request("work", [.bool(refresh)])
+      guard generation == session.accountGeneration else { return }
       if snapshot.isNull && workRevision == initialWorkRevision { snapshot = result }
+      loadedAt = now()
       await loadBoard()
-      for card in cards where expandedContextIDs.contains(card.id) {
-        await loadContext(card, refresh: true)
+      guard generation == session.accountGeneration else { return }
+      if refresh {
+        for card in cards where expandedContextIDs.contains(card.id) {
+          Task {
+            guard generation == session.accountGeneration else { return }
+            await loadContext(card, refresh: true)
+          }
+        }
       }
+    } catch {
+      if generation == session.accountGeneration { workError = error.localizedDescription }
     }
   }
   func loadBoard() async {
@@ -90,13 +166,11 @@ import SwiftUI
     let generation = boardGeneration
     do {
       let result = try await operations.request(
-        "workboard", [.object(["mode": .string(mode), "query": .string(query)])])
+        "workboard", [.object(["mode": .string(mode), "query": .string(query),
+          "readOverrides": .array(session.workboardReadOverrides)])])
       if generation == boardGeneration {
         board = result
         let visibleIDs = Set(result["cards"].array.map { $0["id"].string })
-        contexts = contexts.filter { visibleIDs.contains($0.key) }
-        contextErrors = contextErrors.filter { visibleIDs.contains($0.key) }
-        contextRecency.removeAll { !visibleIDs.contains($0) }
         expandedContextIDs.formIntersection(visibleIDs)
       }
     } catch { if generation == boardGeneration { operations.error = error.localizedDescription } }
@@ -106,10 +180,17 @@ import SwiftUI
     guard !card.key.isEmpty else { return }
     let operation = "context-" + card.id
     guard !operations.busy.contains(operation) else { return }
+    if !refresh {
+      if let loaded = contextLoadedAt[card.id], now().timeIntervalSince(loaded) < 120 { return }
+      if let failed = contextFailedAt[card.id], now().timeIntervalSince(failed) < 10 { return }
+    }
     operations.busy.insert(operation)
     contextErrors[card.id] = nil
     defer { operations.busy.remove(operation) }
     let generation = session.accountGeneration
+    await reserveContextSlot()
+    defer { releaseContextSlot() }
+    guard generation == session.accountGeneration, !isDemo, !Task.isCancelled else { return }
     do {
       let result = try await operations.request(
         "full-context",
@@ -121,14 +202,28 @@ import SwiftUI
         ])
       if generation == session.accountGeneration {
         contexts[card.id] = result
+        contextLoadedAt[card.id] = now()
+        contextFailedAt[card.id] = nil
         retainRecentContext(card.id)
       }
     } catch {
       if generation == session.accountGeneration {
         contextErrors[card.id] = error.localizedDescription
+        contextFailedAt[card.id] = now()
         retainRecentContext(card.id)
       }
     }
+  }
+  private func reserveContextSlot() async {
+    if activeContextRequests < 4 {
+      activeContextRequests += 1
+      return
+    }
+    await withCheckedContinuation { contextWaiters.append($0) }
+  }
+  private func releaseContextSlot() {
+    if contextWaiters.isEmpty { activeContextRequests -= 1 }
+    else { contextWaiters.removeFirst().resume() }
   }
   private func retainRecentContext(_ id: String) {
     contextRecency.removeAll { $0 == id }
@@ -137,6 +232,8 @@ import SwiftUI
       let oldest = contextRecency.removeFirst()
       contexts[oldest] = nil
       contextErrors[oldest] = nil
+      contextLoadedAt[oldest] = nil
+      contextFailedAt[oldest] = nil
     }
   }
   private func contextAccountID(_ card: WorkCard) -> JSONValue {

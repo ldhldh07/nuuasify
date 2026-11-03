@@ -178,13 +178,17 @@ private struct NativeScrollObserver: NSViewRepresentable {
     private var restoring = false
     private var liveScrolling = false
     private var restoreAttempts = 0
+    private var scrollAnimation: Task<Void, Never>?
 
     init(position: NativeScrollPosition, revision: Int) {
       self.position = position
       self.revision = revision
       super.init()
     }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+      scrollAnimation?.cancel()
+      NotificationCenter.default.removeObserver(self)
+    }
 
     func update(position: NativeScrollPosition, revision: Int) {
       if self.position !== position {
@@ -222,9 +226,13 @@ private struct NativeScrollObserver: NSViewRepresentable {
       center.addObserver(
         self, selector: #selector(liveScrollEnded), name: NSScrollView.didEndLiveScrollNotification,
         object: scroll)
+      center.addObserver(
+        self, selector: #selector(applicationWillTerminate),
+        name: NSApplication.willTerminateNotification, object: NSApplication.shared)
       requestRestoration(position.offset)
     }
     func disconnect() {
+      cancelScrollAnimation()
       if position.driver === self {
         if restoreOffset == nil && !restoring { recordCurrentPosition() }
         position.driver = nil
@@ -237,6 +245,7 @@ private struct NativeScrollObserver: NSViewRepresentable {
       liveScrolling = false
     }
     private func requestRestoration(_ offset: CGFloat) {
+      cancelScrollAnimation()
       restoreOffset = offset
       restoreAttempts = 0
       scheduleRestoration()
@@ -280,7 +289,11 @@ private struct NativeScrollObserver: NSViewRepresentable {
         recordCurrentPosition()
       }
     }
+    @objc private func applicationWillTerminate(_ notification: Notification) {
+      cancelScrollAnimation()
+    }
     @objc private func liveScrollStarted(_ notification: Notification) {
+      cancelScrollAnimation()
       liveScrolling = true
       restoreOffset = nil
     }
@@ -303,7 +316,12 @@ private struct NativeScrollObserver: NSViewRepresentable {
       setOffset(offset, animated: animated)
       if focus, let scroll = scrollView { scroll.window?.makeFirstResponder(scroll) }
     }
+    private func cancelScrollAnimation() {
+      scrollAnimation?.cancel()
+      scrollAnimation = nil
+    }
     private func setOffset(_ offset: CGFloat, animated: Bool) {
+      cancelScrollAnimation()
       guard let scroll = scrollView, let document = scroll.documentView else { return }
       let clip = scroll.contentView
       let maximum = max(0, document.bounds.height - clip.bounds.height)
@@ -314,12 +332,24 @@ private struct NativeScrollObserver: NSViewRepresentable {
       let point = clip.convert(NSPoint(x: document.bounds.minX, y: documentY), from: document)
       let target = NSPoint(x: clip.bounds.origin.x, y: point.y)
       if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.18
-          clip.animator().setBoundsOrigin(target)
-        } completionHandler: { [weak scroll, weak clip] in
-          guard let scroll = scroll, let clip = clip else { return }
-          scroll.reflectScrolledClipView(clip)
+        let origin = clip.bounds.origin
+        let started = ProcessInfo.processInfo.systemUptime
+        // NSClipView's animator can leave both bounds and completion unchanged.
+        // Own the short animation so new commands and live scrolling can cancel it.
+        scrollAnimation = Task { @MainActor [weak scroll, weak clip] in
+          while !Task.isCancelled {
+            guard let scroll = scroll, let clip = clip else { return }
+            let progress = min(1, (ProcessInfo.processInfo.systemUptime - started) / 0.18)
+            let remaining = 1 - progress
+            let eased = 1 - remaining * remaining * remaining
+            clip.scroll(to: NSPoint(
+              x: origin.x + (target.x - origin.x) * eased,
+              y: origin.y + (target.y - origin.y) * eased))
+            scroll.reflectScrolledClipView(clip)
+            if progress >= 1 { return }
+            do { try await Task.sleep(nanoseconds: 16_666_667) }
+            catch { return }
+          }
         }
       } else {
         clip.scroll(to: target)

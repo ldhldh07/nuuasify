@@ -299,6 +299,10 @@ private actor ControlledReads {
         && optimisticStore.operations.busy.contains("read"),
       "read intent immediately updates the inbox and disables repeated mark-all actions")
     expect(optimisticStore.session.snapshot == fixture, "optimistic read never mutates authoritative snapshot")
+    expect(optimisticStore.session.displayedSnapshot["notifications"].array[0]["read"].bool,
+      "the shared displayed snapshot projects pending reads for every feature")
+    expect(!optimisticStore.inbox.isMarkingAllRead,
+      "an individual read never blocks the distinct mark-all action")
     optimisticStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
     expect(optimisticStore.inbox.notifications[0].isRead, "poll snapshots cannot flash an in-flight read back to unread")
     await optimisticReads.finish()
@@ -314,6 +318,25 @@ private actor ControlledReads {
     optimisticStore.receive(frame: .object(["event": .string("changed"), "value": .object(confirmedRead)]))
     optimisticStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
     expect(!optimisticStore.inbox.notifications[0].isRead, "matching ordered acknowledgement retires the projection for later server changes")
+    let allReads = ControlledReads()
+    let allReadStore = AppStore(request: { try await allReads.request($0, $1) }, openURL: { _, _ in })
+    await allReadStore.start()
+    let allRead = Task { await allReadStore.inbox.markAllRead() }
+    while !(await allReads.waiting) { await Task.yield() }
+    expect(allReadStore.inbox.isMarkingAllRead, "mark-all owns a separate in-flight guard")
+    let reopenDuringAll = Task { await allReadStore.inbox.markRead(allReadStore.inbox.notifications, read: false) }
+    while allReadStore.inbox.notifications[0].isRead { await Task.yield() }
+    await allReadStore.inbox.markAllRead()
+    expect(await allReads.calls.count == 1, "a duplicate mark-all cannot overwrite a newer queued individual intent")
+    await allReads.finish()
+    await allRead.value
+    while !(await allReads.waiting) { await Task.yield() }
+    expect(!allReadStore.inbox.isMarkingAllRead && allReadStore.inbox.isReading
+      && !allReadStore.inbox.notifications[0].isRead,
+      "mark-all guard ends independently while the next individual request keeps its latest intent")
+    await allReads.finish()
+    await reopenDuringAll.value
+    expect(await allReads.calls.count == 2, "accepted queued individual reads are neither dropped nor duplicated")
     let failedReads = ControlledReads()
     let failedReadStore = AppStore(
       request: { try await failedReads.request($0, $1) }, openURL: { _, _ in })
@@ -760,6 +783,7 @@ private actor ControlledReads {
     }
     let delayedWork = DelayedResponse("work")
     let workStore = AppStore(request: { await delayedWork.request($0, $1) }, openURL: { _, _ in })
+    _ = workStore.session.applySnapshot(fixture)
     let refreshing = Task { await workStore.work.refreshWork() }
     while !(await delayedWork.waiting) { await Task.yield() }
     let currentWork = value("{\"loaded\":true,\"online\":true,\"accounts\":[]}")

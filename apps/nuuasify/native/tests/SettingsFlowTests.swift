@@ -198,19 +198,50 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
       "server refresh and editor reentry cannot replace edits or their stable identity")
     expect(editor.savedRules[0]["name"].string == "새로 동기화된 규칙" && editor.enabledSavedRuleCount == 1,
       "saved summary follows the ordered snapshot independently of drafts")
+    editor.setExpanded(true, for: .card(initialIdentity))
+    editor.setExpanded(true, for: .display(initialIdentity))
+    editor.setExpanded(true, for: .advanced(initialIdentity))
+    editor.setExpanded(true, for: .help)
+    editor.setExpanded(true, for: .defaults)
+    editor.toggleEditor()
+    editor.openEditor()
+    expect(editor.isExpanded(.card(initialIdentity)) && editor.isExpanded(.display(initialIdentity))
+      && editor.isExpanded(.advanced(initialIdentity)) && editor.isExpanded(.help)
+      && editor.isExpanded(.defaults), "page and editor teardown preserve every disclosure by draft UUID")
+    editor.drafts[0].ruleID = "another-editable-id"
+    expect(editor.isExpanded(.advanced(initialIdentity)) && editor.drafts[0].name == "편집 중인 규칙",
+      "editing a serialized rule ID cannot reset fields or disclosure identity")
     editor.addRule()
     let secondIdentity = editor.drafts[1].id
+    expect(editor.isExpanded(.card(secondIdentity)) && editor.focusRequest?.target == .name(secondIdentity),
+      "adding expands the new rule and requests its name field focus")
+    let addedFocus = editor.focusRequest!.id
+    editor.consumeFocusRequest(UUID())
+    expect(editor.focusRequest?.id == addedFocus, "stale view callbacks cannot consume a newer focus intent")
+    editor.consumeFocusRequest(addedFocus)
+    expect(editor.focusRequest == nil, "a rendered focus intent is consumed once rather than replayed on page return")
     expect(editor.drafts.count == 2 && editor.drafts[1].ruleID.hasPrefix("rule-")
-      && editor.drafts[1].titleTemplate == "${actor}님이 이 티켓을 언급했습니다",
-      "new rule retains the existing defaults and independent editor identity")
+      && !editor.drafts[1].enabled && editor.drafts[1].pattern == "(?<actor>.+)"
+      && editor.drafts[1].flags == "s" && editor.drafts[1].titleTemplate == "${actor}"
+      && editor.drafts[1].descriptionTemplate.isEmpty,
+      "new rule preserves the original disabled, safe pattern and plain actor template defaults")
     editor.moveRule(initialIdentity, by: -1)
-    expect(editor.drafts[0].id == initialIdentity, "moving beyond the first boundary is a no-op")
+    editor.moveRule(initialIdentity, by: 0)
+    expect(editor.drafts[0].id == initialIdentity && editor.focusRequest == nil,
+      "invalid and boundary movement is a no-op including focus")
     editor.moveRule(initialIdentity, by: 1)
     expect(editor.drafts.map(\.id) == [secondIdentity, initialIdentity], "moving a rule preserves draft identities and content")
+    expect(editor.focusRequest?.target == .summary(initialIdentity)
+      && editor.isExpanded(.advanced(initialIdentity)), "reordering focuses the moved UUID summary without discarding disclosures")
     editor.moveRule(initialIdentity, by: 1)
     expect(editor.drafts.last?.id == initialIdentity, "moving beyond the last boundary is a no-op")
     editor.removeRule(secondIdentity)
     expect(editor.drafts.map(\.id) == [initialIdentity], "removal targets editor identity rather than editable rule ID")
+    expect(editor.focusRequest?.target == .summary(initialIdentity)
+      && !editor.isExpanded(.card(secondIdentity)), "deleting focuses the next surviving summary and prunes removed disclosure")
+    let focusBeforeInvalidDelete = editor.focusRequest
+    editor.removeRule(UUID())
+    expect(editor.focusRequest == focusBeforeInvalidDelete, "unknown identity removal cannot redirect current focus")
     for _ in 0..<25 { editor.addRule() }
     expect(editor.drafts.count == 20 && !editor.canAddRule, "the same twenty-rule limit guards both UI and action")
     let identities = editor.drafts.map(\.id)
@@ -233,6 +264,8 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
       && editor.drafts[0].id != initialIdentity && !editor.hasPreview,
       "discard replaces only local drafts from the latest saved snapshot")
     expect(await requests.calls.count == beforeDiscard, "discard never saves or fetches settings")
+    expect(!editor.isExpanded(.card(initialIdentity)) && !editor.isExpanded(.help)
+      && editor.focusRequest == nil, "discard removes stale UUID and global disclosure/focus intent")
     let beforeReset = await requests.calls.count
     await editor.resetDrafts()
     expect(editor.drafts[0].name == "저장된 규칙" && session.settings["notificationRules"].array[0]["name"].string == "새로 동기화된 규칙",
@@ -250,6 +283,7 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
     displayDraft.actorMode = "allowlist"
     expect(displayDraft.actorFilterSummary == "2개 이름 만 표시", "allowlist summary preserves the original display text")
 
+    editor.setExpanded(true, for: .help)
     await requests.delay("comment-rules-preview")
     let pendingPreview = Task { await editor.previewDrafts() }
     while !(await requests.waiting) { await Task.yield() }
@@ -258,12 +292,47 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
     await editor.saveRules()
     editor.addRule()
     editor.removeRule(pendingIdentity)
+    let wasEditing = editor.isEditing
+    editor.toggleEditor()
+    editor.setExpanded(false, for: .help)
+    expect(editor.isEditing == wasEditing && editor.isExpanded(.help),
+      "pending preview also guards disclosure and editor actions")
     expect(editor.isBusy && editor.drafts.map(\.id) == [pendingIdentity],
       "preview and save share one editing operation lifetime and protect button mutations")
     expect(await requests.calls.count == callsBeforeDuplicate, "pending preview blocks duplicate save requests")
     await requests.finish()
     await pendingPreview.value
     expect(!editor.isBusy, "preview completion restores editor controls")
+    editor.removeRule(pendingIdentity)
+    expect(editor.drafts.isEmpty && editor.focusRequest?.target == .add,
+      "deleting the last rule moves focus to the add action")
+
+    for _ in 0..<3 { editor.addRule() }
+    let removalIDs = editor.drafts.map(\.id)
+    editor.removeRule(removalIDs[1])
+    expect(editor.focusRequest?.target == .summary(removalIDs[2]),
+      "middle removal chooses the following surviving rule by identity")
+    editor.removeRule(removalIDs[2])
+    expect(editor.focusRequest?.target == .summary(removalIDs[0]),
+      "last-row removal chooses the preceding surviving rule")
+    editor.setExpanded(true, for: .advanced(removalIDs[0]))
+    editor.drafts[0].actorNames = "한글 조합 중 ㄱ"
+    editor.sample = "편집한 예시 본문"
+    editor.toggleEditor()
+    editor.openEditor()
+    expect(editor.drafts[0].actorNames == "한글 조합 중 ㄱ" && editor.sample == "편집한 예시 본문"
+      && editor.isExpanded(.advanced(removalIDs[0])),
+      "reentry preserves exact unsaved text and presentation identity without normalization")
+
+    let numbering = CommentRulesStore(session: session, operations: operations)
+    var numberedFirst = CommentRuleDraft(savedRule)
+    numberedFirst.ruleID = "rule-1"
+    var numberedThird = CommentRuleDraft(savedRule)
+    numberedThird.ruleID = "rule-3"
+    numbering.drafts = [numberedFirst, numberedThird]
+    numbering.addRule()
+    expect(numbering.drafts.last?.ruleID == "rule-2" && numbering.drafts.last?.id != numberedFirst.id,
+      "new serialized rule IDs reuse the original first available number independently of editor UUIDs")
 
     var preferenceChanges = 0
     var editorChanges = 0

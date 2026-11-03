@@ -83,3 +83,8 @@ UI 복원 후 각 호스트 3회 비교에서 네이티브 번들은 Tauri보다
 ![Swift 합성 규칙 폼](images/swift-native-parity-rule-form.png)
 ![Swift 합성 검색](images/swift-native-parity-search.png)
 ![Swift 합성 제품 필터](images/swift-native-parity-filters.png)
+
+
+## 상호작용과 수명 추가 감사 (2026-11-03)
+
+정적인 화면 비교만으로 확인하지 못했던 읽음 퇴장, 키보드, 펼침/focus, host timer, 요청 freshness의 누락과 원인을 [기능 보존 감사](migration-parity-audit.md)에 별도로 기록했습니다. 원본 앱 실행, 실제 SwiftUI AX control, 순수 clock/service 회귀의 검증 범위를 구분합니다.
