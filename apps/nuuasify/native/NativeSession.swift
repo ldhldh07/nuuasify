@@ -8,14 +8,46 @@ import SwiftUI
 
 // Ordered Rust events own server state; demo data never replaces that source.
 @MainActor final class NativeSession: ObservableObject {
+  struct ReadIntent {
+    let sequence: Int
+    let isRead: Bool
+    var startedAtRevision: Int?
+    var requestSucceeded = false
+  }
   @Published private(set) var snapshot: JSONValue = .object([:])
+  @Published private(set) var readOverrides: [String: Bool] = [:]
+  private(set) var pendingReads: [String: ReadIntent] = [:]
   @Published var demo: NativeDemoContent?
   @Published var loaded = false
   private(set) var snapshotRevision = 0
   private(set) var accountGeneration = 0
 
   var isDemo: Bool { demo != nil }
-  var displayedSnapshot: JSONValue { demo?.snapshot ?? snapshot }
+  var displayedSnapshot: JSONValue {
+    if let demo { return demo.snapshot }
+    guard !readOverrides.isEmpty else { return snapshot }
+    var displayed = snapshot.object
+    displayed["notifications"] = .array(snapshot["notifications"].array.map { raw in
+      guard let read = readOverrides[InboxNotification(raw: raw).id] else { return raw }
+      var item = raw.object
+      item["read"] = .bool(read)
+      return .object(item)
+    })
+    return .object(displayed)
+  }
+  var workboardReadOverrides: [JSONValue] {
+    guard !isDemo else { return [] }
+    return snapshot["notifications"].array.compactMap { raw in
+      let item = InboxNotification(raw: raw)
+      guard let read = readOverrides[item.id] else { return nil }
+      return .object(["accountId": .string(item.accountID), "id": item.serviceID, "read": .bool(read)])
+    }
+  }
+  func setPendingReads(_ intents: [String: ReadIntent]) {
+    pendingReads = intents
+    let projection = intents.mapValues(\.isRead)
+    if projection != readOverrides { readOverrides = projection }
+  }
   var connectedAccounts: [ConnectedAccount] { snapshot["accounts"].array.map(ConnectedAccount.init) }
   var accounts: [ConnectedAccount] { displayedSnapshot["accounts"].array.map(ConnectedAccount.init) }
   var settings: JSONValue { snapshot["settings"] }

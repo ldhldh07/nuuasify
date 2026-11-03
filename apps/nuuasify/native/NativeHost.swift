@@ -26,6 +26,7 @@ private final class MenuPanel: NSPanel {
   private var closing = false
   private var showRevision = 0
   private var blurGraceUntil = Date.distantPast
+  private let windowLifecycle = NativeWindowLifecycle()
   private var testDirectory: URL?
   private var network: NWPathMonitor?
   private var signalSources: [DispatchSourceSignal] = []
@@ -241,10 +242,15 @@ private final class MenuPanel: NSPanel {
     showRevision += 1
     showPending = true
     let revision = showRevision
-    positionPanel()
-    blurGraceUntil = Date().addingTimeInterval(0.2)
+    windowLifecycle.cancel()
+    _ = positionPanel()
+    blurGraceUntil = Date().addingTimeInterval(0.25)
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
+    windowLifecycle.settlePosition { [weak self] in
+      guard let self, !closing, requested, showRevision == revision else { return true }
+      return positionPanel()
+    }
     Task { [weak self] in
       guard let self else { return }
       let result = try? await core?.request("show")
@@ -257,25 +263,26 @@ private final class MenuPanel: NSPanel {
     }
   }
 
-  private func positionPanel() {
-    guard let panel else { return }
+  @discardableResult private func positionPanel() -> Bool {
+    guard let panel else { return true }
     let anchor = statusItem?.button.flatMap { button in
       button.window.map { $0.convertToScreen(button.convert(button.bounds, to: nil)) }
+    }.flatMap { NativeWindowGeometry.isValidAnchor($0) ? $0 : nil }
+    let anchoredScreen = anchor.flatMap { rect in
+      NSScreen.screens.first { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) }
     }
-    let screen =
-      anchor.flatMap { rect in NSScreen.screens.first { $0.frame.intersects(rect) } } ?? panel
-      .screen ?? NSScreen.main
-    guard let screen else { return }
-    let visible = screen.visibleFrame
-    let x = anchor.map { $0.midX - panel.frame.width / 2 } ?? (visible.maxX - panel.frame.width - 4)
-    let y = (anchor?.minY ?? visible.maxY) - panel.frame.height - 4
-    panel.setFrameOrigin(
-      NSPoint(
-        x: min(max(x, visible.minX + 4), visible.maxX - panel.frame.width - 4),
-        y: min(max(y, visible.minY + 4), visible.maxY - panel.frame.height - 4)))
+    let activeScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+    guard let screen = anchoredScreen ?? activeScreen ?? panel.screen ?? NSScreen.main else {
+      return false
+    }
+    panel.setFrameOrigin(NativeWindowGeometry.origin(
+      anchor: anchoredScreen == nil ? nil : anchor, size: panel.frame.size,
+      visible: screen.visibleFrame))
+    return anchoredScreen != nil
   }
 
   func hide() {
+    windowLifecycle.cancel()
     requested = false
     showRevision += 1
     showPending = false
@@ -284,10 +291,16 @@ private final class MenuPanel: NSPanel {
   }
   func windowDidResignKey(_ notification: Notification) {
     perform("window-active", args: [.bool(false)])
-    guard !keepOpen, !dialogOpen, Date() >= blurGraceUntil else { return }
-    hide()
+    windowLifecycle.dismissAfterBlur(
+      graceUntil: blurGraceUntil,
+      shouldDismiss: { [weak self] in
+        guard let self else { return false }
+        return !closing && requested && panel?.isVisible == true && panel?.isKeyWindow != true
+          && !keepOpen && !dialogOpen
+      }, dismiss: { [weak self] in self?.hide() })
   }
   func windowDidBecomeKey(_ notification: Notification) {
+    windowLifecycle.cancelBlur()
     if !showPending { perform("window-active", args: [.bool(true)]) }
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
@@ -452,6 +465,7 @@ private final class MenuPanel: NSPanel {
 
   func applicationWillTerminate(_ notification: Notification) {
     closing = true
+    windowLifecycle.cancel()
     startupTask?.cancel()
     requested = false
     network?.cancel()
@@ -470,6 +484,7 @@ private final class MenuPanel: NSPanel {
     guard let core else { return .terminateNow }
     terminationStarted = true
     closing = true
+    windowLifecycle.cancel()
     network?.cancel()
     system?.stop()
     NativeSystem.afterClosing(core) { [weak self] in
@@ -488,6 +503,10 @@ private final class MenuPanel: NSPanel {
       try FileManager.default.createDirectory(
         at: output, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       var results: [[String: Any]] = []
+      // SwiftUI exposes its complete in-process test tree for this legacy AX
+      // attribute, which has no typed setter in the modern accessibility protocol.
+      NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"),
+        with: NSNumber(value: true), with: "AXEnhancedUserInterface")
       try await Task.sleep(nanoseconds: 800_000_000)
       if let path = ProcessInfo.processInfo.environment["NUUASIFY_NATIVE_SMOKE_COMMANDS"],
         path.hasPrefix("/")
@@ -501,6 +520,56 @@ private final class MenuPanel: NSPanel {
             store?.receive(
               frame: .object(["event": .string(method), "value": args.first ?? .null]))
             try await Task.sleep(nanoseconds: 250_000_000)
+          } else if method == "native-press", let label = args.first?.string {
+            guard let view = panel?.contentView else { throw NativeError.message("합성 검증 창이 없어요.") }
+            var control: NSObject?
+            for _ in 0..<50 {
+              view.layoutSubtreeIfNeeded()
+              control = smokeAccessibilityDescendants(view).first {
+                smokeAccessibilityLabel($0) == label
+                  && $0.responds(to: NSSelectorFromString("accessibilityPerformPress"))
+              }
+              if control != nil { break }
+              try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard let control else { throw NativeError.message("합성 화면 버튼을 찾지 못했어요: \(label)") }
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            typealias Action = @convention(c) (NSObject, Selector) -> Bool
+            let pressed = unsafeBitCast(control.method(for: selector), to: Action.self)(control, selector)
+            guard pressed else { throw NativeError.message("합성 화면 버튼이 응답하지 않았어요: \(label)") }
+            results.append(["method": method, "label": label, "pressed": pressed])
+            continue
+          } else if method == "native-scroll" {
+            guard let root = panel?.contentView, let scroll = smokeScrollView(root),
+              let document = scroll.documentView else { throw NativeError.message("합성 스크롤 화면이 없어요.") }
+            root.layoutSubtreeIfNeeded()
+            if args.first?.string == "bottom" {
+              let y = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+              let point = scroll.contentView.convert(NSPoint(x: 0, y: y), from: document)
+              scroll.contentView.scroll(to: point)
+              scroll.reflectScrolledClipView(scroll.contentView)
+              try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let visible = document.convert(scroll.contentView.bounds, from: scroll.contentView)
+            let offset = document.isFlipped ? visible.minY - document.bounds.minY : document.bounds.maxY - visible.maxY
+            results.append(["method": method, "offset": offset, "applicationRunning": NSApp.isRunning])
+            continue
+          } else if method == "native-wait-idle", let store {
+            // AX actions start Tasks; wait for their observed completion instead
+            // of assuming that a fixed screenshot delay also completes I/O.
+            for attempt in 0..<100 {
+              try await Task.sleep(nanoseconds: 100_000_000)
+              if store.operations.busy.isEmpty && !store.session.accounts.contains(where: { $0.syncing }) { break }
+              if attempt == 99 { throw NativeError.message("합성 화면 요청이 끝나지 않았어요.") }
+            }
+          } else if method == "native-ui-state", let store {
+            results.append([
+              "method": method, "page": store.page.rawValue,
+              "unread": store.inbox.unreadCount,
+              "expandedActivityIDs": store.work.expandedActivityIDs.sorted(),
+              "contextCount": store.work.contexts.count,
+            ])
+            continue
           } else if method == "native-work-group", let groupID = args.first?.string {
             store?.work.toggleGroup(groupID)
             try await Task.sleep(nanoseconds: 250_000_000)
@@ -616,5 +685,23 @@ private final class MenuPanel: NSPanel {
       throw NativeError.message("캡처를 저장하지 못했어요.")
     }
     try png.write(to: output, options: .atomic)
+  }
+
+  // Only the isolated smoke script calls these in-process accessibility actions.
+  // Production controls still receive their normal SwiftUI actions.
+  private func smokeAccessibilityDescendants(_ object: NSObject) -> [NSObject] {
+    let selector = NSSelectorFromString("accessibilityChildren")
+    guard object.responds(to: selector),
+      let children = object.perform(selector)?.takeUnretainedValue() as? [NSObject] else { return [] }
+    return children.flatMap { [$0] + smokeAccessibilityDescendants($0) }
+  }
+  private func smokeAccessibilityLabel(_ object: NSObject) -> String {
+    let selector = NSSelectorFromString("accessibilityLabel")
+    guard object.responds(to: selector) else { return "" }
+    return object.perform(selector)?.takeUnretainedValue() as? String ?? ""
+  }
+  private func smokeScrollView(_ view: NSView) -> NSScrollView? {
+    if let scroll = view as? NSScrollView { return scroll }
+    return view.subviews.lazy.compactMap { self.smokeScrollView($0) }.first
   }
 }

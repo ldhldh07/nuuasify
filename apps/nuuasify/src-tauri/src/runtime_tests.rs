@@ -12,6 +12,73 @@ use std::{
     time::Instant,
 };
 
+#[test]
+fn workboard_read_overrides_reclassify_mentions_without_mutating_or_fetching() {
+    let fixture = Fixture::with_peer(Peer::responding(
+        false,
+        |input| json!({"ok":true,"value":{"items":[{"id":42,"accountId":input["account"]["id"],"product":"jira","eventType":"mentioned","title":"Synthetic mention","url":"https://team.atlassian.net/browse/TEST-1","read":false}]}}),
+    ));
+    let account = fixture.account("atlassian");
+    fixture.runtime.service.refresh(0);
+    let before = fixture.runtime.service.snapshot();
+    let requests = fixture.peer.calls.load(Ordering::Acquire);
+    let original = fixture
+        .runtime
+        .dispatch("workboard", json!({"mode":"mine"}))
+        .unwrap();
+    assert_eq!(original["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        original["cards"][0]["timeline"],
+        workboard::timeline(&original["cards"][0], &Value::Null)
+    );
+    let overrides = json!([{"accountId":account,"id":42,"read":true}]);
+    let projected = fixture
+        .runtime
+        .dispatch(
+            "workboard",
+            json!({"mode":"mine","readOverrides":overrides}),
+        )
+        .unwrap();
+    assert!(projected["cards"].as_array().unwrap().is_empty());
+    let tickets = fixture
+        .runtime
+        .dispatch(
+            "workboard",
+            json!({"mode":"tickets","readOverrides":overrides}),
+        )
+        .unwrap();
+    assert_eq!(tickets["cards"][0]["unread"], 0);
+    assert_eq!(fixture.runtime.service.snapshot(), before);
+    assert_eq!(fixture.peer.calls.load(Ordering::Acquire), requests);
+    let rolled_back = fixture
+        .runtime
+        .dispatch("workboard", json!({"mode":"mine","readOverrides":[]}))
+        .unwrap();
+    assert_eq!(rolled_back["cards"], original["cards"]);
+}
+
+#[test]
+fn workboard_read_overrides_reject_unbounded_or_foreign_inputs() {
+    let fixture = Fixture::new(false, false);
+    let account = fixture.account("gitlab");
+    fixture.runtime.service.refresh(0);
+    for overrides in [
+        json!(true),
+        json!([{"accountId":"foreign","id":"synthetic","read":true}]),
+        json!([{"accountId":account,"id":"synthetic","read":"yes"}]),
+        json!([{"accountId":account,"id":[],"read":true}]),
+        json!(vec![
+            json!({"accountId":account,"id":"synthetic","read":true});
+            10_001
+        ]),
+    ] {
+        assert!(fixture
+            .runtime
+            .dispatch("workboard", json!({"readOverrides":overrides}))
+            .is_err());
+    }
+}
+
 fn until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while !condition() {

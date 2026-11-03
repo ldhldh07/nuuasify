@@ -1,5 +1,33 @@
 import SwiftUI
 
+// Match the original one-second refresh rotation. Mounting the animated child
+// only while busy gives SwiftUI ownership of its lifetime and cancellation.
+struct RefreshIcon: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let isRefreshing: Bool
+  var size: CGFloat = 18
+  var body: some View {
+    Group {
+      if isRefreshing && !reduceMotion {
+        SpinningRefreshIcon(size: size)
+      } else {
+        AppIcon(name: "refresh", size: size)
+      }
+    }.accessibilityHidden(true)
+  }
+}
+
+private struct SpinningRefreshIcon: View {
+  let size: CGFloat
+  @State private var rotating = false
+  var body: some View {
+    AppIcon(name: "refresh", size: size)
+      .rotationEffect(.degrees(rotating ? 360 : 0))
+      .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: rotating)
+      .onAppear { rotating = true }
+  }
+}
+
 // CSS skeleton-pulse takes 1.5 seconds for the full low/high/low cycle.
 // SwiftUI animates the opacity directly; no polling timer or loading state lives
 // in the placeholder. Reduced motion keeps the original static .7 opacity.

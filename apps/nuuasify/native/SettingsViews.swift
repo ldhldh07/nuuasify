@@ -90,6 +90,7 @@ struct SettingsView: View {
 struct CommentRulesEditor: View {
   @ObservedObject var store: CommentRulesStore
   @State<Confirmation?> private var confirmation = nil
+  @FocusState private var focusedRule: CommentRuleFocus?
   enum Confirmation: String, Identifiable {
     case reset, discard
     var id: String { rawValue }
@@ -121,12 +122,15 @@ struct CommentRulesEditor: View {
           .font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.vertical, 7)
         ForEach($store.drafts) { $draft in
           CommentRuleForm(
-            draft: $draft, position: (store.drafts.firstIndex { $0.id == draft.id } ?? 0) + 1,
+            draft: $draft, expanded: sectionBinding(.card(draft.id)),
+            displayExpanded: sectionBinding(.display(draft.id)),
+            advancedExpanded: sectionBinding(.advanced(draft.id)), focusedRule: $focusedRule,
+            position: (store.drafts.firstIndex { $0.id == draft.id } ?? 0) + 1,
             moveUp: { store.moveRule(draft.id, by: -1) }, moveDown: { store.moveRule(draft.id, by: 1) },
             remove: { store.removeRule(draft.id) },
             canMoveUp: store.drafts.first?.id != draft.id,
             canMoveDown: store.drafts.last?.id != draft.id)
-            .padding(.vertical, 6)
+            .padding(.vertical, 6).id(draft.id)
         }
         if store.drafts.isEmpty {
           Text("규칙이 없어서 모든 댓글을 원문으로 표시해요. 기본 규칙을 불러오거나 새 규칙을 추가하세요.")
@@ -134,7 +138,7 @@ struct CommentRulesEditor: View {
         }
         HStack(spacing: 8) {
           Button("규칙 추가", action: store.addRule).buttonStyle(AppButtonStyle(.secondary))
-            .disabled(!store.canAddRule)
+            .focusable(true).focused($focusedRule, equals: .add).disabled(!store.canAddRule)
           Button("규칙 저장") {
             Task { await store.saveRules() }
           }.buttonStyle(AppButtonStyle(.primary)).keyboardShortcut("s", modifiers: .command)
@@ -169,14 +173,14 @@ struct CommentRulesEditor: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line, lineWidth: 1))
             .textSelection(.enabled)
         }
-        RuleDisclosure(title: "이름을 넣었는데 알림이 남아 있나요?") {
+        RuleDisclosure(title: "이름을 넣었는데 알림이 남아 있나요?", expanded: sectionBinding(.help)) {
           VStack(alignment: .leading, spacing: 8) {
             Text("예를 들어 ‘연동 사용자’가 올린 댓글의 본문이 ‘작성자 mentioned this issue …’라면 이름 목록에는 ‘작성자’를 넣어야 해요. 이름은 전체가 같아야 하며 대소문자도 구분합니다.")
             Text("‘내 활동 숨기기’는 서비스의 계정 ID로 판단하고, 이 이름 목록은 댓글 본문의 주체로 판단합니다. ‘내 활동 숨기기’가 먼저 적용되므로 ‘이 이름만 표시’가 그 설정을 해제하지는 않아요.")
             Text("아직 본문을 읽지 못한 예전 알림은 동기화하면서 순차 적용됩니다. 규칙에 맞지 않는 일반 댓글은 이름 목록에 있어도 그대로 표시합니다.")
           }.foregroundColor(AppTheme.muted)
         }.padding(.vertical, 14)
-        RuleDisclosure(title: "기본 규칙으로 돌아가기") {
+        RuleDisclosure(title: "기본 규칙으로 돌아가기", expanded: sectionBinding(.defaults)) {
           VStack(alignment: .leading, spacing: 8) {
             Text("이름 목록과 추가한 규칙을 포함해 편집 초안 전체를 초기화합니다. 저장하기 전까지 실제 설정은 유지됩니다.")
               .foregroundColor(AppTheme.muted)
@@ -186,6 +190,15 @@ struct CommentRulesEditor: View {
         }.padding(.vertical, 14)
       }
     }.disabled(store.isBusy)
+      .onChange(of: store.focusRequest) { request in
+        guard let request else { return }
+        // Wait for the newly inserted/reordered field tree without replacing its identity.
+        DispatchQueue.main.async {
+          guard store.focusRequest?.id == request.id else { return }
+          focusedRule = request.target
+          store.consumeFocusRequest(request.id)
+        }
+      }
       .onReceive(NotificationCenter.default.publisher(for: .nativePresentation)) { event in
         let action = event.object as? String
         if action == "rules" || action == "rule-first" || action == "rules-preview" { store.openEditor() }
@@ -204,17 +217,23 @@ struct CommentRulesEditor: View {
           }, secondaryButton: .cancel(Text("돌아가기")))
       }
   }
+  private func sectionBinding(_ section: CommentRuleSection) -> Binding<Bool> {
+    Binding(get: { store.isExpanded(section) }, set: { store.setExpanded($0, for: section) })
+  }
 }
 
 struct CommentRuleForm: View {
   @Binding var draft: CommentRuleDraft
+  @Binding var expanded: Bool
+  @Binding var displayExpanded: Bool
+  @Binding var advancedExpanded: Bool
+  var focusedRule: FocusState<CommentRuleFocus?>.Binding
   let position: Int
   let moveUp: () -> Void
   let moveDown: () -> Void
   let remove: () -> Void
   let canMoveUp: Bool
   let canMoveDown: Bool
-  @State<Bool> private var expanded = false
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button { expanded.toggle() } label: {
@@ -228,19 +247,21 @@ struct CommentRuleForm: View {
         }.font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading)
           .contentShape(Rectangle()).padding(12)
       }.buttonStyle(.plain).accessibilityValue(expanded ? "펼침" : "접힘")
+        .focusable(true).focused(focusedRule, equals: .summary(draft.id))
       if expanded {
         VStack(alignment: .leading, spacing: 0) {
           Toggle("이 규칙 사용", isOn: $draft.enabled).toggleStyle(.checkbox)
             .font(.system(size: 12)).padding(.vertical, 8)
           fieldLabel("규칙 이름")
           TextField("", text: $draft.name).textFieldStyle(AppFieldStyle()).accessibilityLabel("규칙 이름")
+            .focused(focusedRule, equals: .name(draft.id))
           fieldLabel("어떤 이름의 알림을 볼까요?")
           FormSelection(label: "어떤 이름의 알림을 볼까요?", selection: $draft.actorMode,
             options: [("all", "모두 표시"), ("blocklist", "이 이름은 숨기기"), ("allowlist", "이 이름만 표시")])
           fieldLabel("커밋/MR을 만든 사람의 이름")
           RuleTextArea(text: $draft.actorNames, label: "커밋 또는 MR 작성자 이름, 한 줄에 하나", height: 58)
           fieldHint("댓글 본문에 적힌 이름을 정확히 입력하세요. 댓글을 올린 연동 계정의 이름과 다를 수 있어요. 최대 50개, 이름마다 80자이며 앞뒤 공백은 제외합니다. ‘이 이름만 표시’에서 목록을 비우면 이 규칙에 맞는 알림을 모두 숨겨요.")
-          RuleDisclosure(title: "알림에 표시할 문구 수정") {
+          RuleDisclosure(title: "알림에 표시할 문구 수정", expanded: $displayExpanded) {
             VStack(alignment: .leading, spacing: 0) {
               fieldLabel("알림 제목")
               RuleTextArea(text: $draft.titleTemplate, label: "알림 제목 템플릿", height: 58)
@@ -249,7 +270,7 @@ struct CommentRuleForm: View {
               fieldHint("${actor}는 본문의 사람 이름, ${title}은 MR/커밋 제목, ${project}는 프로젝트, ${branch}는 브랜치입니다. 브랜치가 없으면 해당 값은 비어 있어요.")
             }
           }.padding(.vertical, 14)
-          RuleDisclosure(title: "고급: 댓글 인식 패턴 수정") {
+          RuleDisclosure(title: "고급: 댓글 인식 패턴 수정", expanded: $advancedExpanded) {
             VStack(alignment: .leading, spacing: 0) {
               fieldHint("기본 GitLab 규칙은 그대로 써도 됩니다. 다른 댓글 형식을 추가할 때 정규식으로 이름과 제목을 추출하세요. 예: (?<actor>...)를 ${actor}로 표시합니다. 이름 필터에는 actor 그룹이 필요해요.")
               fieldLabel("댓글을 찾는 정규식")
@@ -287,8 +308,8 @@ struct CommentRuleForm: View {
 
 struct RuleDisclosure<Content: View>: View {
   let title: String
+  @Binding var expanded: Bool
   @ViewBuilder let content: () -> Content
-  @State private var expanded = false
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button { expanded.toggle() } label: {

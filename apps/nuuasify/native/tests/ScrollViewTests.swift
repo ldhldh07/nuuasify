@@ -22,7 +22,10 @@ import SwiftUI
 }
 @MainActor private func pump(_ seconds: TimeInterval = 0.15) {
   let until = Date().addingTimeInterval(seconds)
-  while Date() < until { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+  while Date() < until {
+    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    NSApplication.shared.updateWindows()
+  }
 }
 @MainActor private func scrollView(_ view: NSView) -> NSScrollView? {
   if let scroll = view as? NSScrollView { return scroll }
@@ -85,6 +88,7 @@ private struct DisclosureFixture: View {
         viewportTop: 0, viewportBottom: 300, triggerTop: -20, panelBottom: 900) == 0,
       "trigger above viewport never moves farther away")
     NSApplication.shared.setActivationPolicy(.prohibited)
+    NSApplication.shared.finishLaunching()
     let position = NativeScrollPosition()
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 454, height: 300), styleMask: [.borderless],
@@ -92,6 +96,8 @@ private struct DisclosureFixture: View {
     window.isReleasedWhenClosed = false
     let host = NSHostingView(rootView: AnyView(sample(position)))
     window.contentView = host
+    // Match the displayed native host without activating another application.
+    window.orderBack(nil)
     defer {
       window.contentView = nil
       window.close()
@@ -123,13 +129,47 @@ private struct DisclosureFixture: View {
     pump(0.3)
     expect(abs(position.offset - 500) < 2, "returning page restores saved offset")
     position.scrollToTop()
-    pump(0.4)
+    pump(0.06)
+    expect(position.offset > 0 && position.offset < 500, "top action advances before animation ends")
+    pump(0.3)
     expect(
       abs(position.offset) < 2 && !position.showsScrollToTop,
       "top action resets offset and affordance")
     position.revealDisclosure(triggerTop: 220, panelBottom: 400)
     pump(0.4)
     expect(abs(position.offset - 116) < 2, "disclosure reveal applies minimal native scroll")
+    position.revealDisclosure(triggerTop: 220, panelBottom: 400)
+    pump(0.06)
+    expect(position.offset > 116 && position.offset < 232,
+      "a second disclosure animates from the current offset")
+    position.scrollToTop()
+    pump(0.3)
+    expect(abs(position.offset) < 2, "a newer scroll request cancels the previous animation")
+    let activeScroll = scrollView(host)!
+    setOffset(500, in: activeScroll)
+    pump()
+    position.scrollToTop()
+    pump(0.06)
+    NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: activeScroll)
+    setOffset(333, in: activeScroll)
+    pump(0.3)
+    expect(abs(position.offset - 333) < 2, "live scrolling cancels the owned animation")
+    NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: activeScroll)
+    position.scrollToTop()
+    pump(0.06)
+    let beforeTermination = position.offset
+    NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: NSApplication.shared)
+    pump(0.3)
+    expect(abs(position.offset - beforeTermination) < 2,
+      "application termination cancels the owned animation")
+    position.scrollToTop()
+    pump(0.06)
+    let beforeRemoval = position.offset
+    host.rootView = AnyView(Text("다른 페이지").frame(width: 454, height: 300))
+    host.layoutSubtreeIfNeeded()
+    pump(0.3)
+    expect(abs(position.offset - beforeRemoval) < 2,
+      "page teardown cancels animation without overwriting the saved position")
     let disclosurePosition = NativeScrollPosition()
     let disclosureState = DisclosureState()
     host.rootView = AnyView(DisclosureFixture(position: disclosurePosition, state: disclosureState))
