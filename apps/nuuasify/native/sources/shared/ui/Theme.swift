@@ -82,6 +82,7 @@ struct AppToggleStyle: ToggleStyle {
 }
 
 struct AppSegmentedControl: View {
+  @Environment(\.isEnabled) private var isEnabled
   let options: [(String, String)]
   var counts: [String: String] = [:]
   var countsLoading = false
@@ -105,8 +106,9 @@ struct AppSegmentedControl: View {
           .accessibilityAddTraits(selection == option.0 ? .isSelected : [])
       }
     }.padding(3).background(AppTheme.surface).cornerRadius(6)
+      .opacity(isEnabled ? 1 : 0.45)
       .onMoveCommand { direction in
-        guard focusedOption != nil, let current = options.firstIndex(where: { $0.0 == selection }) else { return }
+        guard isEnabled, focusedOption != nil, let current = options.firstIndex(where: { $0.0 == selection }) else { return }
         let next = direction == .left || direction == .up ? current - 1 : current + 1
         selection = options[(next + options.count) % options.count].0
         focusedOption = selection
@@ -117,7 +119,7 @@ struct AppSegmentedControl: View {
         .keyboardShortcut(KeyEquivalent("\u{f72b}"), modifiers: []).disabled(focusedOption == nil).hidden().accessibilityHidden(true))
   }
   private func selectEdge(first: Bool) {
-    guard let option = first ? options.first : options.last else { return }
+    guard isEnabled, let option = first ? options.first : options.last else { return }
     selection = option.0; focusedOption = option.0
   }
 }

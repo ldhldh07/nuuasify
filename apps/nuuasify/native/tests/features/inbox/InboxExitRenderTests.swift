@@ -30,6 +30,12 @@ import SwiftUI
   guard object.responds(to: selector) else { return "" }
   return object.perform(selector)?.takeUnretainedValue() as? String ?? ""
 }
+@MainActor private func isEnabled(_ object: NSObject) -> Bool {
+  let selector = NSSelectorFromString("isAccessibilityEnabled")
+  guard object.responds(to: selector) else { return false }
+  typealias Getter = @convention(c) (NSObject, Selector) -> Bool
+  return unsafeBitCast(object.method(for: selector), to: Getter.self)(object, selector)
+}
 @MainActor private func press(_ object: NSObject) -> Bool {
   let selector = NSSelectorFromString("accessibilityPerformPress")
   guard object.responds(to: selector) else { return false }
@@ -116,6 +122,50 @@ import SwiftUI
     }
     host.layoutSubtreeIfNeeded()
     pump(0.4)
+    var pending = fixture.object
+    pending["notifications"] = .array([])
+    var pendingAccount = fixture["accounts"].array[0].object
+    pendingAccount["lastSyncAt"] = .null
+    pending["accounts"] = .array([.object(pendingAccount)])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(pending)]))
+    pump(0.4)
+    func modeButtons() -> [NSObject] { descendants(host).filter { ["전체", "미읽음"].contains(label($0)) } }
+    let loadingModes = modeButtons()
+    capture(host, name: "initial-loading")
+    expect(loadingModes.count == 2 && loadingModes.allSatisfy { !isEnabled($0) },
+      "both actual inbox mode controls expose disabled semantics until the first sync finishes")
+    if let allMode = loadingModes.first(where: { label($0) == "전체" }) { _ = press(allMode) }
+    pump(0.02)
+    expect(store.inbox.unreadOnly, "an accessibility press cannot switch the unloaded inbox mode")
+    store.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    pump(0.3)
+    expect(modeButtons().count == 2 && modeButtons().allSatisfy(isEnabled),
+      "the first completed snapshot enables both actual mode controls")
+    if let allMode = modeButtons().first(where: { label($0) == "전체" }) { _ = press(allMode) }
+    pump(0.02)
+    expect(!store.inbox.unreadOnly, "an enabled actual mode control switches the inbox view")
+    if let unreadMode = modeButtons().first(where: { label($0) == "미읽음" }) { _ = press(unreadMode) }
+    pump(0.02)
+    var refreshing = fixture.object
+    var refreshingAccount = fixture["accounts"].array[0].object
+    refreshingAccount["syncing"] = .bool(true)
+    refreshing["accounts"] = .array([.object(refreshingAccount)])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(refreshing)]))
+    pump(0.1)
+    expect(modeButtons().allSatisfy(isEnabled) && store.inbox.unreadOnly,
+      "later refreshing preserves interactive controls and the selected mode")
+    for (name, online, error) in [("failed", true, "합성 연결 오류"), ("offline", false, "")] {
+      var terminal = pending
+      var account = pendingAccount
+      account["error"] = .string(error)
+      terminal["accounts"] = .array([.object(account)])
+      terminal["online"] = .bool(online)
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(terminal)]))
+      pump(0.1)
+      expect(modeButtons().allSatisfy(isEnabled), "\(name) first sync releases disabled mode controls")
+    }
+    store.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    pump(0.2)
     let keyboardButton = NSButton(title: "합성 키보드 포커스", target: nil, action: nil)
     keyboardButton.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
     host.addSubview(keyboardButton)
