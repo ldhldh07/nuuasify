@@ -16,6 +16,7 @@ private final class MenuPanel: NSPanel {
   private var system: NativeSystem?
   private var panel: MenuPanel?
   private var statusItem: NSStatusItem?
+  private let trayImages = NativeTrayImages()
   private var keepItem: NSMenuItem?
   private var loginItem: NSMenuItem?
   private var snapshot = JSONValue.null
@@ -185,15 +186,7 @@ private final class MenuPanel: NSPanel {
     item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     item.button?.setAccessibilityLabel("nuuasify 열기")
     item.button?.toolTip = "nuuasify"
-    if let path = Bundle.main.path(forResource: "trayTemplate", ofType: "png"),
-      let image = NSImage(contentsOfFile: path)
-    {
-      image.size = NSSize(width: 24, height: 18)
-      image.isTemplate = true
-      item.button?.image = image
-    } else {
-      item.button?.image = NSImage(systemSymbolName: "bell", accessibilityDescription: "nuuasify")
-    }
+    if let button = item.button { trayImages.apply(NativeTrayPresentation(snapshot), to: button) }
     statusItem = item
   }
 
@@ -361,15 +354,7 @@ private final class MenuPanel: NSPanel {
   private func applySnapshot(_ value: JSONValue) {
     snapshot = value
     keepOpen = value["settings"]["keepWindowOnBlur"].bool == true
-    let unread = value["notifications"].array.filter { $0["read"].bool != true }.count
-    let errors = value["accounts"].array.contains { !$0["error"].string.isEmpty }
-    statusItem?.button?.title =
-      errors
-      ? "!"
-      : (unread > 0
-        ? (value["settings"]["showUnreadCount"].bool == true ? String(min(unread, 99)) : "•") : "")
-    statusItem?.button?.toolTip =
-      "nuuasify, \(value["online"].bool == true ? (errors ? "연결 확인 필요" : "\(unread)개 읽지 않음") : "오프라인")"
+    if let button = statusItem?.button { trayImages.apply(NativeTrayPresentation(value), to: button) }
     keepItem?.state = keepOpen ? .on : .off
   }
 
@@ -530,6 +515,38 @@ private final class MenuPanel: NSPanel {
             try capture(output.appendingPathComponent(name))
             results.append(["method": method, "capture": name])
             continue
+          } else if method == "native-tray-fixture", let fixture = args.first,
+            let button = statusItem?.button
+          {
+            let original = snapshot
+            applySnapshot(fixture)
+            defer { applySnapshot(original) }
+            let name = "tray-\(index).png"
+            try capture(output.appendingPathComponent(name), view: button)
+            let bitmap = button.image?.representations.compactMap { $0 as? NSBitmapImageRep }.first
+            let expectedPath = Bundle.main.path(forResource: fixture["expectedImage"].string, ofType: "png")
+            let expectedBitmap = expectedPath.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+              .flatMap(NSBitmapImageRep.init(data:))
+            let renderedPixels = bitmap?.representation(using: .png, properties: [:])
+            let expectedPixels = expectedBitmap?.representation(using: .png, properties: [:])
+            var redPixels = 0
+            if let bitmap {
+              for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                  if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                    color.redComponent > 0.7, color.greenComponent < 0.3, color.blueComponent < 0.4,
+                    color.alphaComponent > 0.8 { redPixels += 1 }
+                }
+              }
+            }
+            results.append([
+              "method": method, "capture": name, "title": button.title,
+              "tooltip": button.toolTip ?? "", "template": button.image?.isTemplate ?? true,
+              "width": button.image?.size.width ?? 0, "height": button.image?.size.height ?? 0,
+              "redPixels": redPixels,
+              "matchesOriginal": renderedPixels != nil && renderedPixels == expectedPixels,
+            ])
+            continue
           } else if method == "native-demo-fixture", let fixture = args.first {
             store?.startDemo(NativeDemoContent(snapshot: fixture, boards: [:]))
             store?.inbox.setInboxMode(false)
@@ -588,8 +605,8 @@ private final class MenuPanel: NSPanel {
     }
   }
 
-  private func capture(_ output: URL) throws {
-    guard let view = panel?.contentView else { throw NativeError.message("캡처할 창이 없어요.") }
+  private func capture(_ output: URL, view suppliedView: NSView? = nil) throws {
+    guard let view = suppliedView ?? panel?.contentView else { throw NativeError.message("캡처할 창이 없어요.") }
     view.layoutSubtreeIfNeeded()
     guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
       throw NativeError.message("캡처를 만들지 못했어요.")

@@ -89,8 +89,26 @@ async function main() {
           url: `https://team.atlassian.net/browse/DEMO-2?focusedCommentId=${index}`,
           timestamp: new Date(Date.now() - 60000 + index * 5000).toISOString() })),
       }], ["native-capture"], ["native-presentation", "end-demo"],
-    ].map(([method, input]) => ({ method, args: input === undefined ? [] : [input] }));
-    await fs.writeFile(script, JSON.stringify(commands), { mode: 0o600 });
+    ];
+    const trayFixtures = [
+      { unread: 0, showCount: true, image: "trayTemplate" },
+      { unread: 1, showCount: true, image: "tray-badges/1" },
+      { unread: 9, showCount: true, image: "tray-badges/9" },
+      { unread: 12, showCount: true, image: "tray-badges/9plus" },
+      { unread: 12, showCount: false, image: "tray-badges/dot" },
+      { unread: 12, showCount: true, error: true, image: "tray-badges/9plus" },
+      { unread: 12, showCount: true, offline: true, image: "tray-badges/9plus" },
+    ];
+    commands.push(...trayFixtures.map(({ unread, showCount, image, error = false, offline = false }) => [
+      "native-tray-fixture", {
+        notifications: Array.from({ length: unread }, () => ({ read: false })),
+        accounts: [{ error: error ? "합성 연결 오류" : "" }], online: !offline,
+        settings: { showUnreadCount: showCount },
+        expectedImage: image,
+      },
+    ]));
+    const scriptCommands = commands.map(([method, input]) => ({ method, args: input === undefined ? [] : [input] }));
+    await fs.writeFile(script, JSON.stringify(scriptCommands), { mode: 0o600 });
     const env = { ...process.env, NUUASIFY_TEST_USER_DATA: profile, NUUASIFY_TEST_SCRIPT: script, NUUASIFY_TEST_FIXTURE: fixture, NUUASIFY_NATIVE_SMOKE_COMMANDS: script, NUUASIFY_SOCKET_PATH: socket };
     for (const key of ["NODE_OPTIONS", "NODE_PATH", "ELECTRON_RUN_AS_NODE"]) delete env[key];
     child = spawn(executable, ["--native-smoke", output], { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -135,10 +153,25 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const screenshots = report.actions.filter(action => action.capture).map(action => action.capture);
+    const trayResults = report.actions.filter(action => action.method === "native-tray-fixture");
+    assert.equal(trayResults.length, trayFixtures.length);
+    for (const [index, action] of trayResults.entries()) {
+      const fixture = trayFixtures[index];
+      assert.equal(action.title, fixture.error ? "!" : "", "Unread count must be inside the badge");
+      assert.equal(action.template, false, "Template rendering strips the red badge color");
+      assert.equal(action.matchesOriginal, true, "Actual selected image must match the original count/dot/overflow artwork");
+      assert.equal(action.width, 24); assert.equal(action.height, 18);
+      assert.equal(action.redPixels > 10, fixture.unread > 0, "Badge must retain actual red pixels");
+      assert.equal(action.tooltip, `nuuasify, ${fixture.offline ? "오프라인" : fixture.error ? "연결 확인 필요" : `${fixture.unread}개 읽지 않음`}`);
+    }
+    for (const name of ["trayTemplate.png", ...["dot", "1", "2", "3", "4", "5", "6", "7", "8", "9", "9plus"].map(badge => `tray-badges/${badge}.png`)]) {
+      assert.deepEqual(await fs.readFile(path.join(app, "Contents/Resources", name)), await fs.readFile(path.join(root, "assets", name)), "Packaged tray assets must match Electron/Tauri originals");
+    }
     for (const name of [...screenshots, "window.png"]) {
       const data = await fs.readFile(path.join(output, name));
       assert.equal(data.subarray(1, 4).toString(), "PNG");
-      assert.ok(data.readUInt32BE(16) >= 500 && data.readUInt32BE(20) >= 400);
+      const minimum = name.startsWith("tray-") ? [24, 18] : [500, 400];
+      assert.ok(data.readUInt32BE(16) >= minimum[0] && data.readUInt32BE(20) >= minimum[1]);
     }
     const metrics = JSON.parse(await fs.readFile(path.join(profile, "metrics.json"), "utf8"));
     // Further inbox activations may legitimately refresh the recovered account.
