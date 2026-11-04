@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod unread;
+use unread::UnreadScan;
+
 const POLL_MS: u64 = 30_000;
 const WORK_MS: u64 = 120_000;
 const COMMENT_FIELDS: [&str; 3] = [
@@ -76,6 +79,7 @@ struct NotificationEntry {
     loading_older: bool,
     older_error: Option<String>,
     error: Option<String>,
+    unread: UnreadScan,
 }
 #[derive(Clone, Default)]
 struct ContextEntry {
@@ -248,6 +252,33 @@ impl NativeService {
             value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.feed.continuation)));
             value["loadingOlder"] = json!(cached.is_some_and(|e| e.loading_older));
             value["olderError"] = json!(cached.and_then(|e| e.older_error.as_ref()));
+            let pending_comments = cached.is_some_and(|entry| {
+                entry.feed.items.iter().any(|item| {
+                    item["read"] != true
+                        && comment_body_pending(item, account, comment_rules_enabled(&settings))
+                })
+            });
+            let failed_comments = pending_comments
+                && cached.is_some_and(|entry| {
+                    entry.feed.items.iter().any(|item| {
+                        item["read"] != true
+                            && item["commentTextUnavailable"] == true
+                            && comment_body_pending(item, account, comment_rules_enabled(&settings))
+                    })
+                });
+            value["unreadComplete"] =
+                json!(cached.is_some_and(|e| e.unread.complete) && !pending_comments);
+            value["loadingUnread"] = json!(
+                cached.is_some_and(|e| e.unread.loading) || (pending_comments && !failed_comments)
+            );
+            value["unreadError"] =
+                json!(cached
+                    .and_then(|e| e.unread.error.as_deref())
+                    .or(if failed_comments {
+                        Some("일부 댓글을 확인하지 못해 미읽음 확인을 마치지 못했어요.")
+                    } else {
+                        None
+                    }));
             value["nextRetryAt"] = optional_time(
                 state
                     .notification_requests
@@ -451,6 +482,13 @@ impl NativeService {
             return Err("서버에서 재시도 대기를 요청했어요. 잠시 후 다시 시도해 주세요.".into());
         }
         status.next_retry_at = 0;
+        if let Some(entry) = state.notifications.get_mut(id) {
+            let retry = &mut entry.unread.retry;
+            if now >= retry.retry_after_until && (!retry.rate_limited || now >= retry.next_retry_at)
+            {
+                retry.next_retry_at = 0;
+            }
+        }
         drop(state);
         self.sync_account(id, 0);
         Ok(self.snapshot())
@@ -543,10 +581,19 @@ impl NativeService {
                 .is_none_or(|at| (self.now)().saturating_sub(at) >= 3_600_000);
             let retained = previous
                 .as_ref()
-                .filter(|p| p.history_loaded)
+                .filter(|p| p.history_loaded || p.unread.required)
                 .map(|p| p.feed.items.clone())
                 .unwrap_or_default();
             let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
+            let unread_required = if account["provider"] == "gitlab" {
+                result.continuation["pending"]
+                    .as_u64()
+                    .is_some_and(|page| page > 0)
+            } else {
+                has_value(&result.continuation)
+            } || previous.as_ref().is_some_and(|entry| {
+                !entry.unread.known.is_empty() || (entry.unread.required && !entry.unread.complete)
+            });
             let profile = if profile_due {
                 Some(self.providers.profile(&account)?)
             } else {
@@ -644,6 +691,17 @@ impl NativeService {
                 },
                 history_loaded: previous.as_ref().is_some_and(|p| p.history_loaded),
                 older_error: previous.as_ref().and_then(|p| p.older_error.clone()),
+                unread: {
+                    let mut unread = current
+                        .map(|entry| entry.unread.clone())
+                        .unwrap_or_default();
+                    unread.required = unread_required;
+                    if !unread_required {
+                        unread.complete = true;
+                        unread.error = None;
+                    }
+                    unread
+                },
                 ..Default::default()
             };
             state.notifications.insert(id.into(), entry);
@@ -703,6 +761,7 @@ impl NativeService {
         self.publish();
         if succeeded {
             self.hydrate_comment_details(id, generation, notified);
+            self.sync_unread(id, generation);
         }
     }
     fn comment_details_active(&self, id: &str, generation: u64) -> bool {
@@ -1109,7 +1168,16 @@ impl NativeService {
                     item["read"] = json!(read);
                 }
             }
-            state.notifications.get_mut(id).unwrap().feed.items = changed;
+            let entry = state.notifications.get_mut(id).unwrap();
+            entry.feed.items = changed;
+            if !entry.unread.complete || entry.unread.loading {
+                entry.unread.complete = false;
+                entry.unread.continuation = Value::Null;
+                entry.unread.seen.clear();
+            }
+            if entry.unread.loading {
+                state.refresh_after_mutation.insert(id.into());
+            }
             state.mutations.insert(id.into());
             break (before, *state.generations.get(id).unwrap_or(&0));
         };
@@ -2112,6 +2180,7 @@ mod tests {
         match text(request, "method") {
             "profile" => ok(json!({"name":"합성 사용자","userId":"self"})),
             "notifications" => ok(json!({"items":[item(request,"one",false)]})),
+            "unreadNotifications" => ok(json!({"items":[]})),
             "enrichNotificationComments" => ok(request["items"].clone()),
             "markRead" => ok(Value::Null),
             "work" => ok(json!({"issues":[],"mergeRequests":[]})),
@@ -4109,4 +4178,6 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert!(f.events.lock().unwrap().is_empty());
     }
+    include!("native_unread_tests.rs");
+    include!("native_unread_race_tests.rs");
 }

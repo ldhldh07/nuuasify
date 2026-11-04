@@ -10,4 +10,7 @@ struct ConnectedAccount: Identifiable {
   var error: String { raw["error"].string }
   var syncing: Bool { raw["syncing"].bool }
   var hasOlder: Bool { raw["hasOlder"].bool }
+  var unreadComplete: Bool { raw["unreadComplete"] != .bool(false) }
+  var loadingUnread: Bool { raw["loadingUnread"].bool }
+  var unreadError: String { raw["unreadError"].string }
 }

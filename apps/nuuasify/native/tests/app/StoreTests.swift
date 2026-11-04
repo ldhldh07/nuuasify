@@ -162,6 +162,40 @@ private actor ControlledReads {
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .empty
       && presentation.inbox.connectionDotStatus == .connected && !presentation.inbox.hasInboxFilters,
       "completed empty inbox has connected status and no active filter")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true}]"#)
+    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .loading,
+      "an empty initial page cannot claim all checked while older unread is still being fetched")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadError":"합성 조회 실패"}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .error,
+      "failed exhaustive unread lookup cannot display an empty success state")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true}]"#,
+      notifications: #"[{"id":"available","accountId":"first","product":"jira","read":false}]"#)
+    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .ready
+      && presentation.inbox.visibleNotifications.map(\.id) == ["first:available"],
+      "latest unread stays visible and selectors remain available during older unread lookup")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .empty,
+      "all checked is available after exhaustive unread lookup completes")
+    let legacyAccount = ConnectedAccount(raw: value(#"{"id":"legacy"}"#))
+    expect(legacyAccount.unreadComplete && !legacyAccount.loadingUnread && legacyAccount.unreadError.isEmpty,
+      "legacy and sample account snapshots without exhaustive unread fields remain complete")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","name":"비공개 합성 이름","lastSyncAt":1,"unreadComplete":false,"unreadError":"합성 조회 실패"}]"#)
+    let incomplete = presentation.inbox.unreadAccounts[0]
+    expect(presentation.inbox.unreadStatusMessage(incomplete) == "Atlassian 미읽음 확인을 완료하지 못했어요."
+      && presentation.inbox.canRetryUnread(incomplete),
+      "incomplete unread failure has service-only status and an available retry")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadError":"합성 조회 실패"}]"#)
+    expect(!presentation.inbox.canRetryUnread(presentation.inbox.unreadAccounts[0]),
+      "an active exhaustive unread request disables duplicate retry")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false}]"#, online: false)
+    expect(presentation.inbox.inboxPresentationStatus == .error
+      && !presentation.inbox.canRetryUnread(presentation.inbox.unreadAccounts[0]),
+      "offline incomplete unread stays incomplete without an enabled network retry")
+    presentation.inbox.selectedProducts = ["gitlab"]
+    expect(presentation.inbox.unreadAccounts.isEmpty && presentation.inbox.inboxPresentationStatus == .empty,
+      "an unrelated service's catchup does not block a filtered empty inbox")
+    presentation.inbox.selectedProducts = []
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true}]"#)
     presentation.inbox.selectedProducts = ["gitlab"]
     expect(presentation.inbox.hasInboxFilters, "product-only filtering distinguishes filtered empty results")
     presentation.inbox.selectedProducts = []
@@ -261,12 +295,20 @@ private actor ControlledReads {
     filterStore.query = ""
     filterStore.inbox.selectedProducts = ["jira", "gitlab"]
     expect(filterStore.inbox.visibleNotifications.count == 2, "product choices support multiple selections")
+    expect(filterStore.inbox.olderAccounts.isEmpty,
+      "unread view never exposes manual history pagination even when older pages exist")
+    filterStore.inbox.setInboxMode(false)
     filterStore.inbox.selectedProducts = ["confluence"]
     expect(filterStore.inbox.olderAccounts.map(\.id) == ["a"], "Confluence filter keeps only Atlassian older feeds")
     filterStore.inbox.selectedProducts = ["gitlab"]
     expect(filterStore.inbox.olderAccounts.map(\.id) == ["g"], "GitLab filter excludes unrelated older feeds")
     filterStore.inbox.selectedProducts = []
     expect(filterStore.inbox.olderAccounts.map(\.id) == ["a", "g"], "empty product selection includes every available older feed")
+    filterStore.inbox.accountFilter = "g"
+    expect(filterStore.inbox.olderAccounts.map(\.id) == ["g"], "history pagination respects the selected account")
+    filterStore.inbox.accountFilter = "all"
+    filterStore.inbox.setInboxMode(true)
+    expect(filterStore.inbox.olderAccounts.isEmpty, "returning to unread hides history pagination again")
     let rule = CommentRuleDraft(
       value(
         "{\"id\":\"rule\",\"name\":\"합성 규칙\",\"pattern\":\"(?<actor>.*)\",\"titleTemplate\":\"${actor}\",\"actorFilter\":{\"mode\":\"blocklist\",\"names\":[\"본문 작성자\"]}}"

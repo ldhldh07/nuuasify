@@ -1,0 +1,281 @@
+#[test]
+fn unread_pages_are_automatic_progressive_and_separate_from_history() {
+    let gate = Arc::new(Gate::default());
+    let incoming = gate.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => {
+            if request["options"]["continuation"].is_null() {
+                ok(
+                    json!({"items":[item(&request,"recent",true)],"continuation":{"pending":6,"done":6}}),
+                )
+            } else {
+                ok(json!({"items":[item(&request,"history",true)],"continuation":null}))
+            }
+        }
+        "unreadNotifications" => {
+            if request["continuation"].is_null() {
+                ok(json!({"items":[item(&request,"old-one",false)],"continuation":{"pending":2}}))
+            } else {
+                incoming.enter();
+                ok(json!({"items":[item(&request,"old-two",false)],"continuation":null}))
+            }
+        }
+        _ => default_response(&request),
+    });
+    let id = f.account("gitlab");
+    let service = f.service.clone();
+    let worker = thread::spawn(move || service.refresh(0));
+    gate.wait(1);
+    let progressive = f.service.snapshot();
+    assert!(progressive["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == "old-one"));
+    assert_eq!(progressive["accounts"][0]["loadingUnread"], true);
+    assert_eq!(progressive["accounts"][0]["unreadComplete"], false);
+    assert_eq!(progressive["accounts"][0]["hasOlder"], true);
+    gate.release();
+    worker.join().unwrap();
+    let complete = f.service.snapshot();
+    assert_eq!(complete["notifications"].as_array().unwrap().len(), 3);
+    assert_eq!(complete["accounts"][0]["unreadComplete"], true);
+    assert_eq!(complete["accounts"][0]["loadingUnread"], false);
+    assert_eq!(
+        f.service.state.lock().unwrap().notifications[&id]
+            .feed
+            .continuation,
+        json!({"pending":6,"done":6})
+    );
+    f.service.load_older(&id).unwrap();
+    f.service.refresh(0);
+    assert!(f.service.snapshot()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == "old-two"));
+    assert!(!f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(event, _)| event == "new-notifications"));
+}
+
+#[test]
+fn unread_failure_retains_rows_and_resumes_after_server_backoff() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let count = calls.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => {
+            ok(json!({"items":[item(&request,"recent",false)],"continuation":{"pending":6}}))
+        }
+        "unreadNotifications" => {
+            let attempt = count.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                ok(json!({"items":[item(&request,"old",false)],"continuation":{"pending":2}}))
+            } else if attempt == 1 {
+                json!({"ok":false,"error":{"message":"서버 대기","status":429,"retryAfterMs":120000}})
+            } else {
+                assert!(
+                    request["continuation"].is_null(),
+                    "retry must refresh shifted pending offsets"
+                );
+                ok(json!({"items":[item(&request,"oldest",false)]}))
+            }
+        }
+        _ => default_response(&request),
+    });
+    let id = f.account("gitlab");
+    f.service.refresh(0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let failed = f.service.snapshot();
+    assert_eq!(failed["accounts"][0]["unreadComplete"], false);
+    assert_eq!(failed["accounts"][0]["unreadError"], "서버 대기");
+    assert_eq!(failed["notifications"].as_array().unwrap().len(), 2);
+    assert!(f.service.retry_account(&id).is_err());
+    f.service.refresh(0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    f.advance(120000);
+    f.service.retry_account(&id).unwrap();
+    assert_eq!(f.service.snapshot()["accounts"][0]["unreadComplete"], true);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn completed_unread_scans_reconcile_remote_reads_without_old_alerts() {
+    let scans = Arc::new(AtomicU64::new(0));
+    let count = scans.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => {
+            ok(json!({"items":[item(&request,"recent",true)],"continuation":{"pending":6}}))
+        }
+        "unreadNotifications" => {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                ok(json!({"items":[item(&request,"old",false)]}))
+            } else {
+                ok(json!({"items":[]}))
+            }
+        }
+        _ => default_response(&request),
+    });
+    f.account("gitlab");
+    f.service.refresh(0);
+    f.service.refresh(0);
+    let snapshot = f.service.snapshot();
+    assert_eq!(
+        snapshot["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "old")
+            .unwrap()["read"],
+        true
+    );
+    assert_eq!(snapshot["accounts"][0]["hasOlder"], true);
+    assert!(!f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(event, _)| event == "new-notifications"));
+}
+
+#[test]
+fn unread_reconciliation_finishes_when_the_recent_feed_no_longer_has_a_pending_cursor() {
+    let scans = Arc::new(AtomicU64::new(0));
+    let count = scans.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => ok(
+            json!({"items":[item(&request,"recent",true)],"continuation":if count.load(Ordering::SeqCst)==0 {json!({"pending":6})} else {Value::Null}}),
+        ),
+        "unreadNotifications" => {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                ok(json!({"items":[item(&request,"old",false)]}))
+            } else {
+                ok(json!({"items":[]}))
+            }
+        }
+        _ => default_response(&request),
+    });
+    f.account("gitlab");
+    f.service.refresh(0);
+    f.service.refresh(0);
+    let snapshot = f.service.snapshot();
+    assert!(snapshot["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["read"] == true));
+    assert_eq!(scans.load(Ordering::SeqCst), 2);
+    f.service.refresh(0);
+    assert_eq!(
+        scans.load(Ordering::SeqCst),
+        2,
+        "a complete recent feed with no retained unread needs no extra scan"
+    );
+}
+
+#[test]
+fn stopped_unread_worker_cannot_commit_or_fetch_another_page() {
+    let gate = Arc::new(Gate::default());
+    let incoming = gate.clone();
+    let calls = Arc::new(AtomicU64::new(0));
+    let count = calls.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => {
+            ok(json!({"items":[item(&request,"recent",true)],"continuation":{"pending":6}}))
+        }
+        "unreadNotifications" => {
+            count.fetch_add(1, Ordering::SeqCst);
+            incoming.enter();
+            ok(json!({"items":[item(&request,"late",false)],"continuation":{"pending":2}}))
+        }
+        _ => default_response(&request),
+    });
+    f.account("gitlab");
+    let service = f.service.clone();
+    let worker = thread::spawn(move || service.refresh(0));
+    gate.wait(1);
+    f.service.stop();
+    f.events.lock().unwrap().clear();
+    gate.release();
+    worker.join().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.service.snapshot()["notifications"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(f.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn unread_pagination_rejects_a_cursor_that_does_not_advance() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let count = calls.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => ok(json!({"items":[],"continuation":{"pending":6}})),
+        "unreadNotifications" => {
+            count.fetch_add(1, Ordering::SeqCst);
+            ok(json!({"items":[],"continuation":{"pending":2}}))
+        }
+        _ => default_response(&request),
+    });
+    f.account("gitlab");
+    f.service.refresh(0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(f.service.snapshot()["accounts"][0]["unreadComplete"], false);
+    assert!(f.service.snapshot()["accounts"][0]["unreadError"]
+        .as_str()
+        .unwrap()
+        .contains("페이지"));
+}
+
+#[test]
+fn unread_is_not_complete_while_old_comment_filtering_is_unresolved() {
+    let gate = Arc::new(Gate::default());
+    let incoming = gate.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => ok(json!({"items":[],"continuation":{"after":"history"}})),
+        "unreadNotifications" => {
+            let mut comment = item(&request, "old-comment", false);
+            comment["url"] = json!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101");
+            ok(json!({"items":[comment]}))
+        }
+        "enrichNotificationComments"
+            if request["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["id"] == "old-comment")) =>
+        {
+            incoming.enter();
+            let mut items = request["items"].clone();
+            for item in items.as_array_mut().unwrap() {
+                item["commentText"] = json!("normal synthetic comment");
+            }
+            ok(items)
+        }
+        _ => default_response(&request),
+    });
+    f.account("atlassian");
+    let service = f.service.clone();
+    let worker = thread::spawn(move || service.refresh(0));
+    gate.wait(1);
+    let pending = f.service.snapshot();
+    assert_eq!(pending["accounts"][0]["unreadComplete"], false);
+    assert_eq!(pending["accounts"][0]["loadingUnread"], true);
+    assert!(pending["notifications"].as_array().unwrap().is_empty());
+    gate.release();
+    worker.join().unwrap();
+    let ready = f.service.snapshot();
+    assert_eq!(ready["accounts"][0]["unreadComplete"], true);
+    assert_eq!(ready["notifications"][0]["id"], "old-comment");
+    assert!(!f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(event, _)| event == "new-notifications"));
+}
