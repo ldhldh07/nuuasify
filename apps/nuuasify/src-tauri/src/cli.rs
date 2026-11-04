@@ -26,7 +26,7 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
     }
     if ![
         "status", "doctor", "start", "list", "refresh", "work", "context", "brief", "open", "read",
-        "unread", "show", "hide",
+        "unread", "show", "hide", "retry",
     ]
     .contains(&command)
     {
@@ -44,7 +44,8 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
         if (["--all", "--reviews", "--attention"].contains(&value) && command == "work")
             || (value == "--refresh" && ["work", "context", "brief"].contains(&command))
             || (value == "--full" && command == "context")
-            || (value == "--unread" && command == "list")
+            || (["--unread", "--grouped"].contains(&value) && command == "list")
+            || (value == "--group" && ["open", "read", "unread"].contains(&command))
         {
             p[&value[2..]] = json!(true);
             continue;
@@ -62,7 +63,7 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
                 || (command == "work" && ["query", "limit"].contains(&k))
                 || (command == "context" && ["site", "accountId"].contains(&k))
                 || (command == "brief" && k == "limit")
-                || (k == "accountId" && ["open", "read", "unread"].contains(&command));
+                || (k == "accountId" && ["open", "read", "unread", "retry"].contains(&command));
             if !allowed {
                 return Err(format!("Option {value} is not supported for {command}."));
             }
@@ -125,6 +126,9 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
         > 1
     {
         return Err("--all, --reviews and --attention cannot be combined.".into());
+    }
+    if command == "retry" && p["accountId"].is_null() {
+        return Err("retry requires --account ID.".into());
     }
     if command == "context" && !p["accountId"].is_null() && p["full"] != true {
         return Err("context --account requires --full.".into());
@@ -402,6 +406,43 @@ mod tests {
         assert_eq!(p["params"]["key"], "DEMO-1");
     }
     #[test]
+    fn activity_options_are_explicit_and_account_retry_requires_a_target() {
+        let parse_args =
+            |args: &[&str]| parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            parse_args(&["list", "--grouped", "--unread"]).unwrap()["params"],
+            json!({"grouped":true,"unread":true})
+        );
+        for command in ["read", "unread"] {
+            assert_eq!(
+                parse_args(&[command, "one", "two", "--account", "a", "--group"]).unwrap()
+                    ["params"],
+                json!({"ids":["one","two"],"accountId":"a","group":true})
+            );
+        }
+        assert_eq!(
+            parse_args(&["open", "one", "--group"]).unwrap()["params"],
+            json!({"id":"one","group":true})
+        );
+        assert_eq!(
+            parse_args(&["retry", "--account", "a"]).unwrap(),
+            json!({"command":"retry","params":{"accountId":"a"}})
+        );
+        for args in [
+            vec!["retry"],
+            vec!["retry", "a", "--account", "a"],
+            vec!["retry", "--account"],
+            vec!["retry", "--account", "a", "--account", "b"],
+            vec!["retry", "--group"],
+            vec!["list", "--group"],
+            vec!["read", "one", "--account", "a", "--grouped"],
+            vec!["open", "one", "--read"],
+            vec!["status", "--grouped"],
+        ] {
+            assert!(parse_args(&args).is_err(), "{args:?}");
+        }
+    }
+    #[test]
     fn launcher_handles_quotes_without_replacing_unmanaged_files() {
         let d = std::env::temp_dir().join(format!("nuuasify-cli-{}", uuid::Uuid::new_v4()));
         let app = d.join("it's app.app");
@@ -418,6 +459,22 @@ mod tests {
         assert_eq!(
             String::from_utf8(out.stdout).unwrap().trim(),
             "--cli doctor"
+        );
+        // Upgrades must replace the old managed launcher that always opened the window.
+        fs::write(
+            bin.join("nuuasify"),
+            "#!/bin/sh\n# nuuasify-managed-cli-v1\nexit 99\n",
+        )
+        .unwrap();
+        install(&app, Some(bin.clone())).unwrap();
+        let upgraded = std::process::Command::new(bin.join("nuuasify"))
+            .args(["list", "--grouped"])
+            .output()
+            .unwrap();
+        assert!(upgraded.status.success());
+        assert_eq!(
+            String::from_utf8(upgraded.stdout).unwrap().trim(),
+            "--cli list --grouped"
         );
         fs::write(bin.join("nuuasify"), "unmanaged").unwrap();
         assert!(install(&app, Some(bin)).is_err());

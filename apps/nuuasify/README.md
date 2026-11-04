@@ -146,7 +146,7 @@ Jira의 **연속 활동**은 같은 계정, HTTPS 사이트와 포트, 티켓, �
 
 Jira 댓글은 같은 계정, 사이트, 티켓, 발신자, 이벤트에서 첫 알림부터 30초 이내인 항목을 묶습니다. Confluence 페이지 업데이트는 같은 계정, 사이트, 스페이스, 발신자, 이벤트에서 첫 알림부터 2분 이내이면 페이지가 달라도 묶습니다. 시간이 연쇄적으로 늘어나는 방식은 아닙니다.
 
-발신자나 필요한 메타데이터가 없으면 묶지 않고, 기존 30초 댓글 묶음에는 멘션, 할당, 다른 이벤트를 섞지 않습니다. 연속 활동은 시간과 주체가 가까운 작업의 요약이며 같은 댓글이나 하나의 서버 이벤트라는 증명은 아닙니다. 실제 push ID는 없으므로 같은 push라고 단정하지 않습니다. 펼치면 원본 제목/링크/읽음 상태가 유지되며, 묶음 읽음은 원본 항목들에 반영합니다. 표시 개수와 CLI `list`는 원본 알림 기준입니다.
+발신자나 필요한 메타데이터가 없으면 묶지 않고, 기존 30초 댓글 묶음에는 멘션, 할당, 다른 이벤트를 섞지 않습니다. 연속 활동은 시간과 주체가 가까운 작업의 요약이며 같은 댓글이나 하나의 서버 이벤트라는 증명은 아닙니다. 실제 push ID는 없으므로 같은 push라고 단정하지 않습니다. 펼치면 원본 제목/링크/읽음 상태가 유지되며, 묶음 읽음은 원본 항목들에 반영합니다. 표시 개수와 기본 CLI `list`는 원본 알림 기준입니다. `list --grouped`는 서비스가 연결한 Jira 활동을 묶어 반환합니다.
 
 ### 알림 전체 읽음
 
@@ -366,7 +366,9 @@ nuuasify doctor
 nuuasify start
 nuuasify status
 nuuasify list --product jira --unread --query 예약 --limit 20
+nuuasify list --product jira --unread --grouped
 nuuasify refresh
+nuuasify retry --account ACCOUNT_ID
 nuuasify work --refresh
 nuuasify work --reviews
 nuuasify work --all --query DEMO-2424
@@ -385,8 +387,9 @@ nuuasify brief --refresh --limit 10
 | `doctor` | 앱 설치, 동봉 런타임, 로컬 연결 상태. 계정 데이터는 반환하지 않음 |
 | `start` | 앱을 백그라운드로 시작하고 CLI 준비까지 대기. 이미 실행 중이면 재사용 |
 | `status` | 앱 버전, 연결, 조회 오류, 재시도 시각, 알림 개수 |
-| `list` | 현재 알림 캐시 검색. `--product`, `--unread`, `--query`, `--account`, `--limit` |
+| `list` | 현재 알림 캐시 검색. `--product`, `--unread`, `--query`, `--account`, `--limit`, `--grouped` |
 | `refresh` | 알림 갱신. 업무 갱신은 `work/brief/context --refresh` 사용 |
+| `retry --account ID` | 한 계정 다시 연결. 일반 오류 대기는 해제하고 429/Retry-After는 유지 |
 | `work` | 내 업무. `--all`, `--reviews`, `--attention` 중 하나로 보기 선택 |
 | `context KEY` | 현재 수집된 티켓 카드와 원본 알림 최대 50개 |
 | `context KEY --full` | 목록 밖의 Jira 티켓도 본문, 최근 댓글, 연결 MR과 함께 조회 |
@@ -397,6 +400,23 @@ nuuasify brief --refresh --limit 10
 | `show`, `hide` | 메뉴바 창 표시/숨김 |
 
 `work`는 `--query`, `--limit`, `--refresh`를 지원합니다. 보기 플래그 세 개는 함께 사용할 수 없습니다. `brief`는 `--limit`, `--refresh`를 지원합니다. 목록 제한은 기본 20, 범위는 1~200입니다. `brief --limit`은 **각 섹션에 따로** 적용합니다.
+
+### 활동 묶음 조회와 처리
+
+`list`의 각 Jira 알림에는 서비스가 이미 계산한 `jiraActivity`가 포함될 수 있습니다. 허용한 `id`, `title`, `summary`, `changeCount`, `attachmentCount`, `hasMention`, `correlation` 필드만 반환합니다. `context`와 `brief`의 알림에도 같은 정보가 적용되며 추가 API 조회는 없습니다.
+
+`list --grouped`는 같은 계정의 같은 `jiraActivity.id`만 묶습니다. 그 외 알림은 개별 항목입니다. UI의 예전 댓글/Confluence 시간 기반 묶음은 이 옵션의 대상이 아닙니다. 각 결과의 `id`는 대표 원본 알림 ID이고 `notificationIds`, `count`, `unreadCount`가 전체 구성원을 나타냅니다. `total`은 필터에 맞는 묶음 수, `notificationTotal`은 그 묶음들의 원본 알림 수입니다. 검색/미읽음 필터에 구성원 하나가 맞아도 묶음 전체를 반환하며 `--limit`은 묶음 단위로 적용합니다.
+
+```sh
+nuuasify list --unread --grouped --limit 10
+nuuasify open NOTIFICATION_ID --account ACCOUNT_ID --group
+nuuasify read NOTIFICATION_ID --account ACCOUNT_ID --group
+nuuasify unread NOTIFICATION_ID --account ACCOUNT_ID --group
+```
+
+`--group`은 해당 원본 알림이 속한 현재 캐시의 활동 전체로 확장합니다. `open --group`은 댓글 링크를 우선해서 열며 읽음 상태는 변경하지 않습니다. `read/unread --group`만 구성원 전체를 원격에서도 변경합니다. 중복 제거 후 최대 100개이며 상한을 넘거나 ID가 잘못되면 일부만 처리하지 않고 거절합니다. GitLab 미읽음 제한은 같습니다. 이 옵션과 `retry`는 현재 네이티브 앱에서 지원합니다.
+
+CLI 파일은 있지만 명령이 앱 창만 연다면 예전 관리 런처일 수 있습니다. 설정의 **CLI 설치** 또는 동봉 설치 스크립트로 갱신한 다음 `nuuasify doctor`에서 `standaloneRuntime: true`를 확인합니다. 이미 열려 있던 셸이 경로를 모르면 새 터미널을 열거나 `~/.local/bin/nuuasify doctor`로 직접 실행합니다.
 
 ### 확인 필요한 업무: `work --attention`
 
@@ -562,9 +582,10 @@ npm run test:native
 npm run test:native -- --gui-session
 npm run pack:native
 npm run smoke:native
+npm run smoke:cli:native
 ```
 
-Swift 앱은 `native/build/nuuasify.app`에 생성됩니다. `test:native`는 상태·정책과 bridge 계약, `--gui-session`은 실제 SwiftUI/NSScrollView와 종료 경로를 추가로 검사합니다. `smoke:native`는 실제 패키지, 별도 임시 프로필과 loopback provider로 재시도, 읽음, 규칙·주체 필터, 업무·상세, CLI와 저장 암호화 호환성을 확인합니다. 일부 경로는 실제 AX 버튼을 실행하지만 물리 키보드/IME/VoiceOver나 회사 시스템 알림 클릭 전수검사를 대신하지 않습니다.
+Swift 앱은 `native/build/nuuasify.app`에 생성됩니다. `test:native`는 상태·정책과 bridge 계약, `--gui-session`은 실제 SwiftUI/NSScrollView와 종료 경로를 추가로 검사합니다. `smoke:native`는 실제 패키지, 별도 임시 프로필과 loopback provider로 재시도, 읽음, 규칙·주체 필터, 업무·상세, CLI와 저장 암호화 호환성을 확인합니다. `smoke:cli:native`는 별도 합성 프로필의 실제 패키지와 관리 런처로 묶음 조회/읽음/미읽음, 계정별 재연결과 추가 조회 없는 캐시 검색을 검사합니다. 일부 경로는 실제 AX 버튼을 실행하지만 물리 키보드/IME/VoiceOver나 회사 시스템 알림 클릭 전수검사를 대신하지 않습니다.
 
 ```sh
 # 설치 패키지도 실제 계정 대신 격리한 합성 프로필로 검사:

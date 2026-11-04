@@ -60,6 +60,8 @@ function createControlHandler({ service, getWork, getFullContext, openExternal, 
   return async ({ command, params = {} }) => {
     if (!params || typeof params !== "object" || Array.isArray(params))
       throw new Error("잘못된 명령 인수예요.");
+    if (command === "retry" || params.group !== undefined || params.grouped !== undefined)
+      throw new Error("활동 묶음과 계정 재연결 명령은 현재 네이티브 앱에서 사용할 수 있어요.");
     switch (command) {
       case "status":
         return status();

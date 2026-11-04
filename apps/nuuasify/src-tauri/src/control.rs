@@ -1,4 +1,5 @@
 use crate::{
+    notification_groups as groups,
     runtime::Runtime,
     workboard::{self as board, list, pick, text},
 };
@@ -23,20 +24,6 @@ pub fn status(runtime: &Runtime) -> Value {
     let s = runtime.service.snapshot();
     json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":list(&s["accounts"]).iter().map(|a|pick(a,&["id","provider","name","syncing","lastSyncAt","error","nextRetryAt"])).collect::<Vec<_>>(),"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
 }
-fn resolve(runtime: &Runtime, id: &Value, account: &Value) -> Result<Value, String> {
-    let id = id
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 4096)
-        .ok_or("알림 ID를 지정해 주세요.")?;
-    let matches: Vec<_> = list(&runtime.service.snapshot()["notifications"])
-        .into_iter()
-        .filter(|n| n["id"] == id && (account.is_null() || n["accountId"] == *account))
-        .collect();
-    if matches.len() != 1 {
-        return Err("알림을 하나로 찾을 수 없어요. --account로 계정을 지정해 주세요.".into());
-    }
-    Ok(matches[0].clone())
-}
 fn limit(params: &Value) -> Result<usize, String> {
     params
         .get("limit")
@@ -59,10 +46,28 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
         return Err("잘못된 명령 인수예요.".into());
     }
     let command = text(request, "command");
+    for key in ["grouped", "group"] {
+        if p.get(key).is_some_and(|value| !value.is_boolean()) {
+            return Err(format!("{key}는 boolean이어야 해요."));
+        }
+    }
+    if (p.get("grouped").is_some() && command != "list")
+        || (p.get("group").is_some() && !["open", "read", "unread"].contains(&command))
+    {
+        return Err("이 명령에서 지원하지 않는 묶음 옵션이에요.".into());
+    }
     match command {
         "status" => Ok(status(runtime)),
         "refresh" => {
             runtime.service.dispatch("refresh", Value::Null)?;
+            Ok(status(runtime))
+        }
+        "retry" => {
+            let account = p["accountId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("--account로 계정을 지정해 주세요.")?;
+            runtime.service.dispatch("account-retry", json!(account))?;
             Ok(status(runtime))
         }
         "show" | "hide" => {
@@ -70,7 +75,9 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
             Ok(json!({"visible":command=="show"}))
         }
         "open" => {
-            let item = resolve(runtime, &p["id"], &p["accountId"])?;
+            let items = list(&runtime.service.snapshot()["notifications"]);
+            let selected = groups::resolve(&items, &p["id"], &p["accountId"])?;
+            let item = groups::open_target(&items, selected, p["group"] == true);
             if text(&item, "url").is_empty() {
                 return Err("이 알림에는 열 수 있는 링크가 없어요.".into());
             }
@@ -88,13 +95,8 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
                 .as_array()
                 .filter(|a| !a.is_empty() && a.len() <= 100)
                 .ok_or("알림 ID는 1~100개 지정해 주세요.")?;
-            let mut unique = vec![];
-            for id in ids {
-                resolve(runtime, id, &p["accountId"])?;
-                if !unique.contains(id) {
-                    unique.push(id.clone());
-                }
-            }
+            let items = list(&runtime.service.snapshot()["notifications"]);
+            let unique = groups::read_ids(&items, ids, &p["accountId"], p["group"] == true)?;
             runtime.service.dispatch(
                 "read",
                 json!({"accountId":account,"ids":unique,"read":command=="read"}),
@@ -120,22 +122,13 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
                 .transpose()?
                 .unwrap_or("")
                 .to_lowercase();
-            let items: Vec<_> = list(&runtime.service.snapshot()["notifications"])
+            let notifications = list(&runtime.service.snapshot()["notifications"]);
+            if p["grouped"] == true {
+                return Ok(groups::grouped_list(&notifications, p, &q, n));
+            }
+            let items: Vec<_> = notifications
                 .into_iter()
-                .filter(|n| {
-                    (p["unread"] != true || n["read"] != true)
-                        && (p["product"].is_null() || p["product"] == n["product"])
-                        && (p["accountId"].is_null() || p["accountId"] == n["accountId"])
-                        && (q.is_empty()
-                            || format!(
-                                "{} {} {}",
-                                text(n, "title"),
-                                text(n, "description"),
-                                text(n, "url")
-                            )
-                            .to_lowercase()
-                            .contains(&q))
-                })
+                .filter(|item| groups::matches(item, p, &q))
                 .collect();
             Ok(
                 json!({"total":items.len(),"items":items.iter().take(n).map(|n|board::public_notification(n,false)).collect::<Vec<_>>()}),

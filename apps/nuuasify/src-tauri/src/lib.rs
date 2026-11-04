@@ -8,6 +8,7 @@ mod control;
 mod ffi;
 mod native_service;
 mod notification_activity;
+mod notification_groups;
 mod notification_model;
 mod providers;
 mod rules;
