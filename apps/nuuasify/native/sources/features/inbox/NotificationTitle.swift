@@ -1,14 +1,15 @@
 import AppKit
 import SwiftUI
 
-// An inline attachment keeps the badge and title in one wrapping text flow.
+// An inline attachment keeps the badge visible in the title's truncated text flow.
 // Its drawing handler scales with the display instead of shipping bitmap assets.
 struct NotificationTitle: View {
   let item: InboxNotification
 
   var body: some View {
-    title.accessibilityLabel(
-      item.eventLabel.isEmpty ? item.title : item.eventLabel + " " + item.title)
+    title.lineLimit(1).truncationMode(.tail)
+      .accessibilityLabel(
+        item.eventLabel.isEmpty ? item.title : item.eventLabel + " " + item.title)
   }
 
   private var title: Text {

@@ -157,11 +157,10 @@ private struct NotificationRow: View {
       } label: {
         VStack(alignment: .leading, spacing: 3) {
           NotificationTitle(item: item).font(.system(size: 11, weight: .medium)).foregroundColor(item.isRead ? AppTheme.muted : AppTheme.text)
-            .lineSpacing(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
           Text(item.description).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineLimit(1)
           if item.destination != item.url { Text("최근 수정 보기").font(.system(size: 9)).foregroundColor(AppTheme.muted) }
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).help("알림 열기, Command 클릭으로 창 유지")
+      }.buttonStyle(.plain).help("\(item.title)\n알림 열기, Command 클릭으로 창 유지")
       VStack(spacing: 4) {
         Text(parsedNotificationDate(item.timestamp).map { relativeTime($0) } ?? "").font(.system(size: 8)).foregroundColor(AppTheme.muted).lineLimit(1)
         if item.destination != item.url {
@@ -207,7 +206,7 @@ struct InboxBundleHeader: View {
       } label: {
         VStack(alignment: .leading, spacing: 4) {
           Text(bundle.title).font(.system(size: 11, weight: .semibold))
-            .multilineTextAlignment(.leading)
+            .lineLimit(1).truncationMode(.tail)
           Text(bundle.description).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineLimit(1)
           ForEach(Array(bundle.activitySummary.enumerated()), id: \.offset) { _, summary in
             Text(summary).font(.system(size: 9)).foregroundColor(AppTheme.text)
@@ -218,7 +217,7 @@ struct InboxBundleHeader: View {
       }.buttonStyle(.plain).accessibilityLabel(bundle.title)
         .accessibilityValue(([bundle.description] + bundle.activitySummary
           + [bundle.isRead ? "모두 읽음" : "읽지 않음 \(bundle.items.filter { !$0.isRead }.count)개"]).joined(separator: ", "))
-        .help("묶음 열기, Command 클릭으로 창 유지")
+        .help("\(bundle.title)\n묶음 열기, Command 클릭으로 창 유지")
       Button { store.inbox.toggleBundle(bundle.id) } label: {
         AppIcon(name: "chevron", size: 11).rotationEffect(.degrees(expanded ? 90 : 0))
           .frame(width: 24, height: 24).contentShape(Rectangle())
