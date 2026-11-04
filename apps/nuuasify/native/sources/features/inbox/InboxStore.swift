@@ -58,7 +58,10 @@ import SwiftUI
     if accounts.isEmpty { return isInitialInboxLoading ? .loading : .welcome }
     if !visibleNotifications.isEmpty { return .ready }
     if accounts.contains(where: { !$0.error.isEmpty }) { return .error }
-    return isInitialInboxLoading ? .loading : .empty
+    if unreadAccounts.contains(where: { !$0.unreadError.isEmpty }) || (!online && !unreadAccounts.isEmpty) {
+      return .error
+    }
+    return isInitialInboxLoading || !unreadAccounts.isEmpty ? .loading : .empty
   }
   var connectionDotStatus: ConnectionDotStatus {
     if !isDemo && !accounts.isEmpty && online
@@ -70,11 +73,28 @@ import SwiftUI
     return !timestamp.isEmpty && timestamp != "0"
   }
   var olderAccounts: [ConnectedAccount] {
-    accounts.filter { account in
-      account.hasOlder && (selectedProducts.isEmpty || selectedProducts.contains { product in
-        account.provider == "gitlab" ? product == "gitlab" : product != "gitlab"
-      })
+    guard !unreadOnly else { return [] }
+    return accounts.filter { $0.hasOlder && matchesInboxFilters($0) }
+  }
+  var unreadAccounts: [ConnectedAccount] {
+    guard unreadOnly && !isDemo else { return [] }
+    return accounts.filter { !$0.unreadComplete && matchesInboxFilters($0) }
+  }
+  func unreadStatusMessage(_ account: ConnectedAccount) -> String {
+    if !account.unreadError.isEmpty { return "\(account.serviceName) 미읽음 확인을 완료하지 못했어요." }
+    if !online { return "\(account.serviceName) 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요." }
+    return "\(account.serviceName) 미읽음 알림 확인 중…"
+  }
+  func canRetryUnread(_ account: ConnectedAccount) -> Bool {
+    online && !account.loadingUnread && !account.syncing && !operations.busy.contains("retry-" + account.id)
+  }
+  private func matchesInboxFilters(_ account: ConnectedAccount) -> Bool {
+    func supports(_ product: String) -> Bool {
+      account.provider == "gitlab" ? product == "gitlab" : product == "jira" || product == "confluence"
     }
+    return (accountFilter == "all" || accountFilter == account.id)
+      && (product == "all" || supports(product))
+      && (selectedProducts.isEmpty || selectedProducts.contains(where: supports))
   }
   var visibleNotifications: [InboxNotification] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)

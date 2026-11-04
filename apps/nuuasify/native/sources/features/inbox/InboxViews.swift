@@ -74,16 +74,31 @@ struct InboxView: View {
                 case .notification(let item): NotificationRow(store: store, item: item, bundlePosition: bundlePosition)
                 }
             }, footer: {
-              ForEach(store.inbox.olderAccounts) { account in
-                let isLoading = store.inbox.isLoadingOlder(account)
-                let error = account.raw["olderError"].string
-                VStack(spacing: 5) {
-                  Button(isLoading ? "불러오는 중…" : error.isEmpty ? "이전 알림 더 보기" : "이전 알림 다시 불러오기") {
-                    Task { await store.inbox.loadOlder(account) }
-                  }.buttonStyle(AppButtonStyle(.secondary)).disabled(isLoading)
-                  Text("\(account.serviceName), \(account.name)").font(.system(size: 9)).foregroundColor(AppTheme.muted)
-                  if !error.isEmpty { NoticeView(text: error, isError: true) }
-                }.frame(maxWidth: .infinity).padding(12)
+              if store.inbox.unreadOnly {
+                ForEach(store.inbox.unreadAccounts) { account in
+                  VStack(spacing: 5) {
+                    Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
+                    if !account.unreadError.isEmpty {
+                      NoticeView(text: account.unreadError, isError: true)
+                      Button("미읽음 다시 확인") { Task { await store.retryAccount(account) } }
+                        .buttonStyle(AppButtonStyle(.secondary)).disabled(!store.inbox.canRetryUnread(account))
+                        .accessibilityIdentifier("inbox-unread-retry-\(account.id)")
+                    }
+                  }.frame(maxWidth: .infinity).padding(12)
+                }
+              } else {
+                ForEach(store.inbox.olderAccounts) { account in
+                  let isLoading = store.inbox.isLoadingOlder(account)
+                  let error = account.raw["olderError"].string
+                  VStack(spacing: 5) {
+                    Button(isLoading ? "불러오는 중…" : error.isEmpty ? "이전 알림 더 보기" : "이전 알림 다시 불러오기") {
+                      Task { await store.inbox.loadOlder(account) }
+                    }.buttonStyle(AppButtonStyle(.secondary)).disabled(isLoading)
+                      .accessibilityIdentifier("inbox-older-\(account.id)")
+                    Text(account.serviceName).font(.system(size: 9)).foregroundColor(AppTheme.muted)
+                    if !error.isEmpty { NoticeView(text: error, isError: true) }
+                  }.frame(maxWidth: .infinity).padding(12)
+                }
               }
             })
           }.onChange(of: store.inbox.focusedNotificationID) { id in if let id = id { reader.scrollTo(id) } }

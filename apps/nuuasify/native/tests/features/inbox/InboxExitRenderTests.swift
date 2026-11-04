@@ -154,6 +154,50 @@ import SwiftUI
     pump(0.1)
     expect(modeButtons().allSatisfy(isEnabled) && store.inbox.unreadOnly,
       "later refreshing preserves interactive controls and the selected mode")
+    var catchup = fixture.object
+    catchup["notifications"] = .array([])
+    var catchupAccount = fixture["accounts"].array[0].object
+    catchupAccount["name"] = .string("표시하지 않을 합성 이름")
+    catchupAccount["hasOlder"] = .bool(true)
+    catchupAccount["unreadComplete"] = .bool(false)
+    catchupAccount["loadingUnread"] = .bool(true)
+    catchup["accounts"] = .array([.object(catchupAccount)])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+    pump(0.3)
+    func control(identifier: String) -> NSObject? {
+      descendants(host).first { object in
+        let selector = NSSelectorFromString("accessibilityIdentifier")
+        guard object.responds(to: selector) else { return false }
+        return object.perform(selector)?.takeUnretainedValue() as? String == identifier
+      }
+    }
+    capture(host, name: "unread-checking")
+    expect(modeButtons().allSatisfy(isEnabled), "exhaustive unread catchup does not disable loaded view selectors")
+    expect(control(identifier: "inbox-older-account") == nil,
+      "actual unread catchup has no manual history button")
+    catchupAccount["loadingUnread"] = .bool(false)
+    catchupAccount["unreadError"] = .string("합성 미읽음 조회 오류")
+    catchup["accounts"] = .array([.object(catchupAccount)])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+    pump(0.2)
+    let unreadRetry = control(identifier: "inbox-unread-retry-account")
+    capture(host, name: "unread-failed")
+    expect(unreadRetry != nil && isEnabled(unreadRetry!),
+      "actual failed incomplete unread exposes an enabled retry")
+    catchupAccount["loadingUnread"] = .bool(true)
+    catchup["accounts"] = .array([.object(catchupAccount)])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+    pump(0.1)
+    expect(control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
+      "an active unread retry exposes disabled semantics")
+    store.inbox.setInboxMode(false)
+    host.needsLayout = true
+    host.layoutSubtreeIfNeeded()
+    pump(0.3)
+    capture(host, name: "all-history")
+    expect(control(identifier: "inbox-older-account") != nil,
+      "actual all view preserves the older history control")
+    store.inbox.setInboxMode(true)
     for (name, online, error) in [("failed", true, "합성 연결 오류"), ("offline", false, "")] {
       var terminal = pending
       var account = pendingAccount

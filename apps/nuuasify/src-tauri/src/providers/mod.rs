@@ -21,7 +21,7 @@ const BODY_LIMIT: u64 = 16 * 1024 * 1024;
 const COMMENT_CACHE_LIMIT: usize = 256;
 const SITE_QUERY: &str = "query NuuasifySite { tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
 const ME_QUERY: &str = "query NuuasifyMe { me { user { accountId name picture } } tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
-const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category content { type message url entity { title url } path { title url } actor { displayName ari } } } } } } }";
+const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String, $filter: InfluentsNotificationFilter) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category content { type message url entity { title url } path { title url } actor { displayName ari } } } } } } }";
 
 #[derive(Clone, Debug)]
 pub struct ProviderError {
@@ -493,6 +493,32 @@ impl Providers {
         if let Some(result) = self.fixture("notifications", account, json!({"options":options})) {
             return result;
         }
+        self.notification_page(account, options, false)
+    }
+    pub fn unread_notifications(
+        &self,
+        account: &Value,
+        continuation: &Value,
+    ) -> Result<Value, ProviderError> {
+        if let Some(result) = self.fixture(
+            "unreadNotifications",
+            account,
+            json!({"continuation":continuation}),
+        ) {
+            return result;
+        }
+        self.notification_page(
+            account,
+            &json!({"continuation":continuation,"includeCommentDetails":false}),
+            true,
+        )
+    }
+    fn notification_page(
+        &self,
+        account: &Value,
+        options: &Value,
+        unread_only: bool,
+    ) -> Result<Value, ProviderError> {
         let continuation = options.get("continuation").filter(|v| !v.is_null());
         let mut items = Vec::new();
         let mut next = Value::Null;
@@ -502,12 +528,16 @@ impl Providers {
                 .and_then(|c| c.get("after"))
                 .cloned()
                 .unwrap_or(Value::Null);
-            let pages = if continuation.is_some() { 1 } else { 10 };
+            let pages = if continuation.is_some() || unread_only {
+                1
+            } else {
+                10
+            };
             for page in 0..pages {
                 let data = self.graphql(
                     account,
                     FEED_QUERY,
-                    json!({"first":100,"after":after,"site":site}),
+                    json!({"first":100,"after":after,"site":site,"filter":if unread_only { json!({"readStateFilter":"unread"}) } else { Value::Null }}),
                 )?;
                 let feed = &data["notifications"]["notificationFeed"];
                 let nodes = feed["nodes"].as_array().ok_or_else(|| {
@@ -533,6 +563,9 @@ impl Providers {
         } else {
             let mut cursors = serde_json::Map::new();
             for state in ["pending", "done"] {
+                if unread_only && state == "done" {
+                    continue;
+                }
                 let first = if let Some(c) = continuation {
                     c[state].as_u64().unwrap_or(0)
                 } else {
@@ -541,7 +574,11 @@ impl Providers {
                 if first == 0 {
                     continue;
                 }
-                let last = if continuation.is_some() { first } else { 5 };
+                let last = if continuation.is_some() || unread_only {
+                    first
+                } else {
+                    5
+                };
                 for page in first..=last {
                     let rows = self.get(
                         account,
@@ -2072,3 +2109,6 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod unread_tests;

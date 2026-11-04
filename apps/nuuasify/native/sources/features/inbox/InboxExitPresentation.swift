@@ -224,20 +224,22 @@ struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
 
   var body: some View {
     let rows = presentation.hasInput ? presentation.rows : input.rows
-    LazyVStack(alignment: .leading, spacing: 0) {
-      header(rows.isEmpty)
-      ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-        content(index, row, presentation.bundlePosition(for: row.id))
-          .background(GeometryReader { geometry in
-            Color.clear.preference(key: InboxRowFrames.self,
-              value: [row.id: geometry.frame(in: .named(position.coordinateSpaceID))])
-          })
-          .offset(x: presentation.fadingIDs.contains(row.id) ? InboxExitPresentation.exitDistance : 0)
-          .opacity(presentation.fadingIDs.contains(row.id) ? 0 : 1)
-          .disabled(presentation.exitingIDs.contains(row.id))
-          .allowsHitTesting(!presentation.exitingIDs.contains(row.id))
-          .accessibilityHidden(presentation.exitingIDs.contains(row.id))
-          .transition(.identity)
+    VStack(alignment: .leading, spacing: 0) {
+      LazyVStack(alignment: .leading, spacing: 0) {
+        header(rows.isEmpty)
+        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+          content(index, row, presentation.bundlePosition(for: row.id))
+            .background(GeometryReader { geometry in
+              Color.clear.preference(key: InboxRowFrames.self,
+                value: [row.id: geometry.frame(in: .named(position.coordinateSpaceID))])
+            })
+            .offset(x: presentation.fadingIDs.contains(row.id) ? InboxExitPresentation.exitDistance : 0)
+            .opacity(presentation.fadingIDs.contains(row.id) ? 0 : 1)
+            .disabled(presentation.exitingIDs.contains(row.id))
+            .allowsHitTesting(!presentation.exitingIDs.contains(row.id))
+            .accessibilityHidden(presentation.exitingIDs.contains(row.id))
+            .transition(.identity)
+        }
       }
       footer()
     }
