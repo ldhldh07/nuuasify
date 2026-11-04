@@ -13,20 +13,27 @@ nuuasify status
 nuuasify doctor
 nuuasify start
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
-              [--query TEXT] [--account ID] [--limit 1..200]
+              [--query TEXT] [--account ID] [--limit 1..200] [--grouped]
 nuuasify refresh
+nuuasify retry --account ID
 nuuasify work [--all|--reviews|--attention] [--query TEXT] [--limit 1..200] [--refresh]
 nuuasify context ISSUE_KEY [--full] [--site HOST] [--account ID] [--refresh]
 nuuasify brief [--limit 1..200] [--refresh]
-nuuasify open NOTIFICATION_ID [--account ID]
-nuuasify read|unread NOTIFICATION_ID... --account ID
+nuuasify open NOTIFICATION_ID [--account ID] [--group]
+nuuasify read|unread NOTIFICATION_ID... --account ID [--group]
 nuuasify show|hide
 
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
 The desktop app must be running. Use start to launch it in the background.
 doctor reports local installation/connection health without exposing account data.
-List/status return the current cache.
+List/status return the current cache. list --grouped returns complete cached Jira
+activity groups; other notifications stay individual. No additional API calls.
+--group expands a notification to its cached Jira activity within the same account.
+open --group prefers a comment link and still does not mark anything read.
+read/unread --group updates all members (maximum 100 unique notifications).
+retry reconnects one account, bypassing ordinary backoff but preserving 429/Retry-After.
+These activity/retry options require the current native app.
 work returns my assigned work and unread mentions; --reviews selects review requests.
 --all includes all collected ticket/MR cards; --attention selects explicit follow-ups.
 context reads an existing ticket card; --full also fetches description/recent comments
@@ -56,6 +63,7 @@ export function parseArguments(argv) {
       "unread",
       "show",
       "hide",
+      "retry",
     ].includes(command)
   )
     throw new Error("Unknown command. Run nuuasify --help.");
@@ -80,8 +88,12 @@ export function parseArguments(argv) {
       continue;
     }
     if (value === "--full" && command === "context") { params.full = true; continue; }
-    if (value === "--unread" && command === "list") {
-      params.unread = true;
+    if (["--unread", "--grouped"].includes(value) && command === "list") {
+      params[value.slice(2)] = true;
+      continue;
+    }
+    if (value === "--group" && ["open", "read", "unread"].includes(command)) {
+      params.group = true;
       continue;
     }
     if (options[value]) {
@@ -92,7 +104,7 @@ export function parseArguments(argv) {
           (command === "work" && ["query", "limit"].includes(key)) ||
           (command === "context" && ["site", "accountId"].includes(key)) ||
           (command === "brief" && key === "limit") ||
-          (key === "accountId" && ["open", "read", "unread"].includes(command))
+          (key === "accountId" && ["open", "read", "unread", "retry"].includes(command))
         )
       )
         throw new Error(`Option ${value} is not supported for ${command}.`);
@@ -126,6 +138,7 @@ export function parseArguments(argv) {
   )
     throw new Error("--limit must be 1..200.");
   if ([params.all,params.reviews,params.attention].filter(Boolean).length>1) throw new Error("--all, --reviews and --attention cannot be combined.");
+  if (command === "retry" && !params.accountId) throw new Error("retry requires --account ID.");
   if (command === "context" && params.accountId && !params.full) throw new Error("context --account requires --full.");
   return { command, params };
 }

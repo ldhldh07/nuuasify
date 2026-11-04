@@ -595,7 +595,11 @@ pub fn public_notification(n: &Value, details: bool) -> Value {
     if details {
         keys.extend(["actorName", "eventType"]);
     }
-    pick(n, &keys)
+    let mut result = pick(n, &keys);
+    if let Some(activity) = crate::notification_groups::public_activity(n) {
+        result["jiraActivity"] = activity;
+    }
+    result
 }
 pub fn metadata(work: &Value) -> Value {
     let fields = [

@@ -18,6 +18,7 @@
     "pack:local": "tauri build --bundles app",
     "pack:native": "node scripts/pack-native.mjs",
     "smoke:native": "node scripts/smoke-native.mjs",
+    "smoke:cli:native": "node scripts/smoke-cli-native.mjs",
     "test:native": "node scripts/test-native.mjs",
     "benchmark:native": "node scripts/benchmark-native.mjs",
     "dmg:local": "tauri build --bundles dmg",

@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { parseArguments } from "../nuuasify.mjs";
+import { HELP, parseArguments } from "../nuuasify.mjs";
 const require = createRequire(import.meta.url);
 const {
   createControlHandler,
@@ -46,6 +46,22 @@ test("CLI parses explicit read actions and rejects ambiguous or invalid argument
   assert.throws(() => parseArguments(["work", "--account", "a"]), /not supported/);
   assert.throws(() => parseArguments(["context", "DEMO-1", "--all"]), /Unknown option/);
   assert.throws(() => parseArguments(["list", "--site", "team.atlassian.net"]), /not supported/);
+});
+
+test("activity options match the native parser and help", async () => {
+  assert.deepEqual(parseArguments(["list", "--grouped", "--unread"]), {command:"list",params:{grouped:true,unread:true}});
+  for (const command of ["read","unread"]) {
+    assert.deepEqual(parseArguments([command,"one","two","--account","a","--group"]),{command,params:{ids:["one","two"],accountId:"a",group:true}});
+  }
+  assert.deepEqual(parseArguments(["open","one","--group"]),{command:"open",params:{id:"one",group:true}});
+  assert.deepEqual(parseArguments(["retry","--account","a"]),{command:"retry",params:{accountId:"a"}});
+  for (const args of [["retry"],["retry","a","--account","a"],["retry","--account"],["retry","--account","a","--account","b"],["retry","--group"],["list","--group"],["read","one","--account","a","--grouped"],["open","one","--read"],["status","--grouped"]]) assert.throws(()=>parseArguments(args),undefined,args.join(" "));
+  assert.equal(HELP, await fs.readFile(new URL("../../src-tauri/cli-help.txt",import.meta.url),"utf8"));
+});
+
+test("historical Electron server rejects native-only actions instead of silently reading one item", async () => {
+  const handler=createControlHandler({service:{snapshot(){throw new Error("must not access state");}}});
+  for (const request of [{command:"read",params:{group:true}},{command:"list",params:{grouped:true}},{command:"retry",params:{accountId:"a"}}]) await assert.rejects(handler(request), /네이티브 앱/);
 });
 
 test("real CLI subprocess and symlink exchange JSON with the running local server", async () => {

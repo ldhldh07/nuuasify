@@ -711,3 +711,159 @@ fn native_replies_bypass_saturated_ordinary_request_slots() {
     fixture.runtime.active_requests.store(0, Ordering::Release);
     assert!(operation.join().unwrap().is_ok());
 }
+
+#[test]
+fn cli_activity_socket_preserves_raw_contract_and_expands_only_the_selected_account() {
+    let fixture = Fixture::with_peer(Peer::responding(false, |input| {
+        let value = match input["method"].as_str().unwrap() {
+            "notifications" => json!({"items":[
+                {"id":"qa","accountId":input["account"]["id"],"product":"jira","actorId":"writer","actorName":"Synthetic writer","eventType":"updated","title":"QA changed","description":"QA verification","url":"https://team.atlassian.net/browse/TEST-1","timestamp":"2026-11-02T00:00:00Z","read":false,"jiraChanges":[{"fieldId":"qa","field":"QA 상태","from":"검토 중","to":"확인 완료"}]},
+                {"id":"comment","accountId":input["account"]["id"],"product":"jira","actorId":"writer","actorName":"Synthetic writer","eventType":"mentioned","title":"Synthetic writer님이 댓글에서 회원님을 언급했습니다","commentText":"Synthetic comment","url":"https://team.atlassian.net/browse/TEST-1?focusedCommentId=42","timestamp":"2026-11-02T00:00:01Z","read":false},
+                {"id":"other","accountId":input["account"]["id"],"product":"jira","title":"Other ticket","url":"https://team.atlassian.net/browse/TEST-2","timestamp":"2026-11-02T00:00:02Z","read":false}
+            ]}),
+            "markRead" => Value::Null,
+            "enrichNotificationComments" => input["items"].clone(),
+            "profile" => {
+                json!({"userId":input["account"]["userId"],"name":input["account"]["name"],"siteHostname":"team.atlassian.net","siteCloudId":"synthetic-cloud"})
+            }
+            _ => panic!("Unexpected fixture method: {input}"),
+        };
+        json!({"ok":true,"value":value})
+    }));
+    let first = fixture.account("atlassian");
+    let second = account_store::add(&fixture.store, &json!({"provider":"atlassian","baseUrl":"https://synthetic.invalid","username":"second@example.invalid","token":"synthetic-only","storage":"session"}), &json!({"userId":"8","name":"Second fixture","siteHostname":"team.atlassian.net","siteCloudId":"synthetic-cloud"})).unwrap();
+    fixture.runtime.service.refresh(0);
+    fixture.serve();
+    let send = |command: &str, params: Value| {
+        cli::send(
+            &json!({"command":command,"params":params}),
+            &fixture.socket(),
+            Duration::from_secs(3),
+        )
+    };
+    let before = fixture.peer.calls.load(Ordering::Acquire);
+    let raw = send("list", json!({"accountId":first})).unwrap();
+    assert_eq!(raw["total"], 3);
+    assert!(raw["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "qa")
+        .unwrap()["jiraActivity"]
+        .is_object());
+    let groups = send(
+        "list",
+        json!({"accountId":first,"grouped":true,"query":"QA","unread":true,"limit":1}),
+    )
+    .unwrap();
+    assert_eq!(groups["total"], 1);
+    assert_eq!(groups["notificationTotal"], 2);
+    assert_eq!(groups["items"][0]["count"], 2);
+    assert_eq!(
+        fixture.peer.calls.load(Ordering::Acquire),
+        before,
+        "cache queries must not fetch"
+    );
+    assert!(send(
+        "read",
+        json!({"accountId":first,"ids":["qa","missing"],"group":true})
+    )
+    .is_err());
+    assert_eq!(
+        fixture.peer.calls.load(Ordering::Acquire),
+        before,
+        "invalid selection must not mutate"
+    );
+    for params in [json!({"grouped":"true"}), json!({"group":1})] {
+        assert!(send("list", params).is_err());
+    }
+    for (command, params) in [
+        ("list", json!({"group":true})),
+        (
+            "read",
+            json!({"accountId":first,"ids":["qa"],"grouped":true}),
+        ),
+        (
+            "unread",
+            json!({"accountId":first,"ids":["qa"],"grouped":false}),
+        ),
+        ("retry", json!({"accountId":first,"group":false})),
+    ] {
+        assert!(send(command, params).is_err());
+    }
+    assert_eq!(
+        fixture.peer.calls.load(Ordering::Acquire),
+        before,
+        "wrong options must not mutate"
+    );
+    for grouped in [false, true] {
+        let runtime = fixture.runtime.clone();
+        let account = first.clone();
+        let task = thread::spawn(move || {
+            control::handle(
+                &runtime,
+                &json!({"command":"open","params":{"id":"qa","accountId":account,"group":grouped}}),
+            )
+        });
+        until(|| !fixture.runtime.pending.lock().unwrap().is_empty());
+        let id = *fixture
+            .runtime
+            .pending
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap();
+        fixture
+            .runtime
+            .native_result(json!({"id":id,"ok":true,"value":null}));
+        let opened = task.join().unwrap().unwrap();
+        assert_eq!(opened["id"], if grouped { "comment" } else { "qa" });
+        assert_eq!(
+            fixture.peer.calls.load(Ordering::Acquire),
+            before,
+            "open never mutates read state"
+        );
+    }
+    let result = send(
+        "read",
+        json!({"accountId":first,"ids":["qa","comment"],"group":true}),
+    )
+    .unwrap();
+    assert_eq!(result["updated"], 2);
+    let requests = fixture.peer.requests.lock().unwrap().clone();
+    let mutations: Vec<_> = requests
+        .iter()
+        .filter(|r| r["method"] == "markRead")
+        .collect();
+    assert_eq!(mutations.len(), 1);
+    assert_eq!(mutations[0]["account"]["id"], first);
+    assert_eq!(mutations[0]["ids"].as_array().unwrap().len(), 2);
+    let other = send("list", json!({"accountId":second,"unread":true})).unwrap();
+    assert_eq!(other["total"], 3);
+    let reread = send(
+        "unread",
+        json!({"accountId":first,"ids":["qa"],"group":true}),
+    )
+    .unwrap();
+    assert_eq!(reread["updated"], 2);
+    let prior = fixture.peer.requests.lock().unwrap().len();
+    let status = send("retry", json!({"accountId":first})).unwrap();
+    assert!(!status.to_string().contains("synthetic-only"));
+    let requests = fixture.peer.requests.lock().unwrap();
+    assert!(requests[prior..]
+        .iter()
+        .all(|r| r["account"]["id"] == first));
+    assert_eq!(
+        requests[prior..]
+            .iter()
+            .filter(|r| r["method"] == "notifications")
+            .count(),
+        1
+    );
+    drop(requests);
+    assert!(send("retry", json!({})).is_err());
+    assert!(send("retry", json!({"accountId":"missing"})).is_err());
+    fixture.runtime.dispatch("online", json!(false)).unwrap();
+    assert!(send("retry", json!({"accountId":first})).is_err());
+}
