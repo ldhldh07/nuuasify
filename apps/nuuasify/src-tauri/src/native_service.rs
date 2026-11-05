@@ -190,7 +190,7 @@ impl NativeService {
             wake: (Mutex::new(()), Condvar::new()),
         })
     }
-    fn store_accounts(&self) -> Vec<Value> {
+    pub(crate) fn store_accounts(&self) -> Vec<Value> {
         self.store.lock().unwrap().accounts()
     }
     fn store_credentials(&self, id: &str) -> Result<Value, String> {

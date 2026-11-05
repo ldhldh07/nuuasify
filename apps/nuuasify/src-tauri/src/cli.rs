@@ -24,6 +24,9 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
     if ["--help", "-h", "help"].contains(&command) || args.iter().any(|a| a == "--help") {
         return Ok(json!({"help":true}));
     }
+    if command == "orca" {
+        return parse_orca(&args[1..]);
+    }
     if ![
         "status", "doctor", "start", "list", "refresh", "work", "context", "brief", "open", "read",
         "unread", "show", "hide", "retry",
@@ -134,6 +137,61 @@ pub fn parse(args: &[String]) -> Result<Value, String> {
         return Err("context --account requires --full.".into());
     }
     Ok(json!({"command":command,"params":p}))
+}
+fn parse_orca(args: &[String]) -> Result<Value, String> {
+    let args: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let action = args.first().copied().unwrap_or("status");
+    if !["status", "discover", "retry", "report"].contains(&action) {
+        return Err("Unknown Orca action. Use status, discover, retry or report.".into());
+    }
+    let mut params = json!({"action":action});
+    let mut index = 1;
+    if ["retry", "report"].contains(&action) {
+        let job = args
+            .get(index)
+            .ok_or("Orca retry/report requires one job UUID.")?;
+        if uuid::Uuid::parse_str(job).is_err() || job.len() != 36 {
+            return Err("Orca retry/report requires one job UUID.".into());
+        }
+        params["jobId"] = json!(job);
+        index += 1;
+    }
+    while index < args.len() {
+        let option = args[index];
+        index += 1;
+        let key = match option {
+            "--outcome" if action == "report" => "outcome",
+            "--message" if action == "report" => "message",
+            _ => return Err(format!("Unsupported argument for orca {action}: {option}.")),
+        };
+        if params.get(key).is_some() {
+            return Err(format!("Duplicate option: {option}."));
+        }
+        let value = args
+            .get(index)
+            .filter(|value| !value.is_empty() && !value.starts_with("--"))
+            .ok_or(format!("Missing value for {option}."))?;
+        index += 1;
+        if value.contains('\0') || value.len() > 2000 {
+            return Err("Orca report text must be at most 2000 UTF-8 bytes without NUL.".into());
+        }
+        params[key] = json!(value);
+    }
+    if action == "report" {
+        if !["completed", "failed", "needs-input"]
+            .contains(&params["outcome"].as_str().unwrap_or(""))
+        {
+            return Err("Orca report requires --outcome completed|failed|needs-input.".into());
+        }
+        if params.get("message").is_none() {
+            params["message"] = json!("");
+        }
+    }
+    Ok(json!({"command":"orca","params":params}))
 }
 fn socket_path() -> Result<PathBuf, String> {
     if let Some(p) = std::env::var_os("NUUASIFY_SOCKET_PATH") {
@@ -390,6 +448,85 @@ pub fn install_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn orca_report_contract_is_explicit_and_bounded() {
+        let parse_args =
+            |args: &[&str]| parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let job = "12345678-1234-4234-8234-123456789abc";
+        assert_eq!(
+            parse_args(&["orca"]).unwrap(),
+            json!({"command":"orca","params":{"action":"status"}})
+        );
+        assert_eq!(
+            parse_args(&["orca", "--json", "discover"]).unwrap()["params"],
+            json!({"action":"discover"})
+        );
+        assert_eq!(
+            parse_args(&["orca", "retry", job]).unwrap()["params"],
+            json!({"action":"retry","jobId":job})
+        );
+        for outcome in ["completed", "failed", "needs-input"] {
+            assert_eq!(
+                parse_args(&[
+                    "orca",
+                    "report",
+                    job,
+                    "--outcome",
+                    outcome,
+                    "--message",
+                    "확인\n완료"
+                ])
+                .unwrap()["params"],
+                json!({"action":"report","jobId":job,"outcome":outcome,"message":"확인\n완료"})
+            );
+        }
+        assert_eq!(
+            parse_args(&["orca", "report", job, "--outcome", "completed"]).unwrap()["params"]
+                ["message"],
+            ""
+        );
+        for args in [
+            vec!["orca", "delete"],
+            vec!["orca", "status", "extra"],
+            vec!["orca", "discover", "--account", "a"],
+            vec!["orca", "retry"],
+            vec!["orca", "retry", "bad"],
+            vec!["orca", "retry", job, "--message", "x"],
+            vec!["orca", "report", job],
+            vec!["orca", "report", job, "--outcome", "running"],
+            vec![
+                "orca",
+                "report",
+                job,
+                "--outcome",
+                "completed",
+                "--outcome",
+                "failed",
+            ],
+            vec!["orca", "report", job, "--outcome", "completed", "--message"],
+            vec![
+                "orca",
+                "report",
+                job,
+                "--outcome",
+                "completed",
+                "--message",
+                "bad\0text",
+            ],
+        ] {
+            assert!(parse_args(&args).is_err(), "{args:?}");
+        }
+        assert!(parse_args(&[
+            "orca",
+            "report",
+            job,
+            "--outcome",
+            "completed",
+            "--message",
+            &"한".repeat(667)
+        ])
+        .is_err());
+    }
     #[test]
     fn parser_contract() {
         for args in [

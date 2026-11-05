@@ -46,7 +46,7 @@ export function jiraWorkflowItems(accountId, read = false) {
     description: "실제 업무가 아닌 합성 확인 기록", timestamp: `2026-11-02T00:54:5${index}Z`, ...item }));
 }
 
-export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0, includeWorkflow = false } = {}) {
+export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0, includeWorkflow = false, workOverride } = {}) {
   const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
   const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
   const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {
@@ -183,7 +183,7 @@ export async function startFixture(profile, executable, { failureCount = 2, item
           value = null;
           break;
         case "work":
-          value = { issues: account.provider === "atlassian" ? [issue] : [], mergeRequests: [] };
+          value = workOverride ? await workOverride(account) : { issues: account.provider === "atlassian" ? [issue] : [], mergeRequests: [] };
           break;
         case "context":
           metrics.contextReads++;
