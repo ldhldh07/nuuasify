@@ -240,6 +240,7 @@ impl Fixture {
             sequence: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             test_bin: Some(directory.join("test-bin")),
+            orca: None,
         });
         Self {
             runtime,

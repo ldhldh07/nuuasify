@@ -59,6 +59,51 @@ test("activity options match the native parser and help", async () => {
   assert.equal(HELP, await fs.readFile(new URL("../../src-tauri/cli-help.txt",import.meta.url),"utf8"));
 });
 
+test("Orca CLI uses a bounded explicit reverse-report contract", () => {
+  const job = "12345678-1234-4234-8234-123456789abc";
+  assert.deepEqual(parseArguments(["orca"]), {command:"orca",params:{action:"status"}});
+  assert.deepEqual(parseArguments(["orca","--json","discover"]), {command:"orca",params:{action:"discover"}});
+  assert.deepEqual(parseArguments(["orca","retry",job]), {command:"orca",params:{action:"retry",jobId:job}});
+  for (const outcome of ["completed","failed","needs-input"]) {
+    assert.deepEqual(parseArguments(["orca","report",job,"--outcome",outcome,"--message","확인이 필요해요\n다음 단계"]), {
+      command:"orca",params:{action:"report",jobId:job,outcome,message:"확인이 필요해요\n다음 단계"},
+    });
+  }
+  assert.equal(parseArguments(["orca","report",job,"--outcome","completed"]).params.message, "");
+  for (const args of [
+    ["orca","delete"], ["orca","status","extra"], ["orca","discover","--account","a"],
+    ["orca","retry"], ["orca","retry","bad"], ["orca","retry",job,"--message","x"],
+    ["orca","report",job], ["orca","report",job,"--outcome","running"],
+    ["orca","report",job,"--outcome","completed","--outcome","failed"],
+    ["orca","report",job,"--outcome","completed","--message"],
+    ["orca","report",job,"--outcome","completed","--message","한".repeat(667)],
+    ["orca","report",job,"--outcome","completed","--message","bad\0text"],
+    ["orca","report",job,"--outcome","completed","toString","x"],
+  ]) assert.throws(() => parseArguments(args), undefined, args.join(" "));
+});
+
+test("Orca reverse report reaches the socket as structured data", async () => {
+  const directory = await fs.mkdtemp("/tmp/nuuasify-orca-cli-");
+  const socketPath = `${directory}/control.sock`;
+  const received = [];
+  const server = await startControlServer(socketPath, async request => {
+    received.push(request);
+    return { acknowledged: true };
+  });
+  try {
+    const job = "12345678-1234-4234-8234-123456789abc";
+    const message = "외부 데이터 $(touch /tmp/not-executed) `not-a-command`";
+    const response = JSON.parse((await execute(process.execPath, [cli,"orca","report",job,"--outcome","needs-input","--message",message], {
+      env:{...process.env,NUUASIFY_SOCKET_PATH:socketPath},
+    })).stdout);
+    assert.deepEqual(response,{ok:true,result:{acknowledged:true}});
+    assert.deepEqual(received,[{command:"orca",params:{action:"report",jobId:job,outcome:"needs-input",message}}]);
+  } finally {
+    await server.close();
+    await fs.rm(directory,{recursive:true,force:true});
+  }
+});
+
 test("historical Electron server rejects native-only actions instead of silently reading one item", async () => {
   const handler=createControlHandler({service:{snapshot(){throw new Error("must not access state");}}});
   for (const request of [{command:"read",params:{group:true}},{command:"list",params:{grouped:true}},{command:"retry",params:{accountId:"a"}}]) await assert.rejects(handler(request), /네이티브 앱/);

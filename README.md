@@ -15,6 +15,7 @@ Jira, Confluence, GitLab의 알림과 업무를 한곳에 모으는 개인용 ma
 - Jira QA 상태, 상태, 댓글 멘션과 첨부 변경의 연속 활동 요약, 원본 펼침과 일괄 읽음
 - 초기 로딩 스켈레톤, 현재 데스크탑에서 열리는 메뉴바 창
 - 에이전트용 읽기 전용 업무 조회·상세 컨텍스트·브리핑 CLI
+- Orca에 리뷰·할당 업무를 연결하는 설정, 워크트리 준비·에이전트 실행과 결과 수신
 
 ## 시작하기
 
@@ -47,12 +48,15 @@ nuuasify context DEMO-2424 --full
 
 `DEMO-2424`는 실제 티켓 키로 바꿉니다. CLI는 실행 중인 앱의 계정을 사용하며 일반 명령 결과는 JSON입니다.
 
+Orca 연동은 기본으로 꺼져 있습니다. **설정 → Orca 연동**에서 저장소를 불러오고, 리뷰 요청과 Jira 할당 각각을 끄기·워크트리 준비·에이전트 실행 중에서 선택합니다. Jira는 사이트와 프로젝트별 저장소를 지정하며, GitLab은 등록된 저장소의 원격 주소와 정확히 일치해야 합니다. 처음 조회한 기존 업무는 기준으로만 기록하고 새 자동 작업을 만들지 않습니다. 설정 방법과 실행·결과 수신 범위는 [Orca 업무 연동](apps/nuuasify/docs/orca-workflows.md)을 참고하세요.
+
 ## 문서
 
 - [설치·계정 연결·화면 사용](apps/nuuasify/README.md)
 - [자동 댓글 규칙 설정과 이름 필터](apps/nuuasify/README.md#자동-댓글-규칙-설정)
 - [설정별 동작과 기본값](apps/nuuasify/README.md#설정-한눈에-보기)
 - [CLI 명령과 에이전트 사용 사례](apps/nuuasify/README.md#cli)
+- [Orca 업무 연동 설정과 에이전트 결과 수신](apps/nuuasify/docs/orca-workflows.md)
 - [조회 범위·캐시·재시도 정책](apps/nuuasify/README.md#조회-범위와-캐시)
 - [문제 해결](apps/nuuasify/README.md#문제-해결)
 - [현재 설치·검증 상태와 Swift 전환 이력](apps/nuuasify/docs/swift-native-migration.md#현재-상태)

@@ -26,6 +26,7 @@ const models = [
   "native/sources/features/inbox/InboxModels.swift",
   "native/sources/features/work/WorkCard.swift",
   "native/sources/features/settings/CommentRuleDraft.swift",
+  "native/sources/features/orca/OrcaModels.swift",
 ];
 const modelSources = [
   ...models,
@@ -43,6 +44,7 @@ const modelSources = [
   "native/sources/features/settings/SettingsStore.swift",
   "native/sources/features/settings/CommentRulesStore.swift",
   "native/sources/features/accounts/AccountConnectionStore.swift",
+  "native/sources/features/orca/OrcaIntegrationStore.swift",
   "native/sources/app/AppStore.swift",
 ];
 const viewSources = [
@@ -53,6 +55,7 @@ const viewSources = [
   "native/sources/features/inbox/NotificationTitle.swift",
   "native/sources/features/work/WorkViews.swift",
   "native/sources/features/settings/SettingsViews.swift",
+  "native/sources/features/orca/OrcaIntegrationView.swift",
   "native/sources/features/accounts/AccountViews.swift",
   "native/sources/app/RootView.swift",
   "native/sources/app/NativeNotifications.swift",
@@ -67,6 +70,8 @@ try {
   await run(path.join(output, "store-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/settings/SettingsFlowTests.swift", "-o", path.join(output, "settings-tests")]);
   await run(path.join(output, "settings-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/orca/OrcaIntegrationTests.swift", "-o", path.join(output, "orca-tests")]);
+  await run(path.join(output, "orca-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/accounts/AccountConnectionTests.swift", "-o", path.join(output, "account-tests")]);
   await run(path.join(output, "account-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, ...modelSources, "native/tests/features/work/WorkFlowTests.swift", "-o", path.join(output, "work-flow-tests")]);
@@ -101,6 +106,11 @@ try {
       "native/tests/features/settings/SettingsRenderTests.swift", "-o", path.join(output, "settings-render-tests"),
     ]);
     await run(path.join(output, "settings-render-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler, ...modelSources,
+      ...viewSources,
+      "native/tests/features/orca/OrcaRenderTests.swift", "-o", path.join(output, "orca-render-tests"),
+    ]);
+    await run(path.join(output, "orca-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler,
       "native/sources/shared/ui/Theme.swift", "native/sources/shared/ui/LoadingViews.swift", "native/sources/shared/ui/NativeScrollView.swift", "native/tests/shared/ScrollViewTests.swift",
       "-o", path.join(output, "scroll-tests"),
