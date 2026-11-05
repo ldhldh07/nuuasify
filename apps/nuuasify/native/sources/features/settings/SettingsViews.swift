@@ -3,11 +3,13 @@ import SwiftUI
 struct SettingsView: View {
   @ObservedObject private var store: SettingsStore
   @ObservedObject private var rules: CommentRulesStore
+  @ObservedObject private var orca: OrcaIntegrationStore
   @ObservedObject var scrollPosition: NativeScrollPosition
 
   init(store: AppStore, scrollPosition: NativeScrollPosition) {
     self.store = store.preferences
     self.rules = store.rules
+    self.orca = store.orca
     self.scrollPosition = scrollPosition
   }
   var body: some View {
@@ -37,6 +39,7 @@ struct SettingsView: View {
           .font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(5)
           .padding(.top, 16)
         CommentRulesEditor(store: rules).padding(.vertical, 22).id("comment-rules")
+        OrcaIntegrationView(store: orca).padding(.bottom, 22).id("orca")
         Text("터미널 명령").font(.system(size: 11, weight: .semibold)).padding(.bottom, 9)
         Text("CLI로 업무를 조회하거나 스크립트에서 사용할 수 있습니다. 에이전트와 별도 Node 설치는 필요하지 않습니다.")
           .font(.system(size: 10)).foregroundColor(AppTheme.muted).lineSpacing(4).padding(.bottom, 14)
@@ -52,6 +55,7 @@ struct SettingsView: View {
     }
     .onReceive(NotificationCenter.default.publisher(for: .nativePresentation)) { event in
       let action = event.object as? String
+      if action == "orca" { reader.scrollTo("orca", anchor: .top) }
       if action == "rules" || action == "rule-first" || action == "rules-preview" {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
           if action == "rule-first", let first = rules.drafts.first {

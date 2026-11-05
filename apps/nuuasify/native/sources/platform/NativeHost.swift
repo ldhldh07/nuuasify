@@ -111,8 +111,14 @@ private final class MenuPanel: NSPanel {
     self.store = store
     store.onSnapshot = { [weak self] value in self?.applySnapshot(value) }
     system.onNotification = { [weak self] value in
-      self?.store?.receive(frame: .object(["event": .string("navigation"), "value": value]))
-      self?.show(preserveNavigation: true)
+      if value["automation"].bool {
+        self?.store?.receive(frame: .object(["event": .string("native-select"), "value": .string("settings")]))
+        self?.show(preserveNavigation: true)
+        NotificationCenter.default.post(name: .nativePresentation, object: "orca")
+      } else {
+        self?.store?.receive(frame: .object(["event": .string("navigation"), "value": value]))
+        self?.show(preserveNavigation: true)
+      }
     }
     createApplicationMenu()
     createPanel(store: store)
@@ -394,6 +400,20 @@ private final class MenuPanel: NSPanel {
               ]))
           }
         }
+      }
+    case "orca-result":
+      guard snapshot["settings"]["desktopNotifications"].bool else { return }
+      let outcome: String
+      switch value["outcome"].string {
+      case "completed": outcome = "완료"
+      case "needs-input": outcome = "답변 필요"
+      default: outcome = "실패"
+      }
+      let body = "Orca 작업 \(outcome): " + String(value["title"].string.prefix(180))
+      Task { [weak self] in
+        guard let self, !closing else { return }
+        do { _ = try await system?.notify(body: body, targets: .array([]), automation: true) }
+        catch { store?.receive(frame: .object(["event": .string("runtime-error"), "value": .string(error.localizedDescription)])) }
       }
     case "native-request":
       Task { [weak self] in

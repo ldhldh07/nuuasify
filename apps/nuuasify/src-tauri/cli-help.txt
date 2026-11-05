@@ -13,6 +13,9 @@ nuuasify brief [--limit 1..200] [--refresh]
 nuuasify open NOTIFICATION_ID [--account ID] [--group]
 nuuasify read|unread NOTIFICATION_ID... --account ID [--group]
 nuuasify show|hide
+nuuasify orca [status|discover]
+nuuasify orca retry JOB_UUID
+nuuasify orca report JOB_UUID --outcome completed|failed|needs-input [--message TEXT]
 
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
@@ -32,4 +35,8 @@ for tickets outside that list. Select a connected Jira host/account with --site/
 brief groups current work, reviews, unread explicit mentions and attention items.
 Business queries are read-only; --full uses a separate bounded cache.
 --refresh respects cooldowns and server retry deadlines.
+orca requires the current native app. Configure automation and repository routes in Settings.
+status/discover read integration state; retry only retries a safely retryable tracked job.
+report sends an explicit agent result to the app; it never changes remote notification read state.
+Unknown launch outcomes must be inspected in Orca instead of blindly retried.
 Use --help for this message. All commands emit JSON; errors exit with code 1.

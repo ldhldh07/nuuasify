@@ -33,6 +33,53 @@ fn limit(params: &Value) -> Result<usize, String> {
         .map(|n| n as usize)
         .ok_or("limit은 1~200이어야 해요.".into())
 }
+fn orca_command(params: &Value) -> Result<(&'static str, Value), String> {
+    let object = params.as_object().ok_or("잘못된 Orca 명령 인수예요.")?;
+    let action = match object.get("action") {
+        None => "status",
+        Some(value) => value.as_str().ok_or("Orca action을 확인해 주세요.")?,
+    };
+    let (method, allowed) = match action {
+        "status" => ("orca-state", &["action"][..]),
+        "discover" => ("orca-discover", &["action"][..]),
+        "retry" => ("orca-retry", &["action", "jobId"][..]),
+        "report" => (
+            "orca-report",
+            &["action", "jobId", "outcome", "message"][..],
+        ),
+        _ => return Err("지원하지 않는 Orca 명령이에요.".into()),
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err("지원하지 않는 Orca 명령 인수예요.".into());
+    }
+    if ["retry", "report"].contains(&action) {
+        let job = params["jobId"]
+            .as_str()
+            .filter(|job| job.len() == 36)
+            .ok_or("Orca 작업 UUID를 지정해 주세요.")?;
+        uuid::Uuid::parse_str(job).map_err(|_| "Orca 작업 UUID를 확인해 주세요.")?;
+    }
+    let mut payload = object.clone();
+    payload.remove("action");
+    if action == "report" {
+        if !["completed", "failed", "needs-input"]
+            .contains(&params["outcome"].as_str().unwrap_or(""))
+        {
+            return Err("Orca 결과는 completed, failed, needs-input 중 하나여야 해요.".into());
+        }
+        let message = match object.get("message") {
+            None => "",
+            Some(value) => value
+                .as_str()
+                .ok_or("Orca 결과 메시지는 문자열이어야 해요.")?,
+        };
+        if message.len() > 2000 || message.contains('\0') {
+            return Err("Orca 결과 메시지는 NUL 없이 2000바이트 이내여야 해요.".into());
+        }
+        payload.insert("message".into(), json!(message));
+    }
+    Ok((method, Value::Object(payload)))
+}
 pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
     if runtime.is_closed() {
         return Err("앱이 종료 중이에요.".into());
@@ -58,6 +105,10 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
     }
     match command {
         "status" => Ok(status(runtime)),
+        "orca" => {
+            let (method, payload) = orca_command(p)?;
+            runtime.orca_request(method, payload)
+        }
         "refresh" => {
             runtime.service.dispatch("refresh", Value::Null)?;
             Ok(status(runtime))
@@ -438,5 +489,42 @@ fn serve(mut stream: UnixStream, runtime: Weak<Runtime>) {
     if let Ok(mut bytes) = serde_json::to_vec(&envelope) {
         bytes.push(b'\n');
         let _ = stream.write_all(&bytes);
+    }
+}
+
+#[cfg(test)]
+mod orca_tests {
+    use super::*;
+    #[test]
+    fn orca_socket_whitelist_rejects_extra_fields_and_invalid_reports() {
+        let job = "12345678-1234-4234-8234-123456789abc";
+        assert_eq!(orca_command(&json!({})).unwrap(), ("orca-state", json!({})));
+        assert_eq!(
+            orca_command(&json!({"action":"discover"})).unwrap(),
+            ("orca-discover", json!({}))
+        );
+        assert_eq!(
+            orca_command(&json!({"action":"retry","jobId":job})).unwrap(),
+            ("orca-retry", json!({"jobId":job}))
+        );
+        assert_eq!(
+            orca_command(&json!({"action":"report","jobId":job,"outcome":"completed"})).unwrap(),
+            (
+                "orca-report",
+                json!({"jobId":job,"outcome":"completed","message":""})
+            )
+        );
+        for params in [
+            json!({"action":"orca-configure"}),
+            json!({"action":"status","method":"settings"}),
+            json!({"action":"discover","jobId":job}),
+            json!({"action":"retry","jobId":"bad"}),
+            json!({"action":"report","jobId":job,"outcome":"running"}),
+            json!({"action":"report","jobId":job,"outcome":"completed","message":false}),
+            json!({"action":"report","jobId":job,"outcome":"completed","message":"a\0b"}),
+            json!({"action":"report","jobId":job,"outcome":"completed","message":"한".repeat(667)}),
+        ] {
+            assert!(orca_command(&params).is_err(), "{params}");
+        }
     }
 }

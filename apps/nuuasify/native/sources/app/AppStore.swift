@@ -15,6 +15,7 @@ extension Notification.Name {
   let work: WorkStore
   let preferences: SettingsStore
   let rules: CommentRulesStore
+  let orca: OrcaIntegrationStore
   public var onSnapshot: ((JSONValue) -> Void)?
   private var observations: Set<AnyCancellable> = []
 
@@ -29,6 +30,7 @@ extension Notification.Name {
     work = WorkStore(session: session, navigation: navigation, operations: operations)
     preferences = SettingsStore(session: session, operations: operations)
     rules = CommentRulesStore(session: session, operations: operations)
+    orca = OrcaIntegrationStore(operations: operations)
     // Published values arrive before assignment; use the emitted overrides so
     // the menu bar shares the inbox's immediate projection, including rollback.
     session.$readOverrides.dropFirst().sink { [weak self] overrides in
@@ -72,6 +74,7 @@ extension Notification.Name {
     if let runtime = try? await operations.request("get-runtime", []) {
       preferences.openAtLogin = runtime["openAtLogin"].bool
     }
+    await orca.load()
   }
 
   public func receive(frame: JSONValue) {
@@ -89,6 +92,7 @@ extension Notification.Name {
       navigateToUnreadInbox()
       if let selected { inbox.reveal(selected) }
     case "work-changed": work.receive(frame["value"])
+    case "orca-changed": orca.receive(frame["value"])
     case "runtime-error":
       let message = frame["value"]["message"].string
       operations.error = message.isEmpty ? frame["value"].string : message

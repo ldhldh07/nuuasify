@@ -4,6 +4,7 @@ use crate::{
     account_store::{self, AccountStore},
     cli, context_presenter, control,
     native_service::NativeService,
+    orca,
     providers::Providers,
     rules,
     storage::Cipher,
@@ -39,6 +40,7 @@ pub struct Runtime {
     sequence: AtomicU64,
     pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
     test_bin: Option<PathBuf>,
+    orca: Option<Arc<orca::Coordinator>>,
 }
 impl Runtime {
     pub fn spawn(callback: impl Fn(Value) + Send + Sync + 'static) -> Result<Arc<Self>, String> {
@@ -107,6 +109,9 @@ impl Runtime {
             let emit_callback = callback.clone();
             let closed = Arc::new(AtomicBool::new(false));
             let event_closed = closed.clone();
+            let orca_observer: Arc<Mutex<Option<std::sync::Weak<orca::Coordinator>>>> =
+                Arc::new(Mutex::new(None));
+            let observer = orca_observer.clone();
             let emit = Arc::new(move |event: &str, value: Value| {
                 if event_closed.load(Ordering::Acquire) {
                     return;
@@ -115,10 +120,52 @@ impl Runtime {
                     let mut state = tracker.lock().unwrap();
                     state.unseen = !(state.active && state.inbox);
                 }
+                if let Some(coordinator) = observer
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+                {
+                    coordinator.observe(event, &value);
+                }
                 emit_callback(json!({"event":event,"value":value}));
             });
-            let service =
-                NativeService::new(Arc::new(Mutex::new(store)), Arc::new(providers), emit);
+            let service = NativeService::new(
+                Arc::new(Mutex::new(store)),
+                Arc::new(providers),
+                emit.clone(),
+            );
+            let orca_executable = fixture["orcaExecutable"]
+                .as_str()
+                .filter(|_| test_bin.is_some())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    let mut paths = vec![
+                        PathBuf::from("/usr/local/bin/orca"),
+                        PathBuf::from("/opt/homebrew/bin/orca"),
+                        PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca"),
+                    ];
+                    if let Some(home) = std::env::var_os("HOME") {
+                        paths.push(PathBuf::from(&home).join(".local/bin/orca"));
+                        paths.push(
+                            PathBuf::from(home)
+                                .join("Applications/Orca.app/Contents/Resources/bin/orca"),
+                        );
+                    }
+                    paths.into_iter().find(|p| p.is_file()).unwrap_or_else(|| {
+                        PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca")
+                    })
+                });
+            let coordinator = orca::Coordinator::new(
+                &directory.join("agent"),
+                Arc::new(orca::client::CliClient::new(
+                    std::env::current_exe().map_err(|_| "앱 실행 경로를 확인하지 못했어요.")?,
+                    orca_executable,
+                )),
+                service.clone(),
+                emit,
+            )?;
+            *orca_observer.lock().unwrap() = Some(Arc::downgrade(&coordinator));
             let runtime = Arc::new(Self {
                 service,
                 callback,
@@ -132,6 +179,7 @@ impl Runtime {
                 sequence: AtomicU64::new(1),
                 pending: Mutex::new(HashMap::new()),
                 test_bin,
+                orca: Some(coordinator),
             });
             let server = control::Server::start(
                 directory.join("agent/control.sock"),
@@ -206,6 +254,9 @@ impl Runtime {
                         if !runtime.closed.load(Ordering::Acquire) {
                             runtime.started.store(true, Ordering::Release);
                             runtime.service.start();
+                            if let Some(orca) = &runtime.orca {
+                                orca.start();
+                            }
                         }
                     });
                 }
@@ -301,8 +352,20 @@ impl Runtime {
                 }
                 cli::install(&app, self.test_bin.clone())
             }
+            "orca-state" | "orca-discover" | "orca-configure" | "orca-retry" | "orca-report" => {
+                self.orca_request(method, input)
+            }
             _ => self.service.dispatch(method, input),
         }
+    }
+    pub fn orca_request(&self, method: &str, input: Value) -> Result<Value, String> {
+        if self.is_closed() {
+            return Err("앱이 종료 중이에요.".into());
+        }
+        self.orca
+            .as_ref()
+            .ok_or("Orca 연결을 사용할 수 없어요.")?
+            .request(method, input)
     }
     pub fn full_context(&self, params: &Value) -> Result<Value, String> {
         let raw = self.service.ticket_context(&json!({
@@ -367,6 +430,9 @@ impl Runtime {
         let _guard = self.lifecycle.lock().unwrap();
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some(orca) = &self.orca {
+            orca.stop();
         }
         self.service.stop();
         if let Some(server) = self.server.lock().unwrap().as_ref() {

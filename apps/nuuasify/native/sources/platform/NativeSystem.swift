@@ -120,7 +120,7 @@ import UserNotifications
     return try JSONValue(any: ["status": status, "openedSettings": opensSettings])
   }
 
-  func notify(body: String, targets: JSONValue) async throws -> JSONValue {
+  func notify(body: String, targets: JSONValue, automation: Bool = false) async throws -> JSONValue {
     guard testDirectory == nil else {
       return try JSONValue(any: ["requested": false, "testMode": true])
     }
@@ -129,7 +129,7 @@ import UserNotifications
     content.title = "nuuasify"
     content.body = body
     content.sound = .default
-    content.userInfo = ["targets": targets.foundationValue]
+    content.userInfo = ["targets": targets.foundationValue, "automation": automation]
     do {
       try await center.add(
         UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
@@ -154,7 +154,7 @@ import UserNotifications
     withCompletionHandler completionHandler: @escaping () -> Void
   ) {
     let targets = response.notification.request.content.userInfo["targets"] ?? []
-    let payload = try? JSONValue(any: ["targets": targets])
+    let payload = try? JSONValue(any: ["targets": targets, "automation": response.notification.request.content.userInfo["automation"] as? Bool ?? false])
     Task { @MainActor [weak self] in
       self?.record(stage: "tapped")
       if let payload { self?.onNotification?(payload) }

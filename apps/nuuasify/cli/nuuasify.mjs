@@ -22,6 +22,9 @@ nuuasify brief [--limit 1..200] [--refresh]
 nuuasify open NOTIFICATION_ID [--account ID] [--group]
 nuuasify read|unread NOTIFICATION_ID... --account ID [--group]
 nuuasify show|hide
+nuuasify orca [status|discover]
+nuuasify orca retry JOB_UUID
+nuuasify orca report JOB_UUID --outcome completed|failed|needs-input [--message TEXT]
 
 open only opens the original URL; read/unread explicitly update the service.
 GitLab does not support unread. Tokens and encrypted credentials are never returned.
@@ -41,13 +44,50 @@ for tickets outside that list. Select a connected Jira host/account with --site/
 brief groups current work, reviews, unread explicit mentions and attention items.
 Business queries are read-only; --full uses a separate bounded cache.
 --refresh respects cooldowns and server retry deadlines.
+orca requires the current native app. Configure automation and repository routes in Settings.
+status/discover read integration state; retry only retries a safely retryable tracked job.
+report sends an explicit agent result to the app; it never changes remote notification read state.
+Unknown launch outcomes must be inspected in Orca instead of blindly retried.
 Use --help for this message. All commands emit JSON; errors exit with code 1.
 `;
+
+function parseOrcaArguments(argv) {
+  const args = argv.filter(argument => argument !== "--json");
+  const action = args[0] || "status";
+  if (!["status", "discover", "retry", "report"].includes(action))
+    throw new Error("Unknown Orca action. Use status, discover, retry or report.");
+  const params = { action };
+  let index = 1;
+  if (["retry", "report"].includes(action)) {
+    const job = args[index++];
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(job || ""))
+      throw new Error("Orca retry/report requires one job UUID.");
+    params.jobId = job;
+  }
+  while (index < args.length) {
+    const option = args[index++];
+    const key = action !== "report" ? null : option === "--outcome" ? "outcome" : option === "--message" ? "message" : null;
+    if (!key) throw new Error(`Unsupported argument for orca ${action}: ${option}.`);
+    if (params[key] !== undefined) throw new Error(`Duplicate option: ${option}.`);
+    const value = args[index++];
+    if (!value || value.startsWith("--")) throw new Error(`Missing value for ${option}.`);
+    if (value.includes("\0") || Buffer.byteLength(value, "utf8") > 2000)
+      throw new Error("Orca report text must be at most 2000 UTF-8 bytes without NUL.");
+    params[key] = value;
+  }
+  if (action === "report") {
+    if (!["completed", "failed", "needs-input"].includes(params.outcome))
+      throw new Error("Orca report requires --outcome completed|failed|needs-input.");
+    params.message ??= "";
+  }
+  return { command: "orca", params };
+}
 
 export function parseArguments(argv) {
   const command = argv[0] || "status";
   if (["--help", "-h", "help"].includes(command) || argv.includes("--help"))
     return { help: true };
+  if (command === "orca") return parseOrcaArguments(argv.slice(1));
   if (
     ![
       "status",
