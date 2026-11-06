@@ -196,13 +196,13 @@ private struct DisclosureFixture: View {
     host.rootView = AnyView(sample(measuredPosition, count: 1, measurement: measurement))
     host.layoutSubtreeIfNeeded()
     pump(0.3)
-    expect(!measuredPosition.hasVerticalOverflow, "short content has no vertical gutter")
-    expect(abs(measurement.contentWidth - 454) < 1, "nonoverflow content uses all454px")
+    expect(measurement.contentWidth > 0, "short content was actually measured")
+    expect(abs(measurement.contentWidth - 449) < 1, "short content keeps the same5px scrollbar space")
     host.rootView = AnyView(
       sample(measuredPosition, revision: 1, count: 100, measurement: measurement))
     host.layoutSubtreeIfNeeded()
     pump(0.3)
-    expect(measuredPosition.hasVerticalOverflow, "overflow publishes a boolean boundary")
+    expect(scrollView(host)!.documentView!.bounds.height > 300, "long content actually overflows")
     expect(
       abs(measurement.contentWidth - 449) < 1, "overflow reserves exactly5px inside full viewport")
     guard let measuredScroll = scrollView(host) else { fatalError("measured scroll disappeared") }
@@ -216,15 +216,15 @@ private struct DisclosureFixture: View {
     pump(0.3)
     expect(
       abs(measuredPosition.offset - 500) < 2,
-      "conditionalgutter keeps offset across snapshot updates")
+      "stable gutter keeps offset across snapshot updates")
     expect(abs(measurement.contentWidth - 449) < 1, "gutter remains exactly5px after updates")
     host.rootView = AnyView(
       sample(measuredPosition, revision: 3, count: 1, measurement: measurement))
     host.layoutSubtreeIfNeeded()
     pump(0.3)
     expect(
-      !measuredPosition.hasVerticalOverflow && abs(measurement.contentWidth - 454) < 1,
-      "gutter disappears when content fits again")
+      abs(measurement.contentWidth - 449) < 1,
+      "content keeps the same width when it fits again")
     expect(abs(measuredPosition.offset) < 1, "shortened content clamps stale offset to top")
     print("Swift native scroll tests passed: \(checked)")
   }
