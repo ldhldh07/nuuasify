@@ -154,17 +154,20 @@ private actor ContextRefreshReplies {
     expect(transitionWork.cards.map(\.id) == ["mine-only"], "initial mine projection is rendered")
     transitionWork.toggleGroup("in-progress")
     transitionWork.selectMode("reviews")
-    expect(transitionWork.mode == "reviews" && transitionWork.cards.isEmpty,
-      "mode changes hide old mine cards synchronously before asynchronous projection begins")
-    expect(transitionWork.isBoardLoading && transitionWork.boardCounts["mine"] == .number(1),
-      "a pending mode projection uses a skeleton while retaining account-wide counts")
+    expect(transitionWork.mode == "mine" && transitionWork.cards.map(\.id) == ["mine-only"],
+      "a tab request retains the displayed tab and its coherent cards until the new projection is ready")
+    expect(!transitionWork.isBoardLoading && transitionWork.boardCounts["mine"] == .number(1),
+      "switching a loaded tab never inserts a transient skeleton")
     while await transitionReplies.count < 2 { await Task.yield() }
-    expect(transitionWork.cards.isEmpty, "old collapsed mine cards never flash as flat review cards while awaiting a projection")
+    expect(transitionWork.mode == "mine" && transitionWork.cards.map(\.id) == ["mine-only"],
+      "held review projection keeps mine cards in their original grouped layout")
     await transitionReplies.finish(1, reviewBoard)
     while transitionWork.board != reviewBoard { await Task.yield() }
-    expect(transitionWork.cards.map(\.id) == ["review-only"], "matching review projection appears")
+    expect(transitionWork.mode == "reviews" && transitionWork.cards.map(\.id) == ["review-only"],
+      "the ready review tab and its matching cards become visible together")
     transitionWork.selectMode("mine")
-    expect(transitionWork.cards.isEmpty, "returning to mine never renders review cards as mine groups")
+    expect(transitionWork.mode == "reviews" && transitionWork.cards.map(\.id) == ["review-only"]
+      && !transitionWork.isBoardLoading, "returning to mine keeps the current review presentation until ready")
     while await transitionReplies.count < 3 { await Task.yield() }
     await transitionReplies.finish(2, mineBoard)
     while transitionWork.board != mineBoard { await Task.yield() }
@@ -201,6 +204,146 @@ private actor ContextRefreshReplies {
     transitionWork.snapshotChanged(accountsChanged: true)
     expect(transitionWork.cards.isEmpty && transitionWork.boardCounts.isNull,
       "account replacement cannot display old-account cards or counters")
+    let atomicReplies = BoardReplies()
+    let atomicSession = NativeSession()
+    _ = atomicSession.applySnapshot(projectionFixture)
+    let atomicNavigation = NativeNavigation()
+    let atomicWork = WorkStore(session: atomicSession, navigation: atomicNavigation,
+      operations: NativeOperations(request: { try await atomicReplies.request($0, $1) }, openURL: { _, _ in }))
+    let seedAtomic = Task { await atomicWork.loadBoard() }
+    while await atomicReplies.count < 1 { await Task.yield() }
+    await atomicReplies.finish(0, mineBoard)
+    await seedAtomic.value
+    atomicWork.selectMode("reviews")
+    while await atomicReplies.count < 2 { await Task.yield() }
+    atomicWork.selectMode("mine")
+    expect(atomicWork.mode == "mine" && atomicWork.cards.map(\.id) == ["mine-only"] && !atomicWork.isBoardLoading,
+      "clicking the displayed tab cancels an unready different tab without replacing its content")
+    await atomicReplies.finish(1, reviewBoard)
+    for _ in 0..<100 { await Task.yield() }
+    expect(atomicWork.mode == "mine" && atomicWork.board == mineBoard,
+      "a cancelled tab response cannot change the displayed selection")
+    while await atomicReplies.count < 3 { await Task.yield() }
+    let refreshedMine: JSONValue = .object(["cards": .array([])])
+    await atomicReplies.finish(2, refreshedMine)
+    while atomicWork.board != refreshedMine { await Task.yield() }
+    expect(atomicWork.mode == "mine" && atomicWork.cards.isEmpty && !atomicWork.isBoardLoading,
+      "cancelling into the current tab reprojects its latest local state instead of retaining stale read/work cards")
+    atomicWork.selectMode("reviews")
+    while await atomicReplies.count < 4 { await Task.yield() }
+    atomicWork.selectMode("tickets")
+    while await atomicReplies.count < 5 { await Task.yield() }
+    let ticketsBoard: JSONValue = .object(["cards": .array([.object(["id": .string("ticket-only")])])])
+    await atomicReplies.finish(4, ticketsBoard)
+    while atomicWork.mode != "tickets" { await Task.yield() }
+    await atomicReplies.finish(3, reviewBoard)
+    for _ in 0..<100 { await Task.yield() }
+    expect(atomicWork.mode == "tickets" && atomicWork.cards.map(\.id) == ["ticket-only"],
+      "the latest tab intent wins even if an older projection completes later")
+    atomicWork.selectMode("reviews")
+    while await atomicReplies.count < 6 { await Task.yield() }
+    await atomicReplies.fail(5)
+    while atomicWork.presentation.errors.isEmpty { await Task.yield() }
+    expect(atomicWork.mode == "tickets" && atomicWork.board == ticketsBoard && !atomicWork.isBoardLoading,
+      "a failed switch preserves the current coherent tab and exposes an error without a loading flash")
+    atomicWork.selectMode("reviews")
+    while await atomicReplies.count < 7 { await Task.yield() }
+    expect(atomicWork.mode == "tickets" && atomicWork.presentation.errors.isEmpty,
+      "choosing a failed target again retries while keeping the displayed tab usable")
+    await atomicReplies.finish(6, reviewBoard)
+    while atomicWork.mode != "reviews" { await Task.yield() }
+    expect(atomicWork.cards.map(\.id) == ["review-only"], "a retried switch commits its ready matching board")
+    atomicWork.selectMode("mine")
+    while await atomicReplies.count < 8 { await Task.yield() }
+    atomicNavigation.query = "changed-query"
+    let changedProjection = Task { await atomicWork.loadBoard() }
+    while await atomicReplies.count < 9 { await Task.yield() }
+    await atomicReplies.finish(7, mineBoard)
+    for _ in 0..<100 { await Task.yield() }
+    expect(atomicWork.mode == "reviews" && atomicWork.cards.isEmpty && atomicWork.isBoardLoading,
+      "a query change invalidates both the pending target and cards from the previous query")
+    let changedMine: JSONValue = .object(["cards": .array([.object(["id": .string("changed-mine")])])])
+    await atomicReplies.finish(8, changedMine)
+    await changedProjection.value
+    expect(atomicWork.mode == "mine" && atomicWork.cards.map(\.id) == ["changed-mine"],
+      "the new query commits only the latest pending tab projection")
+    atomicWork.selectMode("reviews")
+    while await atomicReplies.count < 10 { await Task.yield() }
+    _ = atomicSession.applySnapshot(.object(["accounts": .array([.object(["id": .string("next-account")])]),
+      "notifications": .array([])]))
+    atomicWork.snapshotChanged(accountsChanged: true)
+    await atomicReplies.finish(9, reviewBoard)
+    for _ in 0..<100 { await Task.yield() }
+    expect(atomicWork.mode == "mine" && atomicWork.cards.isEmpty && atomicWork.boardCounts.isNull,
+      "account replacement cancels a pending tab and cannot reveal its old-account result")
+    atomicNavigation.query = ""
+    atomicSession.demo = NativeDemoContent(snapshot: .object([:]), boards: ["reviews": reviewBoard])
+    let beforeDemoSelection = await atomicReplies.calls.count
+    atomicWork.selectMode("reviews")
+    expect(atomicWork.mode == "reviews" && atomicWork.cards.map(\.id) == ["review-only"],
+      "an already-ready demo projection switches synchronously without a bridge request")
+    expect(await atomicReplies.calls.count == beforeDemoSelection, "demo tab selection never calls providers or the runtime")
+    let demoBoards = NativeDemoContent(snapshot: .object([:]), boards: ["mine": mineBoard, "reviews": reviewBoard])
+    let crossoverReplies = BoardReplies()
+    let crossoverSession = NativeSession()
+    _ = crossoverSession.applySnapshot(projectionFixture)
+    let crossoverWork = WorkStore(session: crossoverSession, navigation: NativeNavigation(),
+      operations: NativeOperations(request: { try await crossoverReplies.request($0, $1) }, openURL: { _, _ in }))
+    let seedCrossover = Task { await crossoverWork.loadBoard() }
+    while await crossoverReplies.count < 1 { await Task.yield() }
+    await crossoverReplies.finish(0, mineBoard)
+    await seedCrossover.value
+    crossoverWork.selectMode("reviews")
+    while await crossoverReplies.count < 2 { await Task.yield() }
+    crossoverSession.demo = demoBoards
+    crossoverWork.selectMode("reviews")
+    expect(crossoverWork.mode == "reviews" && crossoverWork.cards.map(\.id) == ["review-only"],
+      "demo selection compares the displayed tab instead of a pending live intent for that target")
+    await crossoverReplies.finish(1, reviewBoard)
+    for _ in 0..<100 { await Task.yield() }
+    let crossoverCount = await crossoverReplies.count
+    expect(crossoverWork.board == mineBoard && crossoverCount == 2,
+      "demo selection invalidates the pending live projection without issuing another request")
+    for fails in [false, true] {
+      let demoReplies = BoardReplies()
+      let demoSession = NativeSession()
+      _ = demoSession.applySnapshot(projectionFixture)
+      let demoWork = WorkStore(session: demoSession, navigation: NativeNavigation(),
+        operations: NativeOperations(request: { try await demoReplies.request($0, $1) }, openURL: { _, _ in }))
+      let seedDemo = Task { await demoWork.loadBoard() }
+      while await demoReplies.count < 1 { await Task.yield() }
+      await demoReplies.finish(0, mineBoard)
+      await seedDemo.value
+      demoWork.selectMode("reviews")
+      while await demoReplies.count < 2 { await Task.yield() }
+      demoSession.demo = demoBoards
+      if fails { await demoReplies.fail(1) } else { await demoReplies.finish(1, reviewBoard) }
+      for _ in 0..<100 { await Task.yield() }
+      expect(demoWork.mode == "mine" && demoWork.board == mineBoard && demoWork.presentation.errors.isEmpty,
+        "a live success or failure arriving during demo cannot change its displayed tab, board or error")
+      demoSession.demo = nil
+      demoWork.selectMode("reviews")
+      for _ in 0..<20_000 {
+        if await demoReplies.count == 3 { break }
+        await Task.yield()
+      }
+      expect(await demoReplies.count == 3,
+        "leaving demo after a discarded live reply permits selecting that target again")
+      await demoReplies.finish(2, reviewBoard)
+      while demoWork.mode != "reviews" { await Task.yield() }
+      expect(demoWork.cards.map(\.id) == ["review-only"], "the fresh post-demo target commits its matching live board")
+    }
+    let failedInitialReplies = BoardReplies()
+    let failedInitialSession = NativeSession()
+    _ = failedInitialSession.applySnapshot(projectionFixture)
+    let failedInitialWork = WorkStore(session: failedInitialSession, navigation: NativeNavigation(),
+      operations: NativeOperations(request: { try await failedInitialReplies.request($0, $1) }, openURL: { _, _ in }))
+    failedInitialWork.selectMode("reviews")
+    while await failedInitialReplies.count < 1 { await Task.yield() }
+    await failedInitialReplies.fail(0)
+    while failedInitialWork.presentation.errors.isEmpty { await Task.yield() }
+    expect(failedInitialWork.mode == "mine" && !failedInitialWork.isBoardLoading && failedInitialWork.cards.isEmpty,
+      "a failed first target stops initial loading even when no displayed board exists")
     let replies = BoardReplies()
     var links: [(String, Bool)] = []
     let session = NativeSession()
@@ -221,7 +364,7 @@ private actor ContextRefreshReplies {
     while await replies.count < 1 { await Task.yield() }
     navigation.query = "latest"
     work.selectMode("reviews")
-    expect(work.mode == "reviews", "mode intent updates synchronously before asynchronous loading")
+    expect(work.mode == "mine", "the displayed mode changes only with its ready projection")
     while await replies.count < 2 { await Task.yield() }
     let latest: JSONValue = .object(["cards": .array([.object(["id": .string("latest")])])])
     await replies.finish(1, latest)
