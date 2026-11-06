@@ -260,6 +260,16 @@ fn connection(path: &Path) -> Value {
     }
 }
 pub fn run(args: Vec<String>) -> Result<i32, String> {
+    if args.first().is_some_and(|arg| arg == "mcp") {
+        if args.len() == 2 && args[1] == "--help" {
+            print!("{HELP}");
+            return Ok(0);
+        }
+        if args.len() != 1 {
+            return Err("Usage: nuuasify mcp (MCP JSON-RPC over stdin/stdout)".into());
+        }
+        return crate::mcp::run(socket_path()?);
+    }
     let result = (|| {
         let request = parse(&args)?;
         if request["help"] == true {

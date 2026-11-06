@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import net from "node:net";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,7 @@ export const HELP = `nuuasify — local agent CLI (JSON output)
 
 nuuasify status
 nuuasify doctor
+nuuasify mcp
 nuuasify start
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200] [--grouped]
@@ -48,7 +49,10 @@ orca requires the current native app. Configure automation and repository routes
 status/discover read integration state; retry only retries a safely retryable tracked job.
 report sends an explicit agent result to the app; it never changes remote notification read state.
 Unknown launch outcomes must be inspected in Orca instead of blindly retried.
-Use --help for this message. All commands emit JSON; errors exit with code 1.
+mcp serves MCP JSON-RPC over stdin/stdout using the running desktop app's local socket.
+It exposes bounded read-only queries and explicit results for known Orca jobs only.
+It does not launch the app, mark notifications read, or change automation settings.
+Use --help for this message. Other commands emit JSON; errors exit with code 1.
 `;
 
 function parseOrcaArguments(argv) {
@@ -87,6 +91,10 @@ export function parseArguments(argv) {
   const command = argv[0] || "status";
   if (["--help", "-h", "help"].includes(command) || argv.includes("--help"))
     return { help: true };
+  if (command === "mcp") {
+    if (argv.length !== 1) throw new Error("mcp accepts no arguments. Run nuuasify mcp --help.");
+    return { command: "mcp", params: {} };
+  }
   if (command === "orca") return parseOrcaArguments(argv.slice(1));
   if (
     ![
@@ -248,6 +256,29 @@ export function sendCommand(request, socketPath, timeoutMs = 180000) {
 
 const execute = promisify(execFile);
 const appPath = process.env.NUUASIFY_APP_PATH || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+async function runMcp() {
+  const nativeApp = process.env.NUUASIFY_APP_PATH || (appPath.endsWith(".app") ? appPath : "/Applications/nuuasify.app");
+  const executable = path.join(nativeApp, "Contents/MacOS/nuuasify");
+  if (!nativeApp.endsWith(".app") || !existsSync(executable))
+    throw new Error("Install the current native app first, or set NUUASIFY_APP_PATH to its .app bundle. MCP does not launch the desktop app.");
+  const environment = { ...process.env };
+  for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_REPL_EXTERNAL_MODULE"])
+    delete environment[key];
+  const child = spawn(executable, ["--cli", "mcp"], { stdio: "inherit", env: environment });
+  const forwardInterrupt = () => child.kill("SIGINT");
+  const forwardTermination = () => child.kill("SIGTERM");
+  process.on("SIGINT", forwardInterrupt);
+  process.on("SIGTERM", forwardTermination);
+  try {
+    process.exitCode = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] || 1)));
+    });
+  } finally {
+    process.off("SIGINT", forwardInterrupt);
+    process.off("SIGTERM", forwardTermination);
+  }
+}
 async function connectionStatus(socketPath) {
   try {
     const status = await sendCommand({ command: "status", params: {} }, socketPath, 2000);
@@ -278,6 +309,10 @@ async function main() {
       process.stdout.write(HELP);
       return;
     }
+    if (request.command === "mcp") {
+      await runMcp();
+      return;
+    }
     const socketPath =
       process.env.NUUASIFY_SOCKET_PATH ||
       path.join(
@@ -291,9 +326,8 @@ async function main() {
     else result = await sendCommand(request, socketPath);
     process.stdout.write(JSON.stringify({ ok: true, result }) + "\n");
   } catch (error) {
-    process.stdout.write(
-      JSON.stringify({ ok: false, error: error.message }) + "\n",
-    );
+    if (process.argv[2] === "mcp") process.stderr.write(`${error.message}\n`);
+    else process.stdout.write(JSON.stringify({ ok: false, error: error.message }) + "\n");
     process.exitCode = 1;
   }
 }

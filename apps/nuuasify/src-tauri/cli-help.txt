@@ -2,6 +2,7 @@ nuuasify — local agent CLI (JSON output)
 
 nuuasify status
 nuuasify doctor
+nuuasify mcp
 nuuasify start
 nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200] [--grouped]
@@ -39,4 +40,7 @@ orca requires the current native app. Configure automation and repository routes
 status/discover read integration state; retry only retries a safely retryable tracked job.
 report sends an explicit agent result to the app; it never changes remote notification read state.
 Unknown launch outcomes must be inspected in Orca instead of blindly retried.
-Use --help for this message. All commands emit JSON; errors exit with code 1.
+mcp serves MCP JSON-RPC over stdin/stdout using the running desktop app's local socket.
+It exposes bounded read-only queries and explicit results for known Orca jobs only.
+It does not launch the app, mark notifications read, or change automation settings.
+Use --help for this message. Other commands emit JSON; errors exit with code 1.

@@ -5,6 +5,7 @@ mod control;
 mod desktop;
 mod desktop_notifications;
 mod login;
+mod mcp;
 mod native_service;
 mod notification_activity;
 mod notification_groups;

@@ -6,6 +6,7 @@ mod cli;
 mod context_presenter;
 mod control;
 mod ffi;
+mod mcp;
 mod native_service;
 mod notification_activity;
 mod notification_groups;

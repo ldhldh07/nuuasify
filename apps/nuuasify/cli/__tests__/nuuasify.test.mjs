@@ -59,6 +59,47 @@ test("activity options match the native parser and help", async () => {
   assert.equal(HELP, await fs.readFile(new URL("../../src-tauri/cli-help.txt",import.meta.url),"utf8"));
 });
 
+test("MCP delegates stdio and exit status to the native CLI without JSON wrapping", async t => {
+  assert.deepEqual(parseArguments(["mcp"]), { command: "mcp", params: {} });
+  assert.deepEqual(parseArguments(["mcp", "--help"]), { help: true });
+  for (const args of [["mcp", "--json"], ["mcp", "status"]])
+    assert.throws(() => parseArguments(args), /accepts no arguments/);
+  const directory = await fs.mkdtemp("/tmp/nuuasify-mcp-cli-");
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const app = `${directory}/Native Fixture.app`;
+  await fs.mkdir(`${app}/Contents/MacOS`, { recursive: true });
+  await fs.writeFile(`${app}/Contents/MacOS/nuuasify`, `#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = --cli ] && [ "$2" = mcp ] || exit 91
+[ -z "\${NODE_OPTIONS:-}" ] && [ -z "\${ELECTRON_RUN_AS_NODE:-}" ] || exit 92
+printf 'native diagnostics\\n' >&2
+cat
+exit "\${MCP_FIXTURE_EXIT:-0}"
+`, { mode: 0o755 });
+  const frame = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n';
+  const env = { ...process.env, NUUASIFY_APP_PATH: app, NUUASIFY_SOCKET_PATH: `${directory}/absent.sock`, ELECTRON_RUN_AS_NODE: "1" };
+  const execution = execute(process.execPath, [cli, "mcp"], { env });
+  execution.child.stdin.end(frame);
+  const result = await execution;
+  assert.equal(result.stdout, frame);
+  assert.equal(result.stderr, "native diagnostics\n");
+  const failed = execute(process.execPath, [cli, "mcp"], { env: { ...env, MCP_FIXTURE_EXIT: "7" } });
+  failed.child.stdin.end();
+  await assert.rejects(failed, error => error.code === 7 && error.stdout === "");
+});
+
+test("MCP setup and argument errors leave protocol stdout empty", async () => {
+  for (const args of [["mcp"], ["mcp", "unexpected"]]) {
+    await assert.rejects(execute(process.execPath, [cli, ...args], {
+      env: { ...process.env, NUUASIFY_APP_PATH: "/tmp/nuuasify-mcp-missing.app" },
+    }), error => {
+      assert.equal(error.code, 1);
+      assert.equal(error.stdout, "");
+      assert.match(error.stderr, /Install the current native app|accepts no arguments/);
+      return true;
+    });
+  }
+});
+
 test("Orca CLI uses a bounded explicit reverse-report contract", () => {
   const job = "12345678-1234-4234-8234-123456789abc";
   assert.deepEqual(parseArguments(["orca"]), {command:"orca",params:{action:"status"}});
