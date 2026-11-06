@@ -1,17 +1,15 @@
 import AppKit
 import SwiftUI
 
-// Own this above the page switch. Only affordance/overflow boundaries publish;
+// Own this above the page switch. Only the scroll-to-top boundary publishes;
 // scrolling never invalidates every lazily rendered notification on every pixel.
 @MainActor final class NativeScrollPosition: ObservableObject {
   @Published private(set) var showsScrollToTop = false
-  @Published private(set) var hasVerticalOverflow = false
   private(set) var offset: CGFloat = 0
   private(set) var viewportHeight: CGFloat = 0
   let coordinateSpaceID = UUID()
   fileprivate weak var driver: NativeScrollDriver?
   private var affordanceScheduled = false
-  private var measuredVerticalOverflow = false
 
   func scrollToTop() { driver?.scroll(to: 0, animated: true, focus: true) }
 
@@ -27,19 +25,17 @@ import SwiftUI
     if delta > 0 { driver?.scroll(to: offset + delta, animated: true, focus: false) }
   }
 
-  fileprivate func record(offset: CGFloat, viewportHeight: CGFloat, hasVerticalOverflow: Bool) {
+  fileprivate func record(offset: CGFloat, viewportHeight: CGFloat) {
     self.offset = max(0, offset)
     self.viewportHeight = viewportHeight
-    measuredVerticalOverflow = hasVerticalOverflow
     guard !affordanceScheduled,
-      showsScrollToTop != (self.offset >= 160) || self.hasVerticalOverflow != hasVerticalOverflow
+      showsScrollToTop != (self.offset >= 160)
     else { return }
     affordanceScheduled = true
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.affordanceScheduled = false
       self.showsScrollToTop = self.offset >= 160
-      self.hasVerticalOverflow = self.measuredVerticalOverflow
     }
   }
 }
@@ -64,9 +60,9 @@ struct NativeScrollView<Content: View>: View {
   var body: some View {
     ScrollView {
       content()
-        // Match the desktop's five-point scrollbar gutter only when needed,
-        // while keeping AppKit's larger legacy gutter out of the viewport.
-        .padding(.trailing, position.hasVerticalOverflow ? 5 : 0)
+        // Reserve the same scrollbar space for short and long content so tab
+        // switches and disclosures never resize their surrounding controls.
+        .padding(.trailing, 5)
         .background(NativeScrollObserver(position: position, revision: revision))
     }.coordinateSpace(name: position.coordinateSpaceID)
       .overlay(alignment: .bottom) {
@@ -308,8 +304,7 @@ private struct NativeScrollObserver: NSViewRepresentable {
         document.isFlipped
         ? visible.minY - document.bounds.minY : document.bounds.maxY - visible.maxY
       position.record(
-        offset: offset, viewportHeight: scroll.contentView.bounds.height,
-        hasVerticalOverflow: document.bounds.height > scroll.contentView.bounds.height + 0.5)
+        offset: offset, viewportHeight: scroll.contentView.bounds.height)
     }
     func scroll(to offset: CGFloat, animated: Bool, focus: Bool) {
       restoreOffset = nil

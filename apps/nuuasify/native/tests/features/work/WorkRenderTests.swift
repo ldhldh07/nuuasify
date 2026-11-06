@@ -56,16 +56,16 @@ private func board(_ mode: String) -> JSONValue {
     "url": .string("https://git.example.test/team/project/-/merge_requests/1"),
   ])
   return .object([
-    "mine": .number(1), "reviews": .number(1), "total": .number(2),
-    "cards": .array([.object([
-      "id": .string(mine ? "mine-only" : "review-only"), "key": .string(mine ? "DEMO-1" : "DEMO-2"),
+    "mine": .number(1), "reviews": .number(10), "total": .number(11),
+    "cards": .array((0..<(mine ? 1 : 10)).map { index in .object([
+      "id": .string(mine ? "mine-only" : "review-\(index)"), "key": .string(mine ? "DEMO-1" : "DEMO-2"),
       "title": .string(mine ? "합성 내 업무" : "합성 리뷰 요청"),
       "url": .string("https://team.example.test/browse/DEMO-1"),
       "issue": mine ? issue : .null,
       "relationships": .array(mine ? [.string("assignee")] : []),
       "actions": .array([.string(mine ? "assigned" : "review")]),
       "mergeRequests": .array(mine ? [] : [mr]), "notifications": .array([]),
-    ])]),
+    ]) }),
   ])
 }
 // Hold the existing local projection, without changing provider/network behavior.
@@ -137,6 +137,18 @@ private actor RenderReplies {
     precondition(contains("진행 중") && !contains("합성 내 업무"), "Initial real work group is collapsed")
     precondition(!contains("담당 업무와 리뷰 요청을 가져오고 있어요."), "Initial board has settled")
     try capture("before")
+    func tabWidth() -> CGFloat {
+      guard let wrapper = descendants(host).first(where: { attribute($0, "accessibilityLabel") == "업무 보기" }) else {
+        fatalError("Actual work segmented wrapper is missing")
+      }
+      let selector = NSSelectorFromString("accessibilityFrame")
+      precondition(wrapper.responds(to: selector), "Actual wrapper provides a measured frame")
+      typealias Getter = @convention(c) (NSObject, Selector) -> NSRect
+      let width = unsafeBitCast(wrapper.method(for: selector), to: Getter.self)(wrapper, selector).width
+      precondition(width > 0, "Actual wrapper frame has a positive width")
+      return width
+    }
+    var widths = [tabWidth()]
     var samples: [[String: Any]] = []
     var reviewVisibleAfterCommit = false
     for (next, title, current) in [("reviews", "리뷰 요청", "mine"), ("mine", "내 업무", "reviews")] {
@@ -146,6 +158,7 @@ private actor RenderReplies {
       clickTab(title)
       for index in 0..<10 {
         pump()
+        widths.append(tabWidth())
         let skeleton = contains("담당 업무와 리뷰 요청을 가져오고 있어요.")
         let matchingContent = current == "mine"
           ? contains("진행 중") && !contains("합성 내 업무") && !contains("합성 리뷰 요청")
@@ -159,13 +172,15 @@ private actor RenderReplies {
       pump()
       precondition(waiting, "Actual tab requests the held local projection")
       Task { await replies.finish() }
-      pump(0.15)
+      for _ in 0..<10 { pump(); widths.append(tabWidth()) }
       if next == "reviews" {
         reviewVisibleAfterCommit = store.work.mode == "reviews" && contains("합성 리뷰 요청") && !contains("진행 중")
       }
       try capture("settled-" + next)
     }
     let report: [String: Any] = [
+      "maxFrameWidthDelta": (widths.max() ?? 0) - (widths.min() ?? 0),
+      "wrapperWidths": widths,
       "sampleCount": samples.count,
       "pendingSkeletonFrames": samples.filter { $0["skeleton"] as? Bool == true }.count,
       "mismatchedFrames": samples.filter { $0["matchesCommittedContent"] as? Bool != true }.count,
@@ -175,6 +190,8 @@ private actor RenderReplies {
     let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
     if let evidence { try data.write(to: evidence.appendingPathComponent("render.json")) }
     print(String(decoding: data, as: UTF8.self))
+    precondition((report["maxFrameWidthDelta"] as? CGFloat ?? .infinity) <= 0.5,
+      "Actual segmented wrapper width stays fixed across short and overflowing tabs")
     precondition(report["pendingSkeletonFrames"] as? Int == 0, "Pending tabs never replace loaded content with skeletons")
     precondition(report["mismatchedFrames"] as? Int == 0, "Pending tabs retain their matching committed content")
     precondition(reviewVisibleAfterCommit && report["collapsedAfterReturn"] as? Bool == true,
