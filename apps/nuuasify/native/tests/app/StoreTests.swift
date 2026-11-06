@@ -93,16 +93,16 @@ private actor ControlledReads {
     let disclosureRequests = Requests()
     let disclosureStore = AppStore(
       request: { try await disclosureRequests.request($0, $1) }, openURL: { _, _ in })
-    expect(disclosureStore.work.collapsedGroupIDs.isEmpty, "work groups start expanded")
+    expect(disclosureStore.work.expandedGroupIDs.isEmpty, "all work groups start collapsed, including new classifications")
     disclosureStore.work.toggleGroup("in-progress")
-    expect(disclosureStore.work.collapsedGroupIDs == ["in-progress"],
-      "closing one work group leaves other groups expanded")
+    expect(disclosureStore.work.expandedGroupIDs == ["in-progress"],
+      "opening one work group leaves other groups collapsed")
     disclosureStore.work.toggleGroup("backlog")
-    expect(disclosureStore.work.collapsedGroupIDs == ["in-progress", "backlog"],
-      "multiple work groups can be collapsed independently")
+    expect(disclosureStore.work.expandedGroupIDs == ["in-progress", "backlog"],
+      "multiple work groups can be expanded independently")
     disclosureStore.work.toggleGroup("in-progress")
-    expect(disclosureStore.work.collapsedGroupIDs == ["backlog"],
-      "reopening a work group preserves the other group's choice")
+    expect(disclosureStore.work.expandedGroupIDs == ["backlog"],
+      "closing a work group preserves the other group's choice")
     expect(await disclosureRequests.calls.isEmpty,
       "work disclosures are presentation state and never invoke the service")
     disclosureStore.selectPage(.accounts)
@@ -110,17 +110,17 @@ private actor ControlledReads {
     await disclosureStore.work.refreshWork()
     disclosureStore.receive(frame: value(#"{"event":"work-changed","value":{"loaded":true,"accounts":[]}}"#))
     await Task.yield()
-    expect(disclosureStore.work.collapsedGroupIDs == ["backlog"],
+    expect(disclosureStore.work.expandedGroupIDs == ["backlog"],
       "page navigation, refresh and work events preserve work disclosures")
     disclosureStore.work.selectMode("tickets")
     disclosureStore.query = "합성 검색"
     disclosureStore.work.selectMode("mine")
     disclosureStore.query = ""
-    expect(disclosureStore.work.collapsedGroupIDs == ["backlog"],
+    expect(disclosureStore.work.expandedGroupIDs == ["backlog"],
       "view and search changes preserve the selected work disclosures")
     let newSession = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
-    expect(newSession.work.collapsedGroupIDs.isEmpty,
-      "a new app session starts expanded without persisting settings")
+    expect(newSession.work.expandedGroupIDs.isEmpty,
+      "a new app session starts collapsed without persisting settings")
     let presentation = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
     func showInbox(accounts: String, notifications: String = "[]", online: Bool = true) {
       presentation.receive(frame: value("""

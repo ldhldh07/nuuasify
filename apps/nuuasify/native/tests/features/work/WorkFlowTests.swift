@@ -46,15 +46,35 @@ private actor ProjectionReplies {
 }
 
 private actor BoardReplies {
-  private var replies: [CheckedContinuation<JSONValue, Never>] = []
+  private var replies: [CheckedContinuation<JSONValue, Error>] = []
   var calls: [(String, [JSONValue])] = []
   var count: Int { replies.count }
-  func request(_ method: String, _ args: [JSONValue]) async -> JSONValue {
+  func request(_ method: String, _ args: [JSONValue]) async throws -> JSONValue {
     calls.append((method, args))
     guard method == "workboard" else { return .null }
-    return await withCheckedContinuation { replies.append($0) }
+    return try await withCheckedThrowingContinuation { replies.append($0) }
   }
   func finish(_ index: Int, _ value: JSONValue) { replies[index].resume(returning: value) }
+  func fail(_ index: Int) {
+    replies[index].resume(throwing: NSError(domain: "fixture", code: 2,
+      userInfo: [NSLocalizedDescriptionKey: "합성 업무 분류 실패"]))
+  }
+}
+
+private actor WorkPageReplies {
+  private(set) var workCount = 0
+  private(set) var boardInputs: [JSONValue] = []
+  func request(_ method: String, _ args: [JSONValue]) async -> JSONValue {
+    if method == "state" { return projectionFixture }
+    if method == "work" {
+      workCount += 1
+      return .object(["loaded": .bool(true), "accounts": .array([])])
+    }
+    guard method == "workboard" else { return .null }
+    let input = args.first ?? .null
+    boardInputs.append(input)
+    return .object(["cards": .array([.object(["id": .string("result-" + input["query"].string)])])])
+  }
 }
 
 private actor WorkPrefetchReplies {
@@ -117,11 +137,75 @@ private actor ContextRefreshReplies {
     func expect(_ condition: Bool, _ message: String) {
       precondition(condition, message); checked += 1
     }
+    let transitionReplies = BoardReplies()
+    let transitionSession = NativeSession()
+    _ = transitionSession.applySnapshot(projectionFixture)
+    let transitionNavigation = NativeNavigation()
+    let transitionOperations = NativeOperations(request: { try await transitionReplies.request($0, $1) }, openURL: { _, _ in })
+    let transitionWork = WorkStore(session: transitionSession, navigation: transitionNavigation, operations: transitionOperations)
+    let mineBoard: JSONValue = .object(["mine": .number(1), "reviews": .number(1), "total": .number(2),
+      "cards": .array([.object(["id": .string("mine-only")])])])
+    let reviewBoard: JSONValue = .object(["mine": .number(1), "reviews": .number(1), "total": .number(2),
+      "cards": .array([.object(["id": .string("review-only")])])])
+    let initialMine = Task { await transitionWork.loadBoard() }
+    while await transitionReplies.count < 1 { await Task.yield() }
+    await transitionReplies.finish(0, mineBoard)
+    await initialMine.value
+    expect(transitionWork.cards.map(\.id) == ["mine-only"], "initial mine projection is rendered")
+    transitionWork.toggleGroup("in-progress")
+    transitionWork.selectMode("reviews")
+    expect(transitionWork.mode == "reviews" && transitionWork.cards.isEmpty,
+      "mode changes hide old mine cards synchronously before asynchronous projection begins")
+    expect(transitionWork.isBoardLoading && transitionWork.boardCounts["mine"] == .number(1),
+      "a pending mode projection uses a skeleton while retaining account-wide counts")
+    while await transitionReplies.count < 2 { await Task.yield() }
+    expect(transitionWork.cards.isEmpty, "old collapsed mine cards never flash as flat review cards while awaiting a projection")
+    await transitionReplies.finish(1, reviewBoard)
+    while transitionWork.board != reviewBoard { await Task.yield() }
+    expect(transitionWork.cards.map(\.id) == ["review-only"], "matching review projection appears")
+    transitionWork.selectMode("mine")
+    expect(transitionWork.cards.isEmpty, "returning to mine never renders review cards as mine groups")
+    while await transitionReplies.count < 3 { await Task.yield() }
+    await transitionReplies.finish(2, mineBoard)
+    while transitionWork.board != mineBoard { await Task.yield() }
+    expect(transitionWork.cards.map(\.id) == ["mine-only"], "returning mine projection restores only its own cards")
+    expect(transitionWork.expandedGroupIDs == ["in-progress"] && !transitionWork.isBoardLoading,
+      "returning to mine retains disclosure intent without re-expanding other groups")
+    transitionNavigation.query = "unmatched"
+    expect(transitionWork.cards.isEmpty && transitionWork.isBoardLoading,
+      "a changed query never reuses cards from the previous query")
+    let failedSearch = Task { await transitionWork.loadBoard() }
+    while await transitionReplies.count < 4 { await Task.yield() }
+    transitionOperations.error = "관계없는 계정 오류"
+    await transitionReplies.fail(3)
+    await failedSearch.value
+    expect(!transitionWork.isBoardLoading && transitionWork.cards.isEmpty
+      && transitionWork.presentation.errors == ["합성 업무 분류 실패"]
+      && transitionOperations.error == "관계없는 계정 오류",
+      "projection failure stops loading and belongs to work without replacing other feedback")
+    let retrySearch = Task { await transitionWork.loadBoard() }
+    while await transitionReplies.count < 5 { await Task.yield() }
+    expect(transitionWork.isBoardLoading && transitionWork.presentation.errors.isEmpty,
+      "retry clears the selection-specific failure and returns to loading")
+    await transitionReplies.finish(4, .object(["cards": .array([])]))
+    await retrySearch.value
+    expect(!transitionWork.isBoardLoading && transitionWork.cards.isEmpty,
+      "an empty matching response ends loading as a real empty result")
+    transitionNavigation.query = ""
+    let restoredMine = Task { await transitionWork.loadBoard() }
+    while await transitionReplies.count < 6 { await Task.yield() }
+    await transitionReplies.finish(5, mineBoard)
+    await restoredMine.value
+    _ = transitionSession.applySnapshot(.object(["accounts": .array([.object(["id": .string("replacement")])]),
+      "notifications": .array([])]))
+    transitionWork.snapshotChanged(accountsChanged: true)
+    expect(transitionWork.cards.isEmpty && transitionWork.boardCounts.isNull,
+      "account replacement cannot display old-account cards or counters")
     let replies = BoardReplies()
     var links: [(String, Bool)] = []
     let session = NativeSession()
     let navigation = NativeNavigation()
-    let operations = NativeOperations(request: { await replies.request($0, $1) }, openURL: { links.append(($0, $1)) })
+    let operations = NativeOperations(request: { try await replies.request($0, $1) }, openURL: { links.append(($0, $1)) })
     let work = WorkStore(session: session, navigation: navigation, operations: operations)
     let disclosureCard = WorkCard(raw: .object(["id": .string("disclosure")]))
     work.setContextExpanded(disclosureCard, expanded: true)
@@ -223,6 +307,29 @@ private actor ContextRefreshReplies {
     ])]))
     expect(projectionApp.session.workboardReadOverrides.isEmpty && projectionApp.inbox.notifications.isEmpty,
       "account replacement clears shared read intents")
+    let pageReplies = WorkPageReplies()
+    let pageApp = AppStore(request: { await pageReplies.request($0, $1) }, openURL: { _, _ in })
+    await pageApp.start()
+    pageApp.selectPage(.work)
+    for _ in 0..<20_000 {
+      if !pageApp.work.isBoardLoading && pageApp.work.cards.map(\.id) == ["result-"] { break }
+      await Task.yield()
+    }
+    expect(pageApp.work.cards.map(\.id) == ["result-"], "initial work-page entry projects the cached provider work")
+    pageApp.selectPage(.inbox)
+    let boardsBeforeSharedSearch = await pageReplies.boardInputs.count
+    pageApp.query = "shared-search"
+    expect(await pageReplies.boardInputs.count == boardsBeforeSharedSearch && pageApp.work.isBoardLoading,
+      "shared search on inbox changes the selected projection without sending hidden-page work requests")
+    pageApp.selectPage(.work)
+    for _ in 0..<20_000 {
+      if !pageApp.work.isBoardLoading && pageApp.work.cards.map(\.id) == ["result-shared-search"] { break }
+      await Task.yield()
+    }
+    expect(!pageApp.work.isBoardLoading && pageApp.work.cards.map(\.id) == ["result-shared-search"],
+      "returning within work freshness reprojects the shared query instead of leaving a permanent skeleton")
+    expect(await pageReplies.workCount == 1,
+      "reprojecting a shared search reuses the provider work cache without an additional work fetch")
     let prefetchReplies = WorkPrefetchReplies()
     let prefetchSession = NativeSession()
     _ = prefetchSession.applySnapshot(projectionFixture)
@@ -258,6 +365,7 @@ private actor ContextRefreshReplies {
     await failedWork.value
     expect(prefetchWork.workError == "합성 업무 실패" && prefetchWork.presentation.emptyTitle == "업무를 확인하지 못했어요"
       && prefetchOperations.error == "계정 작업 오류", "work request failure belongs to its view without replacing unrelated feedback")
+    expect(!prefetchWork.isBoardLoading, "failed work loading does not leave a projection skeleton spinning")
     let recoveredWork = Task { await prefetchWork.refreshWork() }
     while !(await prefetchReplies.waiting) { await Task.yield() }
     await prefetchReplies.succeed()

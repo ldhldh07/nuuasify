@@ -3,6 +3,11 @@ import Foundation
 import SwiftUI
 
 @MainActor final class WorkStore: ObservableObject {
+  private struct BoardSelection: Equatable {
+    let mode: String
+    let query: String
+    let accountGeneration: Int
+  }
   private let session: NativeSession
   private let navigation: NativeNavigation
   private let operations: NativeOperations
@@ -15,7 +20,7 @@ import SwiftUI
   @Published private(set) var board: JSONValue = .null
   @Published private(set) var mode = "mine"
   @Published private(set) var workError = ""
-  @Published private(set) var collapsedGroupIDs: Set<String> = []
+  @Published private(set) var expandedGroupIDs: Set<String> = []
   @Published private(set) var expandedActivityIDs: Set<String> = []
   @Published private(set) var expandedReferenceIDs: Set<String> = []
   @Published private(set) var expandedChildrenIDs: Set<String> = []
@@ -27,6 +32,9 @@ import SwiftUI
   private var contextWaiters: [CheckedContinuation<Void, Never>] = []
   private var workRevision = 0
   private var boardGeneration = 0
+  private var boardSelection: BoardSelection?
+  private var failedBoardSelection: BoardSelection?
+  @Published private var boardError = ""
   private var readObservation: AnyCancellable?
 
   init(session: NativeSession, navigation: NativeNavigation, operations: NativeOperations,
@@ -48,7 +56,20 @@ import SwiftUI
   private var isDemo: Bool { session.isDemo }
   private var query: String { navigation.query }
   var displayedWork: JSONValue { session.demo?.snapshot["work"] ?? snapshot }
-  var displayedBoard: JSONValue { session.demo?.board(mode: mode, query: query) ?? board }
+  private var selection: BoardSelection {
+    BoardSelection(mode: mode, query: query, accountGeneration: session.accountGeneration)
+  }
+  var displayedBoard: JSONValue {
+    session.demo?.board(mode: mode, query: query) ?? (boardSelection == selection ? board : .null)
+  }
+  var boardCounts: JSONValue {
+    session.demo?.board(mode: mode, query: query)
+      ?? (boardSelection?.accountGeneration == session.accountGeneration ? board : .null)
+  }
+  var isBoardLoading: Bool {
+    !isDemo && workError.isEmpty && !session.connectedAccounts.isEmpty && boardSelection != selection
+      && failedBoardSelection != selection
+  }
   var cards: [WorkCard] { displayedBoard["cards"].array.map(WorkCard.init) }
   func context(for card: WorkCard) -> JSONValue { isDemo ? .null : contexts[card.id] ?? .null }
   func contextError(for card: WorkCard) -> String? { isDemo ? nil : contextErrors[card.id] }
@@ -56,7 +77,10 @@ import SwiftUI
   var nodes: [WorkPresentationNode] { workPresentationNodes(cards, mode: mode, query: query) }
   var presentation: WorkListPresentation {
     WorkListPresentation(work: displayedWork, mode: mode, query: query, isDemo: isDemo,
-      online: session.online, error: workError, refreshing: operations.busy.contains("work"))
+      online: session.online,
+      error: [workError, failedBoardSelection == selection ? boardError : ""]
+        .filter { !$0.isEmpty }.joined(separator: "\n"),
+      refreshing: operations.busy.contains("work"))
   }
   func selectMode(_ next: String) {
     guard next != mode else { return }
@@ -64,7 +88,7 @@ import SwiftUI
     Task { await loadBoard() }
   }
   func toggleGroup(_ id: String) {
-    if !collapsedGroupIDs.insert(id).inserted { collapsedGroupIDs.remove(id) }
+    if !expandedGroupIDs.insert(id).inserted { expandedGroupIDs.remove(id) }
   }
   func isActivityExpanded(_ id: String) -> Bool { expandedActivityIDs.contains(id) }
   func isReferencesExpanded(_ id: String) -> Bool { expandedReferenceIDs.contains(id) }
@@ -90,6 +114,9 @@ import SwiftUI
   func snapshotChanged(accountsChanged: Bool) {
     boardGeneration += 1
     if accountsChanged {
+      boardSelection = nil
+      failedBoardSelection = nil
+      boardError = ""
       loadedAt = nil
       requestedWork = false
       contextLoadedAt = [:]
@@ -134,7 +161,10 @@ import SwiftUI
   func loadForDisplay() async { await loadWork(refresh: false) }
   private func loadWork(refresh: Bool) async {
     guard !isDemo, !session.connectedAccounts.isEmpty, !operations.busy.contains("work") else { return }
-    if !refresh, let loadedAt, now().timeIntervalSince(loadedAt) < 120 { return }
+    if !refresh, let loadedAt, now().timeIntervalSince(loadedAt) < 120 {
+      if boardSelection != selection { await loadBoard() }
+      return
+    }
     let generation = session.accountGeneration
     let initialWorkRevision = workRevision
     operations.busy.insert("work")
@@ -164,16 +194,25 @@ import SwiftUI
     guard !isDemo else { return }
     boardGeneration += 1
     let generation = boardGeneration
+    let requestedSelection = selection
+    failedBoardSelection = nil
+    boardError = ""
     do {
       let result = try await operations.request(
-        "workboard", [.object(["mode": .string(mode), "query": .string(query),
+        "workboard", [.object(["mode": .string(requestedSelection.mode), "query": .string(requestedSelection.query),
           "readOverrides": .array(session.workboardReadOverrides)])])
-      if generation == boardGeneration {
+      if generation == boardGeneration && requestedSelection == selection {
+        boardSelection = requestedSelection
         board = result
         let visibleIDs = Set(result["cards"].array.map { $0["id"].string })
         expandedContextIDs.formIntersection(visibleIDs)
       }
-    } catch { if generation == boardGeneration { operations.error = error.localizedDescription } }
+    } catch {
+      if generation == boardGeneration && requestedSelection == selection {
+        failedBoardSelection = requestedSelection
+        boardError = error.localizedDescription
+      }
+    }
   }
   func loadContext(_ card: WorkCard, refresh: Bool = false) async {
     guard !isDemo else { return }
