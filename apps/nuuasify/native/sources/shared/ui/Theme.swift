@@ -109,10 +109,12 @@ struct AppSegmentedControl: View {
     }.padding(3).background(AppTheme.surface).cornerRadius(6)
       .opacity(isEnabled ? 1 : 0.45)
       .onMoveCommand { direction in
-        guard isEnabled, focusedOption != nil, let current = options.firstIndex(where: { $0.0 == selection }) else { return }
+        guard isEnabled, let focusedOption,
+          let current = options.firstIndex(where: { $0.0 == focusedOption }) else { return }
         let next = direction == .left || direction == .up ? current - 1 : current + 1
-        selection = options[(next + options.count) % options.count].0
-        focusedOption = selection
+        let nextOption = options[(next + options.count) % options.count].0
+        selection = nextOption
+        self.focusedOption = nextOption
       }
       .background(Button("") { selectEdge(first: true) }
         .keyboardShortcut(KeyEquivalent("\u{f729}"), modifiers: []).disabled(focusedOption == nil).hidden().accessibilityHidden(true))

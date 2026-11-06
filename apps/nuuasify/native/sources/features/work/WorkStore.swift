@@ -8,6 +8,16 @@ import SwiftUI
     let query: String
     let accountGeneration: Int
   }
+  private struct BoardFailure {
+    let selection: BoardSelection
+    let message: String
+  }
+  private struct BoardPresentation {
+    let mode: String
+    let board: JSONValue
+    let selection: BoardSelection?
+    let failure: BoardFailure?
+  }
   private let session: NativeSession
   private let navigation: NativeNavigation
   private let operations: NativeOperations
@@ -17,8 +27,8 @@ import SwiftUI
   private var contextLoadedAt: [String: Date] = [:]
   private var contextFailedAt: [String: Date] = [:]
   @Published private(set) var snapshot: JSONValue = .null
-  @Published private(set) var board: JSONValue = .null
-  @Published private(set) var mode = "mine"
+  @Published private var boardPresentation = BoardPresentation(
+    mode: "mine", board: .null, selection: nil, failure: nil)
   @Published private(set) var workError = ""
   @Published private(set) var expandedGroupIDs: Set<String> = []
   @Published private(set) var expandedActivityIDs: Set<String> = []
@@ -32,9 +42,7 @@ import SwiftUI
   private var contextWaiters: [CheckedContinuation<Void, Never>] = []
   private var workRevision = 0
   private var boardGeneration = 0
-  private var boardSelection: BoardSelection?
-  private var failedBoardSelection: BoardSelection?
-  @Published private var boardError = ""
+  private var requestedMode = "mine"
   private var readObservation: AnyCancellable?
 
   init(session: NativeSession, navigation: NativeNavigation, operations: NativeOperations,
@@ -55,20 +63,32 @@ import SwiftUI
   }
   private var isDemo: Bool { session.isDemo }
   private var query: String { navigation.query }
+  var board: JSONValue { boardPresentation.board }
+  var mode: String { boardPresentation.mode }
   var displayedWork: JSONValue { session.demo?.snapshot["work"] ?? snapshot }
   private var selection: BoardSelection {
     BoardSelection(mode: mode, query: query, accountGeneration: session.accountGeneration)
   }
+  private var requestedSelection: BoardSelection {
+    BoardSelection(mode: requestedMode, query: query, accountGeneration: session.accountGeneration)
+  }
+  private var boardFailure: BoardFailure? {
+    guard let failure = boardPresentation.failure,
+      failure.selection.query == query,
+      failure.selection.accountGeneration == session.accountGeneration else { return nil }
+    return failure
+  }
   var displayedBoard: JSONValue {
-    session.demo?.board(mode: mode, query: query) ?? (boardSelection == selection ? board : .null)
+    session.demo?.board(mode: mode, query: query)
+      ?? (boardPresentation.selection == selection ? board : .null)
   }
   var boardCounts: JSONValue {
     session.demo?.board(mode: mode, query: query)
-      ?? (boardSelection?.accountGeneration == session.accountGeneration ? board : .null)
+      ?? (boardPresentation.selection?.accountGeneration == session.accountGeneration ? board : .null)
   }
   var isBoardLoading: Bool {
-    !isDemo && workError.isEmpty && !session.connectedAccounts.isEmpty && boardSelection != selection
-      && failedBoardSelection != selection
+    !isDemo && workError.isEmpty && !session.connectedAccounts.isEmpty
+      && boardPresentation.selection != selection && boardFailure == nil
   }
   var cards: [WorkCard] { displayedBoard["cards"].array.map(WorkCard.init) }
   func context(for card: WorkCard) -> JSONValue { isDemo ? .null : contexts[card.id] ?? .null }
@@ -78,14 +98,28 @@ import SwiftUI
   var presentation: WorkListPresentation {
     WorkListPresentation(work: displayedWork, mode: mode, query: query, isDemo: isDemo,
       online: session.online,
-      error: [workError, failedBoardSelection == selection ? boardError : ""]
+      error: [workError, boardFailure?.message ?? ""]
         .filter { !$0.isEmpty }.joined(separator: "\n"),
       refreshing: operations.busy.contains("work"))
   }
   func selectMode(_ next: String) {
-    guard next != mode else { return }
-    mode = next
-    Task { await loadBoard() }
+    if isDemo {
+      requestedMode = next
+      boardGeneration += 1
+      if next != mode || boardPresentation.failure != nil {
+        boardPresentation = BoardPresentation(
+          mode: next, board: board, selection: boardPresentation.selection, failure: nil)
+      }
+      return
+    }
+    guard next != requestedMode else { return }
+    requestedMode = next
+    boardGeneration += 1
+    let generation = boardGeneration
+    Task { [weak self] in
+      guard let self, generation == self.boardGeneration else { return }
+      await self.loadBoard()
+    }
   }
   func toggleGroup(_ id: String) {
     if !expandedGroupIDs.insert(id).inserted { expandedGroupIDs.remove(id) }
@@ -114,9 +148,8 @@ import SwiftUI
   func snapshotChanged(accountsChanged: Bool) {
     boardGeneration += 1
     if accountsChanged {
-      boardSelection = nil
-      failedBoardSelection = nil
-      boardError = ""
+      requestedMode = mode
+      boardPresentation = BoardPresentation(mode: mode, board: board, selection: nil, failure: nil)
       loadedAt = nil
       requestedWork = false
       contextLoadedAt = [:]
@@ -162,7 +195,7 @@ import SwiftUI
   private func loadWork(refresh: Bool) async {
     guard !isDemo, !session.connectedAccounts.isEmpty, !operations.busy.contains("work") else { return }
     if !refresh, let loadedAt, now().timeIntervalSince(loadedAt) < 120 {
-      if boardSelection != selection { await loadBoard() }
+      if boardPresentation.selection != requestedSelection { await loadBoard() }
       return
     }
     let generation = session.accountGeneration
@@ -194,23 +227,35 @@ import SwiftUI
     guard !isDemo else { return }
     boardGeneration += 1
     let generation = boardGeneration
-    let requestedSelection = selection
-    failedBoardSelection = nil
-    boardError = ""
+    let targetSelection = requestedSelection
+    if boardPresentation.failure != nil {
+      boardPresentation = BoardPresentation(
+        mode: mode, board: board, selection: boardPresentation.selection, failure: nil)
+    }
     do {
       let result = try await operations.request(
-        "workboard", [.object(["mode": .string(requestedSelection.mode), "query": .string(requestedSelection.query),
+        "workboard", [.object(["mode": .string(targetSelection.mode), "query": .string(targetSelection.query),
           "readOverrides": .array(session.workboardReadOverrides)])])
-      if generation == boardGeneration && requestedSelection == selection {
-        boardSelection = requestedSelection
-        board = result
+      if generation == boardGeneration && targetSelection == requestedSelection {
+        guard !isDemo else {
+          requestedMode = mode
+          return
+        }
+        boardPresentation = BoardPresentation(
+          mode: targetSelection.mode, board: result, selection: targetSelection, failure: nil)
         let visibleIDs = Set(result["cards"].array.map { $0["id"].string })
         expandedContextIDs.formIntersection(visibleIDs)
       }
     } catch {
-      if generation == boardGeneration && requestedSelection == selection {
-        failedBoardSelection = requestedSelection
-        boardError = error.localizedDescription
+      if generation == boardGeneration && targetSelection == requestedSelection {
+        guard !isDemo else {
+          requestedMode = mode
+          return
+        }
+        requestedMode = mode
+        boardPresentation = BoardPresentation(
+          mode: mode, board: board, selection: boardPresentation.selection,
+          failure: BoardFailure(selection: targetSelection, message: error.localizedDescription))
       }
     }
   }

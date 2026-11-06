@@ -108,6 +108,11 @@ try {
     await run(path.join(output, "settings-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler, ...modelSources,
       ...viewSources,
+      "native/tests/features/work/WorkRenderTests.swift", "-o", path.join(output, "work-render-tests"),
+    ]);
+    await run(path.join(output, "work-render-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler, ...modelSources,
+      ...viewSources,
       "native/tests/features/orca/OrcaRenderTests.swift", "-o", path.join(output, "orca-render-tests"),
     ]);
     await run(path.join(output, "orca-render-tests"), ["--gui-session"]);
