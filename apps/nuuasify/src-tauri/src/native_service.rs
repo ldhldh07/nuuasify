@@ -3267,6 +3267,73 @@ mod tests {
     }
 
     #[test]
+    fn template_mention_groups_recompute_from_cached_bodies_without_provider_calls() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let requested = calls.clone();
+        let f = Fixture::new(move |request| {
+            requested.fetch_add(1, Ordering::SeqCst);
+            if request["method"] == "notifications" {
+                let items: Vec<_> = [("one", "본문 작성자"), ("two", "본문 작성자"), ("other", "다른 작성자")]
+                    .into_iter().enumerate().map(|(index, (id, actor))| {
+                        let mut row = comment_item(&request, id, index as u64 + 1, index == 0);
+                        row["actorId"] = json!("integration");
+                        row["actorName"] = json!("표시 봇");
+                        row["eventType"] = json!("created");
+                        row["timestamp"] = json!(format!("2026-01-01T00:00:0{index}Z"));
+                        row["commentText"] = json!(format!("{actor} mentioned this issue in a commit of Sample / App:\nfix: synthetic {index}"));
+                        row
+                    }).collect();
+                return ok(json!({"items":items}));
+            }
+            default_response(&request)
+        });
+        let id = f.account("atlassian");
+        f.service.refresh(0);
+        let previous_calls = calls.load(Ordering::SeqCst);
+        let snapshot = f.service.snapshot();
+        let rows = array(&snapshot["notifications"]);
+        let grouped = crate::notification_groups::grouped_list(&rows, &json!({}), "", 100);
+        assert_eq!(grouped["total"], 2);
+        assert_eq!(grouped["notificationTotal"], 3);
+        let group = grouped["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["count"] == 2)
+            .unwrap();
+        assert_eq!(group["jiraActivity"]["actorName"], "본문 작성자");
+        assert_eq!(group["unreadCount"], 1);
+        assert!(rows.iter().all(|row| row["actorName"] == "표시 봇"));
+        assert!(f.service.state.lock().unwrap().notifications[&id]
+            .feed
+            .items
+            .iter()
+            .all(|row| row.get("commentRuleActor").is_none() && row.get("jiraActivity").is_none()));
+        f.service
+            .dispatch("settings", json!({"notificationRules":[]}))
+            .unwrap();
+        assert!(array(&f.service.snapshot()["notifications"])
+            .iter()
+            .all(|row| row.get("commentRuleActor").is_none() && row.get("jiraActivity").is_none()));
+        f.service
+            .dispatch(
+                "settings",
+                json!({"notificationRules":rules::default_rules()}),
+            )
+            .unwrap();
+        assert_eq!(
+            crate::notification_groups::grouped_list(
+                &array(&f.service.snapshot()["notifications"]),
+                &json!({}),
+                "",
+                100
+            )["total"],
+            2
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), previous_calls);
+    }
+
+    #[test]
     fn comment_templates_and_actor_filters_resolve_before_inbox_and_desktop_arrivals() {
         let stage = Arc::new(AtomicU64::new(0));
         let supplied = stage.clone();

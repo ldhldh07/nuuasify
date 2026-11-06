@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::OnceLock,
 };
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,6 +120,9 @@ fn comment_added(item: &Value, actor: &str) -> bool {
 }
 
 fn comment_kind(item: &Value, activity: &Activity<'_>) -> Option<bool> {
+    if item.get("commentRuleId").is_some() {
+        return None;
+    }
     activity.comment_reference.as_ref()?;
     let event_type = item["eventType"]
         .as_str()
@@ -468,6 +472,104 @@ fn annotate_windows(items: &[Value], output: &mut [Value]) {
     }
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct TemplateContext {
+    account_id: String,
+    hostname: String,
+    port: u16,
+    issue: String,
+    actor: String,
+    rule_id: String,
+    title: String,
+}
+
+fn template_context(item: &Value) -> Option<TemplateContext> {
+    if item["product"] != "jira" {
+        return None;
+    }
+    let event = item["eventType"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        event
+            .rsplit(|c: char| !c.is_ascii_alphanumeric())
+            .find(|part| !part.is_empty()),
+        Some("updated" | "edited" | "deleted")
+    ) {
+        return None;
+    }
+    let url = Url::parse(nonempty(item, "url")?).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let issue = url.path().strip_prefix("/browse/")?;
+    let issue = issue.strip_suffix('/').unwrap_or(issue);
+    if !valid_issue_key(issue) || comment_reference(&url).is_none() {
+        return None;
+    }
+    Some(TemplateContext {
+        account_id: nonempty(item, "accountId")?.into(),
+        hostname: url.host_str()?.into(),
+        port: url.port_or_known_default()?,
+        issue: issue.into(),
+        actor: nonempty(item, "commentRuleActor")?.trim().nfc().collect(),
+        rule_id: nonempty(item, "commentRuleId")?.into(),
+        title: nonempty(item, "title")?.nfc().collect(),
+    })
+}
+
+fn annotate_template_windows(items: &[Value], output: &mut [Value]) {
+    const TEMPLATE_WINDOW_MS: u64 = 30_000;
+    let mut identities = HashMap::new();
+    for item in items {
+        if let (Some(account), Some(id)) = (nonempty(item, "accountId"), nonempty(item, "id")) {
+            *identities.entry((account, id)).or_insert(0usize) += 1;
+        }
+    }
+    let mut candidates: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let id = nonempty(item, "id")?;
+            let context = template_context(item)?;
+            (identities.get(&(context.account_id.as_str(), id)) == Some(&1)).then_some((
+                index,
+                id,
+                timestamp(&item["timestamp"])?,
+                context,
+            ))
+        })
+        .collect();
+    candidates.sort_by(|left, right| left.2.cmp(&right.2).then_with(|| left.1.cmp(right.1)));
+    let mut latest: HashMap<TemplateContext, usize> = HashMap::new();
+    let mut windows: Vec<(i64, Vec<usize>)> = Vec::new();
+    for (index, _, timestamp, context) in candidates {
+        if let Some(&window) = latest.get(&context) {
+            let (start, members) = &mut windows[window];
+            if timestamp.abs_diff(*start) <= TEMPLATE_WINDOW_MS {
+                members.push(index);
+                continue;
+            }
+        }
+        latest.insert(context, windows.len());
+        windows.push((timestamp, vec![index]));
+    }
+    for (_, members) in windows.into_iter().filter(|(_, members)| members.len() > 1) {
+        let anchor = &items[members[0]];
+        let metadata = json!({
+            "id":format!("jira-template-window:{}",json!([anchor["accountId"],anchor["id"]])),
+            "correlation":"template-window",
+            "actorName":anchor["commentRuleActor"].as_str().unwrap().trim().nfc().collect::<String>(),
+            "title":format!("{} ({}개)",anchor["title"].as_str().unwrap(),members.len()),
+            "changeCount":members.len(),
+        });
+        for index in members {
+            output[index]["jiraActivity"] = metadata.clone();
+        }
+    }
+}
+
 pub(crate) fn annotate(items: &[Value]) -> Vec<Value> {
     let mut output = items.to_vec();
     for item in &mut output {
@@ -488,6 +590,7 @@ pub(crate) fn annotate(items: &[Value]) -> Vec<Value> {
         }
     }
     annotate_windows(items, &mut output);
+    annotate_template_windows(items, &mut output);
     output
 }
 
@@ -520,6 +623,112 @@ mod tests {
         item["jiraChanges"] =
             json!([{"fieldId":field,"field":label,"from":"확인 전","to":"확인 완료"}]);
         item
+    }
+    fn template(id: &str, seconds: u64, actor: &str, rule: &str) -> Value {
+        json!({"id":id,"accountId":"a","product":"jira","actorId":"integration-bot","actorName":"Integration Bot","commentRuleActor":actor,"commentRuleId":rule,"title":"자동 댓글 표시 문구","url":format!("https://team.example/browse/DEMO-1?focusedCommentId={id}"),"timestamp":format!("2026-11-03T00:00:{seconds:02}Z"),"eventType":"created","read":false})
+    }
+    #[test]
+    fn template_mentions_group_at_fixed_thirty_second_boundary_without_mutating_sources() {
+        let items = vec![
+            template("1", 0, "Writer", "gitlab-commit"),
+            template("2", 25, "Writer", "gitlab-commit"),
+            template("3", 30, "Writer", "gitlab-commit"),
+            template("4", 31, "Writer", "gitlab-commit"),
+            template("5", 50, "Writer", "gitlab-commit"),
+        ];
+        let original = items.clone();
+        let annotated = annotate(&items);
+        assert_eq!(items, original);
+        let first = &annotated[0]["jiraActivity"];
+        assert_eq!(first["correlation"], "template-window");
+        assert_eq!(first["actorName"], "Writer");
+        assert_eq!(first["title"], "자동 댓글 표시 문구 (3개)");
+        assert_eq!(first["changeCount"], 3);
+        assert_eq!(annotated[1]["jiraActivity"], *first);
+        assert_eq!(annotated[2]["jiraActivity"], *first);
+        assert_ne!(annotated[3]["jiraActivity"]["id"], first["id"]);
+        assert_eq!(annotated[3]["jiraActivity"], annotated[4]["jiraActivity"]);
+        for (source, output) in items.iter().zip(&annotated) {
+            let mut original_fields = output.clone();
+            original_fields
+                .as_object_mut()
+                .unwrap()
+                .remove("jiraActivity");
+            assert_eq!(*source, original_fields);
+        }
+        assert!(annotate(&[items[0].clone(), items[3].clone()])
+            .iter()
+            .all(|row| row.get("jiraActivity").is_none()));
+    }
+    #[test]
+    fn template_mentions_keep_body_actor_and_account_site_ticket_rule_boundaries() {
+        let first = template("1", 0, "Writer", "gitlab-commit");
+        for (field, value) in [
+            ("commentRuleActor", json!("Other Writer")),
+            ("commentRuleActor", json!("")),
+            ("commentRuleActor", Value::Null),
+            ("commentRuleId", json!("gitlab-merge-request")),
+            ("accountId", json!("other")),
+            ("title", json!("다른 사용자 지정 표시 문구")),
+            (
+                "url",
+                json!("https://other.example/browse/DEMO-1?focusedCommentId=2"),
+            ),
+            (
+                "url",
+                json!("https://team.example:444/browse/DEMO-1?focusedCommentId=2"),
+            ),
+            (
+                "url",
+                json!("https://team.example/browse/DEMO-2?focusedCommentId=2"),
+            ),
+            (
+                "url",
+                json!("http://team.example/browse/DEMO-1?focusedCommentId=2"),
+            ),
+            (
+                "url",
+                json!("https://user:password@team.example/browse/DEMO-1?focusedCommentId=2"),
+            ),
+            ("timestamp", json!("invalid")),
+            ("eventType", json!("updated")),
+            ("eventType", json!("deleted")),
+        ] {
+            let mut second = template("2", 1, "Writer", "gitlab-commit");
+            second[field] = value;
+            assert!(
+                annotate(&[first.clone(), second])
+                    .iter()
+                    .all(|row| row.get("jiraActivity").is_none()),
+                "{field}"
+            );
+        }
+        let mut second = template("2", 1, "Writer", "gitlab-commit");
+        second["actorId"] = json!("another-integration-bot");
+        second["actorName"] = json!("Another Bot");
+        assert_eq!(
+            annotate(&[first.clone(), second])[0]["jiraActivity"]["changeCount"],
+            2
+        );
+        assert!(annotate(&[first.clone(), first])
+            .iter()
+            .all(|row| row.get("jiraActivity").is_none()));
+        for rule in ["gitlab-commit", "gitlab-merge-request"] {
+            let rows = annotate(&[template("1", 0, "가", rule), template("2", 1, "가", rule)]);
+            assert_eq!(rows[0]["jiraActivity"]["actorName"], "가");
+            assert_eq!(rows[0]["jiraActivity"], rows[1]["jiraActivity"]);
+        }
+    }
+    #[test]
+    fn template_mentions_never_steal_or_leave_half_a_comment_attachment_pair() {
+        let first = template("1", 0, "Writer", "gitlab-commit");
+        let mut file = attachment("file");
+        file["actorId"] = first["actorId"].clone();
+        file["actorName"] = first["actorName"].clone();
+        let rows = annotate(&[first, template("2", 1, "Writer", "gitlab-commit"), file]);
+        assert_eq!(rows[0]["jiraActivity"], rows[1]["jiraActivity"]);
+        assert_eq!(rows[0]["jiraActivity"]["correlation"], "template-window");
+        assert!(rows[2].get("jiraActivity").is_none());
     }
     #[test]
     fn groups_qa_status_comment_and_attachment_as_one_visible_activity() {

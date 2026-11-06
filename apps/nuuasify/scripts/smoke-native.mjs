@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createRequire } from "node:module";
-import { startFixture, checkNativeCipher, jiraWorkflowItems } from "./synthetic-provider.mjs";
+import { startFixture, checkNativeCipher, jiraWorkflowItems, jiraTemplateMentionItems } from "./synthetic-provider.mjs";
 import { checkBundledRuntime } from "./release-check.mjs";
 
 const execute = promisify(execFile);
@@ -47,7 +47,7 @@ async function main() {
   let server, child, failure, runtimeLog = "";
   const cleanup = { appExited: false, socketRemoved: false, profileRemoved: false };
   try {
-    server = await startFixture(profile, executable, { itemCount: items, readDelayMs: 1500, includeWorkflow: true });
+    server = await startFixture(profile, executable, { itemCount: items, readDelayMs: 1500, includeWorkflow: true, includeTemplateMentions: true });
     await fs.writeFile(fixture, JSON.stringify(server.configuration), { mode: 0o600 });
     const rules = defaultNotificationRules();
     const blockedRules = rules.map(rule => ({ ...rule, actorFilter: { mode: "blocklist", names: ["예시 작성자"] } }));
@@ -65,6 +65,13 @@ async function main() {
     const workflowSummary = ["QA 상태: 검토 중 → 확인 완료", "상태: 진행 중 → 완료", "첨부파일: 없음 → 검증.png", "댓글 1개, 회원님 언급 포함", "첨부파일 1개 추가"];
     const workflowMetadata = { id: "jira-activity-window:synthetic-qa", correlation: "activity-window",
       title: workflowTitle, summary: workflowSummary, attachmentCount: 1, hasMention: true, changeCount: 4 };
+    const templateTitle = "합성 커밋 작성자님이 커밋에서 이 티켓을 언급했습니다 (3개)";
+    const templateMetadata = { id: "jira-template-window:synthetic-commit", correlation: "template-window",
+      actorName: "합성 커밋 작성자", title: templateTitle, changeCount: 3 };
+    const templateItems = jiraTemplateMentionItems("template-sample").filter(item => item.id.startsWith("template-commit-"))
+      .map((item, index) => ({ ...item, title: "합성 커밋 작성자님이 커밋에서 이 티켓을 언급했습니다",
+        description: `fix(app): 합성 묶음 커밋 ${index + 1} / Sample / App`, commentRuleId: "gitlab-commit",
+        commentRuleActor: "합성 커밋 작성자" }));
     const commands = [
       ["state"], ["native-capture"],
       ["native-press", "다시 연결"], ["native-wait-idle"], ["state"],
@@ -131,6 +138,19 @@ async function main() {
         notifications: jiraWorkflowItems("workflow-sample").map(item => ({ ...item, jiraActivity: workflowMetadata })),
       }], ["native-capture"], ["native-press", "알림 묶음 접기"], ["native-capture"], ["native-ui-state"],
       ["native-press", workflowTitle], ["native-wait", 100], ["native-ui-state"], ["native-capture"],
+      ["native-presentation", "end-demo"],
+      ["native-wait", 3500],
+      ["native-demo-fixture", {
+        accounts: [{ id: "template-sample", provider: "atlassian", name: "합성 Jira 계정" }], online: true,
+        notifications: templateItems,
+      }], ["native-capture"], ["native-presentation", "end-demo"],
+      ["native-demo-fixture", {
+        accounts: [{ id: "template-sample", provider: "atlassian", name: "합성 Jira 계정" }], online: true,
+        settings: { markAsReadOnOpen: true },
+        notifications: templateItems.map(item => ({ ...item, jiraActivity: templateMetadata })),
+      }], ["native-capture"], ["native-press", "알림 묶음 접기"], ["native-capture"],
+      ["native-press", "알림 묶음 펼치기"], ["native-capture"], ["native-ui-state"],
+      ["native-press", templateTitle], ["native-wait", 100], ["native-ui-state"], ["native-capture"],
       ["native-presentation", "end-demo"],
       ["native-demo-fixture", {
         accounts: [{ id: "scroll-sample", provider: "atlassian", name: "합성 스크롤 계정" }], online: true,
@@ -201,6 +221,16 @@ async function main() {
     assert.ok(workflow.every(item => item.jiraActivity.correlation === "activity-window"));
     assert.equal(workflow[0].jiraActivity.title, workflowTitle);
     assert.deepEqual(workflow[0].jiraActivity.summary, workflowSummary);
+    const template = states[0].notifications.filter(item => item.id.startsWith("template-commit-"));
+    assert.equal(template.length, 3, "Actual Rust snapshot must preserve all three original commit mentions");
+    assert.equal(new Set(template.map(item => item.jiraActivity?.id)).size, 1);
+    assert.ok(template.every(item => item.commentRuleActor === "합성 커밋 작성자"
+      && item.jiraActivity?.correlation === "template-window" && item.jiraActivity.actorName === "합성 커밋 작성자"));
+    assert.equal(template[0].jiraActivity.title, templateTitle);
+    for (const id of ["template-other-actor", "template-mr"]) {
+      const separate = states[0].notifications.find(item => item.id === id);
+      assert.ok(separate && !separate.jiraActivity, "A shared integration bot must not merge different body actors or template kinds");
+    }
     assert.equal(report.actions.find(action => action.method === "native-attempt").ok, false, "Malformed rule must return an error");
     const context = report.actions.find(action => action.method === "full-context").result;
     assert.equal(context.full, true);
@@ -210,7 +240,7 @@ async function main() {
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
     assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 12);
+    assert.equal(controls.length, 15);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -223,6 +253,8 @@ async function main() {
     assert.equal(ui[5].unread, 0, "Actual bundle title must read both members together in the synthetic sample");
     assert.equal(ui[6].unread, 4, "Collapsed workflow must preserve all four unread original activities");
     assert.equal(ui[7].unread, 0, "One workflow title press must read QA, status, comment and attachment together");
+    assert.equal(ui[8].unread, 3, "Expanding the commit bundle must preserve its three unread originals");
+    assert.equal(ui[9].unread, 0, "One template header press must read all three commit mentions together");
     const scroll = report.actions.filter(action => action.method === "native-scroll");
     assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
     assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,
@@ -261,7 +293,11 @@ async function main() {
     // Further inbox activations may legitimately refresh the recovered account.
     assert.ok(metrics.gitlabAttempts >= 3); assert.ok(metrics.contextReads >= 1); assert.equal(metrics.unexpectedNetwork, 0);
     const cipher = await checkNativeCipher(executable);
-    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment bundle, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
+    const templateStart = commands.findIndex(([method, input]) => method === "native-demo-fixture" && input.accounts?.[0]?.id === "template-sample");
+    const templateScreenshots = Object.fromEntries(Object.entries({ before: 1, after: 6, expanded: 8, read: 13 })
+      .map(([name, offset]) => [name, `capture-${templateStart + offset}.png`]));
+    assert.ok(Object.values(templateScreenshots).every(name => screenshots.includes(name)), "Template evidence must reference actual captures");
+    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, templateScreenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment and template bundles, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");
   } catch (error) {
     failure = error;
