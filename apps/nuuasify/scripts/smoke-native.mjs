@@ -80,6 +80,10 @@ async function main() {
       ["native-select", "inbox"], ["native-press", "읽음으로 표시"], ["native-wait-idle"], ["native-ui-state"],
       ["work", true], ["workboard", { mode: "mine", query: "" }],
       ["native-select", "work"], ["native-capture"],
+      ["native-work-state"],
+      ["native-work-mode", "reviews"], ["native-work-state"],
+      ["native-work-mode", "mine"], ["native-work-state"], ["native-capture"],
+      ["native-work-group", "in-progress"], ["native-capture"],
       ["native-press", "활동 펼치기"], ["native-wait-idle"], ["native-ui-state"], ["native-capture"],
       ["native-select", "accounts"], ["native-select", "work"], ["native-ui-state"],
       ["native-press", "활동 접기"], ["native-ui-state"],
@@ -238,7 +242,14 @@ async function main() {
     assert.ok(JSON.stringify(report.actions.find(action => action.method === "comment-rules-preview").result).includes("예시 작성자님이 커밋에서"));
     assert.equal(JSON.stringify(report).includes("synthetic-only-token"), false);
     const disclosures = report.actions.filter(action => action.method === "native-work-group");
-    assert.deepEqual(disclosures.map(action => action.collapsedGroupIDs), [["in-progress"], []]);
+    assert.deepEqual(disclosures.map(action => action.expandedGroupIDs), [["in-progress"], [], ["in-progress"]]);
+    const workStates = report.actions.filter(action => action.method === "native-work-state");
+    assert.deepEqual(workStates.map(action => action.workMode), ["mine", "reviews", "mine"]);
+    assert.ok(workStates.every(action => action.expandedGroupIDs.length === 0 && !action.isWorkBoardLoading),
+      "New sessions and completed mode switches keep work categories collapsed");
+    assert.ok(workStates[0].workCardIDs.length > 0);
+    assert.deepEqual(workStates[2].workCardIDs, workStates[0].workCardIDs,
+      "Returning to mine restores its own projection without changing disclosure choices");
     const controls = report.actions.filter(action => action.method === "native-press");
     assert.equal(controls.length, 15);
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
@@ -297,7 +308,10 @@ async function main() {
     const templateScreenshots = Object.fromEntries(Object.entries({ before: 1, after: 6, expanded: 8, read: 13 })
       .map(([name, offset]) => [name, `capture-${templateStart + offset}.png`]));
     assert.ok(Object.values(templateScreenshots).every(name => screenshots.includes(name)), "Template evidence must reference actual captures");
-    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, templateScreenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment and template bundles, activity expand/collapse and page teardown; other host commands and rendered views; physical keyboard and VoiceOver not exercised" }, null, 2));
+    const workStart = commands.findIndex(([method, input]) => method === "native-select" && input === "work");
+    const workScreenshots = { collapsed: `capture-${workStart + 1}.png`, returned: `capture-${workStart + 7}.png`, expanded: `capture-${workStart + 9}.png` };
+    assert.ok(Object.values(workScreenshots).every(name => screenshots.includes(name)));
+    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, templateScreenshots, workScreenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment and template bundles, activity expand/collapse and page teardown; host-driven work mode switches and rendered views; delayed projection regression in WorkFlowTests; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");
   } catch (error) {
     failure = error;

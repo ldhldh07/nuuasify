@@ -581,6 +581,22 @@ private final class MenuPanel: NSPanel {
               if store.operations.busy.isEmpty && !store.session.accounts.contains(where: { $0.syncing }) { break }
               if attempt == 99 { throw NativeError.message("합성 화면 요청이 끝나지 않았어요.") }
             }
+          } else if method == "native-work-mode", let mode = args.first?.string, let store {
+            guard ["mine", "reviews", "tickets"].contains(mode) else {
+              throw NativeError.message("합성 업무 보기 종류가 올바르지 않아요.")
+            }
+            store.work.selectMode(mode)
+            try await Task.sleep(nanoseconds: 250_000_000)
+            results.append(["method": method, "workMode": store.work.mode])
+            continue
+          } else if method == "native-work-state", let store {
+            results.append([
+              "method": method, "workMode": store.work.mode,
+              "workCardIDs": store.work.cards.map(\.id),
+              "expandedGroupIDs": store.work.expandedGroupIDs.sorted(),
+              "isWorkBoardLoading": store.work.isBoardLoading,
+            ])
+            continue
           } else if method == "native-ui-state", let store {
             results.append([
               "method": method, "page": store.page.rawValue,
@@ -594,7 +610,7 @@ private final class MenuPanel: NSPanel {
             try await Task.sleep(nanoseconds: 250_000_000)
             results.append([
               "method": method, "groupID": groupID,
-              "collapsedGroupIDs": store?.work.collapsedGroupIDs.sorted() ?? [],
+              "expandedGroupIDs": store?.work.expandedGroupIDs.sorted() ?? [],
             ])
             continue
           } else if method == "native-capture" {

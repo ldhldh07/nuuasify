@@ -21,9 +21,9 @@ struct WorkView: View {
         AppSegmentedControl(
           options: [("mine", "내 업무"), ("reviews", "리뷰 요청"), ("tickets", "전체 티켓")],
           counts: [
-            "mine": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["mine"].string,
-            "reviews": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["reviews"].string,
-            "tickets": store.work.presentation.hidesUncachedCounts ? "—" : store.work.displayedBoard["total"].string,
+            "mine": store.work.presentation.hidesUncachedCounts ? "—" : store.work.boardCounts["mine"].string,
+            "reviews": store.work.presentation.hidesUncachedCounts ? "—" : store.work.boardCounts["reviews"].string,
+            "tickets": store.work.presentation.hidesUncachedCounts ? "—" : store.work.boardCounts["total"].string,
           ],
           countsLoading: store.work.presentation.isCountLoading,
           selection: Binding(
@@ -39,7 +39,7 @@ struct WorkView: View {
         ForEach(store.work.presentation.warnings, id: \.self) { message in
           NoticeView(text: message)
         }
-        if store.work.presentation.isCountLoading && !store.work.presentation.hasWorkCache {
+        if store.work.isBoardLoading || store.work.presentation.isCountLoading && !store.work.presentation.hasWorkCache {
           LoadingSkeletonView(kind: .work)
         } else if store.work.cards.isEmpty {
           VStack(spacing: 5) {
@@ -67,7 +67,7 @@ private struct WorkGroupView: View {
   let group: WorkGroupPresentation
   private var color: Color { workGroupColor(group.id) }
   let isFirst: Bool
-  private var isExpanded: Bool { !store.work.collapsedGroupIDs.contains(group.id) }
+  private var isExpanded: Bool { store.work.expandedGroupIDs.contains(group.id) }
   var body: some View {
     VStack(spacing: 0) {
       Button {
