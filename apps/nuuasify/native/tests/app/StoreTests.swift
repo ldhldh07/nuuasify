@@ -817,6 +817,54 @@ private actor ControlledReads {
       expect(referencedBundle.openTarget?.serviceID == .string("workflow-comment"),
         "a validated alternate comment reference remains the representative workflow destination: \(suffix)")
     }
+    let templateTitle = "합성 커밋 작성자님이 커밋에서 이 티켓을 언급했습니다 (3개)"
+    let templateItems: [InboxNotification] = (0..<3).map { index in
+      var item = raw[0].object
+      item["id"] = .string("template-\(index)")
+      item["actorName"] = .string("합성 연동 봇")
+      item["title"] = .string("합성 커밋 작성자님이 커밋에서 이 티켓을 언급했습니다")
+      item["description"] = .string("합성 커밋 \(index + 1)")
+      item["subjectTitle"] = .string("합성 티켓")
+      item["read"] = .bool(false)
+      item["url"] = .string("https://example.test/browse/TEST-1?focusedCommentId=\(100 + index)")
+      item["timestamp"] = .string("2026-11-02T02:00:\(String(format: "%02d", index * 15))Z")
+      item["jiraActivity"] = .object([
+        "id": .string("template-window:synthetic"), "correlation": .string("template-window"),
+        "actorName": .string("합성 커밋 작성자"), "title": .string(templateTitle), "changeCount": .number(3),
+      ])
+      return InboxNotification(raw: .object(item))
+    }
+    let templateBundle = bundleInbox(templateItems)[0]
+    let unresolvedTemplateItems = templateItems.map { item in
+      var raw = item.raw.object
+      raw.removeValue(forKey: "jiraActivity")
+      raw["commentRuleId"] = .string("custom-rule-without-body-actor")
+      raw["title"] = .string("합성 연동 봇님이 댓글을 추가했습니다")
+      return InboxNotification(raw: .object(raw))
+    }
+    expect(bundleInbox(unresolvedTemplateItems).count == 3,
+      "legacy comment fallback cannot regroup templates when the service lacks body-actor evidence")
+    expect(templateBundle.items.count == 3 && templateBundle.title == templateTitle
+      && templateBundle.description == "합성 커밋 작성자, 합성 티켓, 연속 언급",
+      "template bundles present the body actor and supplied title without attributing them to the integration bot")
+    let templateRows = inboxRows(notifications: templateItems, accounts: fixture["accounts"].array.map(ConnectedAccount.init),
+      collapsedProducts: [], expandedBundleIDs: [templateBundle.id])
+    expect(templateRows.compactMap { row -> String? in
+      if case .notification(let item) = row { return item.id }
+      return nil
+    } == templateBundle.items.map(\.id), "expanded template bundle keeps every original commit row")
+    let templateRequests = Requests()
+    let templateStore = await makeBundleStore(templateRequests, items: templateBundle.items)
+    await templateStore.inbox.open(templateBundle, background: true)
+    let templateCalls = await templateRequests.calls
+    expect(templateCalls.filter { $0.0 == "open" }.count == 1
+      && templateCalls.last { $0.0 == "open" }?.1.first?.string == templateBundle.openTarget?.destination
+      && templateCalls.last { $0.0 == "open" }?.1.last?["background"] == .bool(true)
+      && templateCalls.filter { $0.0 == "read" }.count == 1
+      && templateCalls.last { $0.0 == "read" }?.1.first?["ids"].array == templateBundle.items.map(\.serviceID)
+      && templateStore.inbox.unreadCount == 0,
+      "template header opens once with Command-click intent and reads all three original notifications together")
+    print("template bundle presentation and grouped open/read: passed")
     let workflowRequests = Requests()
     let workflowStore = await makeBundleStore(workflowRequests, items: workflowItems)
     await workflowStore.inbox.open(workflowBundle, background: true)

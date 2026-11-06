@@ -17,7 +17,7 @@ pub fn public_activity(item: &Value) -> Option<Value> {
     activity_key(item)?;
     let activity = &item["jiraActivity"];
     let mut result = Map::new();
-    for key in ["id", "title", "correlation"] {
+    for key in ["id", "title", "correlation", "actorName"] {
         if let Some(value) = activity.get(key).filter(|v| v.is_string()) {
             result.insert(key.into(), value.clone());
         }

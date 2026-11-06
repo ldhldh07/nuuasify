@@ -59,7 +59,9 @@ struct InboxBundle: Identifiable {
   var timestamp: String { items.first?.timestamp ?? "" }
   var description: String {
     guard let newest = items.first else { return "" }
-    let actor = newest.raw["actorName"].string
+    let activityActor = newest.raw["jiraActivity"]["actorName"].string
+    let actor = jiraActivityIdentity(newest.raw) != nil && !activityActor.isEmpty
+      ? activityActor : newest.raw["actorName"].string
     if newest.product == "confluence" {
       let space = URL(string: newest.url)?.path.components(separatedBy: "/").dropFirst(3).first ?? ""
       var pages: [String] = []
@@ -71,7 +73,7 @@ struct InboxBundle: Identifiable {
     }
     let subject = newest.raw["subjectTitle"].string
     if jiraActivityIdentity(newest.raw) != nil {
-      let correlation = ["proximity": "동시 활동", "activity-window": "연속 활동"][newest.raw["jiraActivity"]["correlation"].string] ?? ""
+      let correlation = ["proximity": "동시 활동", "activity-window": "연속 활동", "template-window": "연속 언급"][newest.raw["jiraActivity"]["correlation"].string] ?? ""
       return [actor, subject, correlation]
         .filter { !$0.isEmpty }.joined(separator: ", ")
     }
@@ -101,7 +103,7 @@ func bundleInbox(_ items: [InboxNotification]) -> [InboxBundle] {
     else { return nil }
     let scope: String
     let duration: TimeInterval
-    if item.product == "jira",
+    if item.product == "jira", item.raw.object["commentRuleId"] == nil,
       item.title.range(
         of: "댓글을 추가했습니다|commented on|added a comment",
         options: [.regularExpression, .caseInsensitive]) != nil,

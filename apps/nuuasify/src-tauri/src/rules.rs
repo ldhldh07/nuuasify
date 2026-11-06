@@ -312,6 +312,9 @@ fn format_comment(text: &str, compiled: &[CompiledRule], context: &Value) -> Val
             }
         }
         if !title.is_empty() {
+            if !actor.is_empty() {
+                result["commentRuleActor"] = json!(actor);
+            }
             return result;
         }
     }
@@ -321,7 +324,11 @@ pub(crate) fn preview(value: &Value, text: &str) -> Result<Value, String> {
     if length(text) > 4000 {
         return Err("예시 댓글은 4,000자 이내로 입력해 주세요.".into());
     }
-    Ok(format_comment(text, &compile_rules(value)?, &Value::Null))
+    let mut result = format_comment(text, &compile_rules(value)?, &Value::Null);
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("commentRuleActor");
+    }
+    Ok(result)
 }
 struct CompiledRuleSet {
     source: Value,
@@ -362,14 +369,18 @@ fn format_compiled_items(items: &[Value], compiled: &[CompiledRule]) -> Vec<Valu
     items
         .iter()
         .filter_map(|item| {
-            if item["product"] != "jira" || string(item, "commentText").is_empty() {
+            if item["product"] != "jira" {
                 return Some(item.clone());
+            }
+            let mut output = item.clone();
+            output.as_object_mut().unwrap().remove("commentRuleActor");
+            if string(item, "commentText").is_empty() {
+                return Some(output);
             }
             let result = format_comment(string(item, "commentText"), compiled, item);
             if result["hidden"] == true {
                 return None;
             }
-            let mut output = item.clone();
             if let Some(fields) = result.as_object() {
                 output.as_object_mut().unwrap().extend(fields.clone());
             }
@@ -404,14 +415,40 @@ mod tests {
             );
         }
         for case in fixture["formatCases"].as_array().unwrap() {
-            assert_eq!(
-                json!(format_items(
-                    case["items"].as_array().unwrap(),
-                    &case["rules"]
-                )),
-                case["expected"]
-            );
+            let mut formatted = format_items(case["items"].as_array().unwrap(), &case["rules"]);
+            // The legacy JavaScript oracle predates native correlation metadata.
+            // Keep every original output field exact; test the additive body actor below.
+            for item in &mut formatted {
+                item.as_object_mut().unwrap().remove("commentRuleActor");
+            }
+            assert_eq!(json!(formatted), case["expected"]);
         }
+    }
+    #[test]
+    fn runtime_metadata_uses_only_the_named_normalized_body_actor() {
+        let input = json!({"product":"jira","commentText":" 가 mentioned this issue in a commit of Team / App:\nfix: sample","actorName":"Integration Bot","actorId":"bot"});
+        let mut rules = default_rules();
+        rules[1]["titleTemplate"] = json!("사용자 지정 제목");
+        let formatted = format_items(std::slice::from_ref(&input), &rules);
+        assert_eq!(formatted[0]["commentRuleActor"], "가");
+        assert_eq!(formatted[0]["actorName"], input["actorName"]);
+        assert_eq!(formatted[0]["actorId"], input["actorId"]);
+        assert_eq!(formatted[0]["commentText"], input["commentText"]);
+        assert_eq!(formatted[0]["title"], "사용자 지정 제목");
+        rules[1]["pattern"] = json!(
+            r"^.+? mentioned this issue in a commit of (?<project>.+?):\s*\n(?<title>[\s\S]+)$"
+        );
+        assert!(format_items(&formatted, &rules)[0]
+            .get("commentRuleActor")
+            .is_none());
+        assert!(format_items(&formatted, &json!([]))[0]
+            .get("commentRuleActor")
+            .is_none());
+        let mut missing_body = formatted[0].clone();
+        missing_body.as_object_mut().unwrap().remove("commentText");
+        assert!(format_items(&[missing_body], &rules)[0]
+            .get("commentRuleActor")
+            .is_none());
     }
     #[test]
     fn linked_and_branchless_comments_retain_body_actor_and_draft() {
