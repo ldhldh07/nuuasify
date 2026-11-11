@@ -13,6 +13,7 @@ struct InboxNotification: Identifiable {
   var url: String { raw["url"].string }
   var timestamp: String { raw["timestamp"].string }
   var eventLabel: String {
+    if product == "jira" && raw["commentTextUnavailableStatus"] == .number(404) { return "댓글 확인 불가" }
     guard product == "gitlab" else { return "" }
     return Self.gitlabEventLabels[raw["eventType"].string] ?? "GitLab 알림"
   }

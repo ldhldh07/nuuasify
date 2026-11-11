@@ -258,21 +258,19 @@ impl NativeService {
             let mut has_failed_comments = false;
             let mut unavailable_comments = HashSet::new();
             for item in cached.into_iter().flat_map(|entry| &entry.feed.items) {
-                if item["read"] == true || !comment_body_pending(item, account, include_comments) {
+                if item["read"] == true {
                     continue;
                 }
-                if item["commentTextUnavailable"] == true
-                    && item["commentTextUnavailableStatus"] == 404
-                {
+                if is_unavailable_comment(item, account) {
                     // Jira also uses 404 for inaccessible comments. Keep the
-                    // item hidden, but do not report the whole feed as failed.
+                    // body hidden, but do not report the whole feed as failed.
                     if let Some(reference) = crate::notification_model::comment_reference(
                         item,
                         text(account, "siteHostname"),
                     ) {
                         unavailable_comments.insert(reference);
                     }
-                } else {
+                } else if comment_body_pending(item, account, include_comments) {
                     has_pending_comments = true;
                     has_failed_comments |= item["commentTextUnavailable"] == true;
                 }
@@ -305,10 +303,12 @@ impl NativeService {
         }
         let online = state.online;
         drop(state);
+        let notices = unavailable_comment_notices(&items, &accounts, &settings);
         let items = visible_activities(items, &accounts, &settings);
-        let notifications = self
+        let mut notifications = self
             .notification_rules
             .format_items(&items, &settings["notificationRules"]);
+        notifications.extend(notices);
         let mut notifications = crate::notification_activity::annotate(&notifications);
         notifications.sort_by_key(|item| std::cmp::Reverse(timestamp(item)));
         json!({"accounts":public_accounts,"notifications":notifications,"settings":settings,"online":online})
@@ -1390,27 +1390,64 @@ fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -
             let Some(account) = accounts.iter().find(|a| a["id"] == item["accountId"]) else {
                 return true;
             };
-            if comment_body_pending(item, account, include_comments) {
+            if is_unavailable_comment(item, account)
+                || comment_body_pending(item, account, include_comments)
+            {
                 return false;
             }
-            if settings["hideOwnActivity"] == false {
-                return true;
-            }
-            let actor = &item["actorId"];
-            let user = &account["userId"];
-            !has_value(actor)
-                || actor == ""
-                || !has_value(user)
-                || user == ""
-                || actor.as_str()
-                    != Some(
-                        user.as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| user.to_string())
-                            .as_str(),
-                    )
+            settings["hideOwnActivity"] == false || !is_own_activity(item, account)
         })
         .collect()
+}
+
+fn is_own_activity(item: &Value, account: &Value) -> bool {
+    let actor = &item["actorId"];
+    let user = &account["userId"];
+    has_value(actor)
+        && actor != ""
+        && has_value(user)
+        && user != ""
+        && actor.as_str()
+            == Some(
+                user.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| user.to_string())
+                    .as_str(),
+            )
+}
+
+fn is_unavailable_comment(item: &Value, account: &Value) -> bool {
+    account["provider"] == "atlassian"
+        && item["commentTextUnavailable"] == true
+        && item["commentTextUnavailableStatus"] == 404
+        && crate::notification_model::comment_reference(item, text(account, "siteHostname"))
+            .is_some()
+}
+
+// This neutral display projection is deliberately separate from visible_activities:
+// an unverified body must never become a new-notification candidate or a template input.
+fn unavailable_comment_notices(
+    items: &[Value],
+    accounts: &[Value],
+    settings: &Value,
+) -> Vec<Value> {
+    items.iter().filter_map(|item| {
+        let account = accounts.iter().find(|a| a["id"] == item["accountId"])?;
+        if !is_unavailable_comment(item, account)
+            || (settings["hideOwnActivity"] != false && is_own_activity(item, account))
+        {
+            return None;
+        }
+        let mut notice = json!({
+            "title": if text(item, "subjectTitle").is_empty() { "Jira 댓글" } else { text(item, "subjectTitle") },
+            "description": "삭제되었거나 접근할 수 없는 댓글이에요.",
+            "commentTextUnavailableStatus": 404
+        });
+        for field in ["id", "accountId", "product", "url", "timestamp", "read"] {
+            if let Some(value) = item.get(field) { notice[field] = value.clone(); }
+        }
+        Some(notice)
+    }).collect()
 }
 
 pub fn validate_account(input: &Value) -> Result<Value, String> {

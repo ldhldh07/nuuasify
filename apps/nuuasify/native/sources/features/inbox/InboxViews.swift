@@ -80,12 +80,6 @@ struct InboxView: View {
                     Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
                     if !account.unreadError.isEmpty {
                       NoticeView(text: account.unreadError, isError: true)
-                    }
-                    if account.unreadUnavailableComments > 0 {
-                      NoticeView(text: store.inbox.unreadUnavailableMessage(account), isError: false)
-                        .accessibilityIdentifier("inbox-unread-unavailable-\(account.id)")
-                    }
-                    if !account.unreadError.isEmpty || account.unreadUnavailableComments > 0 {
                       Button("미읽음 다시 확인") { Task { await store.retryAccount(account) } }
                         .buttonStyle(AppButtonStyle(.secondary)).disabled(!store.inbox.canRetryUnread(account))
                         .accessibilityIdentifier("inbox-unread-retry-\(account.id)")
