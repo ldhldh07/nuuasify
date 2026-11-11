@@ -235,6 +235,79 @@ fn unread_pagination_rejects_a_cursor_that_does_not_advance() {
 }
 
 #[test]
+fn inaccessible_comment_is_explicitly_excluded_without_blocking_other_unread() {
+    for status in [401, 403, 404] {
+        let f = Fixture::new(move |request| match text(&request, "method") {
+            "notifications" => ok(json!({"items":[],"continuation":{"after":"history"}})),
+            "unreadNotifications" => {
+                let mut comment = item(&request, "missing-comment", false);
+                comment["url"] = json!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101");
+                let mut duplicate = comment.clone();
+                duplicate["id"] = json!("another-notification-for-the-same-comment");
+                ok(json!({"items":[comment, duplicate, item(&request,"available",false)]}))
+            }
+            "enrichNotificationComments" => {
+                let mut items = request["items"].clone();
+                for item in items.as_array_mut().unwrap() {
+                    if item["url"].as_str().is_some_and(|url| url.contains("focusedCommentId")) {
+                        item["commentText"] = json!("");
+                        item["commentTextUnavailable"] = json!(true);
+                        item["commentTextUnavailableStatus"] = json!(status);
+                    }
+                }
+                ok(items)
+            }
+            _ => default_response(&request),
+        });
+        f.account("atlassian");
+        f.service.refresh(0);
+        let state = f.service.snapshot();
+        assert_eq!(state["accounts"][0]["unreadComplete"], status == 404);
+        assert_eq!(state["accounts"][0]["loadingUnread"], false);
+        assert_eq!(state["accounts"][0]["unreadUnavailableComments"], if status == 404 { 1 } else { 0 });
+        assert_eq!(state["accounts"][0]["unreadError"].is_null(), status == 404);
+        assert_eq!(state["notifications"].as_array().unwrap().len(), 1);
+        assert_eq!(state["notifications"][0]["id"], "available");
+        assert!(!f.events.lock().unwrap().iter().any(|(event, _)| event == "new-notifications"));
+    }
+}
+
+#[test]
+fn unavailable_comment_warning_clears_after_body_recovery_without_historical_banner() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let count = calls.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => ok(json!({"items":[],"continuation":{"after":"history"}})),
+        "unreadNotifications" => {
+            let mut comment = item(&request, "old-comment", false);
+            comment["url"] = json!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101");
+            ok(json!({"items":[comment]}))
+        }
+        "enrichNotificationComments" if request["items"].as_array().is_some_and(|items| !items.is_empty()) => {
+            let unavailable = count.fetch_add(1, Ordering::SeqCst) == 0;
+            let mut items = request["items"].clone();
+            for item in items.as_array_mut().unwrap() {
+                item["commentText"] = json!(if unavailable { "" } else { "Recovered ordinary comment" });
+                item["commentTextUnavailable"] = json!(unavailable);
+                item["commentTextUnavailableStatus"] = if unavailable { json!(404) } else { Value::Null };
+            }
+            ok(items)
+        }
+        _ => default_response(&request),
+    });
+    let id = f.account("atlassian");
+    f.service.refresh(0);
+    assert_eq!(f.service.snapshot()["accounts"][0]["unreadUnavailableComments"], 1);
+    f.service.retry_account(&id).unwrap();
+    let state = f.service.snapshot();
+    assert_eq!(state["accounts"][0]["unreadUnavailableComments"], 0);
+    assert_eq!(state["accounts"][0]["unreadComplete"], true);
+    assert_eq!(state["notifications"][0]["commentText"], "Recovered ordinary comment");
+    assert!(state["notifications"][0]["commentTextUnavailableStatus"].is_null());
+    assert!(!f.events.lock().unwrap().iter().any(|(event, _)| event == "new-notifications"));
+}
+
+#[test]
 fn unread_is_not_complete_while_old_comment_filtering_is_unresolved() {
     let gate = Arc::new(Gate::default());
     let incoming = gate.clone();

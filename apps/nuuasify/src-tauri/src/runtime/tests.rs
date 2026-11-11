@@ -13,6 +13,28 @@ use std::{
 };
 
 #[test]
+fn cli_status_exposes_unread_progress_without_private_comment_data() {
+    let f = Fixture::new(false, false);
+    f.account("gitlab");
+    f.runtime.service.refresh(0);
+    let status = control::handle(&f.runtime, &json!({"command":"status"})).unwrap();
+    let account = &status["accounts"][0];
+    assert_eq!(account["unreadComplete"], true);
+    assert_eq!(account["loadingUnread"], false);
+    assert!(account["unreadError"].is_null());
+    assert_eq!(account["unreadUnavailableComments"], 0);
+    for private in [
+        "token",
+        "encryptedToken",
+        "username",
+        "commentText",
+        "commentTextUnavailableStatus",
+    ] {
+        assert!(account.get(private).is_none(), "{private}");
+    }
+}
+
+#[test]
 fn workboard_read_overrides_reclassify_mentions_without_mutating_or_fetching() {
     let fixture = Fixture::with_peer(Peer::responding(
         false,

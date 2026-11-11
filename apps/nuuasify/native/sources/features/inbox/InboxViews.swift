@@ -61,7 +61,7 @@ struct InboxView: View {
               if store.inbox.inboxPresentationStatus == .loading {
                 LoadingSkeletonView(kind: .inbox)
               } else if store.inbox.inboxPresentationStatus == .empty && hasNoRows {
-                EmptyStateView(title: store.inbox.hasInboxFilters ? "일치하는 알림이 없어요" : "모두 확인했어요",
+                EmptyStateView(title: store.inbox.emptyStateTitle,
                   description: store.inbox.hasInboxFilters ? "검색어나 제품 필터를 바꿔보세요." : "새 알림이 오면 여기에 모아둘게요.").frame(minHeight: 210)
               }
             }, content: { index, row, bundlePosition in
@@ -80,6 +80,12 @@ struct InboxView: View {
                     Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
                     if !account.unreadError.isEmpty {
                       NoticeView(text: account.unreadError, isError: true)
+                    }
+                    if account.unreadUnavailableComments > 0 {
+                      NoticeView(text: store.inbox.unreadUnavailableMessage(account), isError: false)
+                        .accessibilityIdentifier("inbox-unread-unavailable-\(account.id)")
+                    }
+                    if !account.unreadError.isEmpty || account.unreadUnavailableComments > 0 {
                       Button("미읽음 다시 확인") { Task { await store.retryAccount(account) } }
                         .buttonStyle(AppButtonStyle(.secondary)).disabled(!store.inbox.canRetryUnread(account))
                         .accessibilityIdentifier("inbox-unread-retry-\(account.id)")
