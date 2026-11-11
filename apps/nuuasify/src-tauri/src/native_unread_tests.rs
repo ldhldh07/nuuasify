@@ -235,13 +235,17 @@ fn unread_pagination_rejects_a_cursor_that_does_not_advance() {
 }
 
 #[test]
-fn inaccessible_comment_is_explicitly_excluded_without_blocking_other_unread() {
+fn inaccessible_comment_uses_neutral_row_without_blocking_other_unread() {
     for status in [401, 403, 404] {
         let f = Fixture::new(move |request| match text(&request, "method") {
             "notifications" => ok(json!({"items":[],"continuation":{"after":"history"}})),
             "unreadNotifications" => {
                 let mut comment = item(&request, "missing-comment", false);
                 comment["url"] = json!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101");
+                comment["title"] = json!("Unverified actor added raw comment");
+                comment["description"] = json!("Unverified private body");
+                comment["subjectTitle"] = json!("Synthetic ticket");
+                comment["actorName"] = json!("Unverified actor");
                 let mut duplicate = comment.clone();
                 duplicate["id"] = json!("another-notification-for-the-same-comment");
                 ok(json!({"items":[comment, duplicate, item(&request,"available",false)]}))
@@ -259,21 +263,38 @@ fn inaccessible_comment_is_explicitly_excluded_without_blocking_other_unread() {
             }
             _ => default_response(&request),
         });
-        f.account("atlassian");
+        let id = f.account("atlassian");
         f.service.refresh(0);
         let state = f.service.snapshot();
         assert_eq!(state["accounts"][0]["unreadComplete"], status == 404);
         assert_eq!(state["accounts"][0]["loadingUnread"], false);
         assert_eq!(state["accounts"][0]["unreadUnavailableComments"], if status == 404 { 1 } else { 0 });
         assert_eq!(state["accounts"][0]["unreadError"].is_null(), status == 404);
-        assert_eq!(state["notifications"].as_array().unwrap().len(), 1);
-        assert_eq!(state["notifications"][0]["id"], "available");
+        let rows = state["notifications"].as_array().unwrap();
+        assert_eq!(rows.len(), if status == 404 { 3 } else { 1 });
+        assert!(rows.iter().any(|row| row["id"] == "available"));
+        if status == 404 {
+            for row in rows.iter().filter(|row| row["id"] != "available") {
+                assert_eq!(row["title"], "Synthetic ticket");
+                assert_eq!(row["description"], "삭제되었거나 접근할 수 없는 댓글이에요.");
+                assert_eq!(row["commentTextUnavailableStatus"], 404);
+                for field in ["actorName", "actorId", "commentText", "commentRuleId", "eventType"] {
+                    assert!(row.get(field).is_none(), "unverified field {field} must not leak");
+                }
+            }
+        }
         assert!(!f.events.lock().unwrap().iter().any(|(event, _)| event == "new-notifications"));
+        if status == 404 {
+            let read = f.service.mark_read(&json!({"accountId":id,"ids":["missing-comment"],"read":true})).unwrap();
+            let row = read["notifications"].as_array().unwrap().iter().find(|row| row["id"] == "missing-comment").unwrap();
+            assert_eq!(row["read"], true);
+            assert_eq!(row["commentTextUnavailableStatus"], 404);
+        }
     }
 }
 
 #[test]
-fn unavailable_comment_warning_clears_after_body_recovery_without_historical_banner() {
+fn unavailable_comment_notice_recovers_without_historical_banner() {
     let calls = Arc::new(AtomicU64::new(0));
     let count = calls.clone();
     let f = Fixture::new(move |request| match text(&request, "method") {
@@ -351,4 +372,58 @@ fn unread_is_not_complete_while_old_comment_filtering_is_unresolved() {
         .unwrap()
         .iter()
         .any(|(event, _)| event == "new-notifications"));
+}
+
+#[test]
+fn unavailable_comment_notices_preserve_own_filter_and_read_identity() {
+    let account = json!({"id":"a", "provider":"atlassian", "siteCloudId":"cloud", "siteHostname":"team.atlassian.net", "userId":"self"});
+    let comment = json!({"id":"404", "accountId":"a", "product":"jira", "actorId":"self", "actorName":"Unverified actor", "title":"Raw title", "description":"Raw body", "url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101", "commentTextUnavailable":true, "commentTextUnavailableStatus":404, "read":false});
+    assert!(unavailable_comment_notices(std::slice::from_ref(&comment), std::slice::from_ref(&account), &json!({"hideOwnActivity":true})).is_empty());
+    let notices = unavailable_comment_notices(std::slice::from_ref(&comment), &[account], &json!({"hideOwnActivity":false}));
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["id"], "404");
+    assert_eq!(notices[0]["accountId"], "a");
+    assert_eq!(notices[0]["title"], "Jira 댓글");
+    assert_eq!(notices[0]["url"], comment["url"]);
+    assert_eq!(notices[0]["read"], false);
+}
+
+#[test]
+fn known_missing_comment_remains_neutral_when_comment_rules_are_disabled() {
+    let account = json!({"id":"a", "provider":"atlassian", "siteCloudId":"cloud", "siteHostname":"team.atlassian.net"});
+    let comment = json!({"id":"404", "accountId":"a", "product":"jira", "title":"Unverified title", "description":"Unverified body", "actorName":"Unverified actor", "url":"https://team.atlassian.net/browse/DEMO-1?focusedCommentId=101", "commentTextUnavailable":true, "commentTextUnavailableStatus":404, "read":false});
+    for settings in [json!({"notificationRules":[]}), json!({"notificationRules":[{"enabled":false}]})] {
+        let notices = unavailable_comment_notices(std::slice::from_ref(&comment), std::slice::from_ref(&account), &settings);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["title"], "Jira 댓글");
+        assert!(notices[0].get("actorName").is_none());
+        assert!(visible_activities(vec![comment.clone()], std::slice::from_ref(&account), &settings).is_empty(), "known 404 must never enter formatted body or new-notification candidates");
+    }
+}
+
+#[test]
+fn known_missing_new_arrival_is_not_a_desktop_notification_with_rules_disabled() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let count = calls.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" if count.fetch_add(1, Ordering::SeqCst) > 0 => {
+            let mut comment = comment_item(&request, "new-unavailable", 101, false);
+            comment["commentTextUnavailable"] = json!(true);
+            comment["commentTextUnavailableStatus"] = json!(404);
+            comment["description"] = json!("Unverified raw body");
+            ok(json!({"items":[comment]}))
+        }
+        "notifications" | "unreadNotifications" => ok(json!({"items":[]})),
+        _ => default_response(&request),
+    });
+    f.account("atlassian");
+    f.service.store_update_settings(&json!({"notificationRules":[]})).unwrap();
+    f.service.refresh(0);
+    f.events.lock().unwrap().clear();
+    f.service.refresh(0);
+    let state = f.service.snapshot();
+    assert_eq!(state["notifications"][0]["commentTextUnavailableStatus"], 404);
+    assert_eq!(state["accounts"][0]["unreadUnavailableComments"], 1);
+    assert_ne!(state["notifications"][0]["description"], "Unverified raw body");
+    assert!(!f.events.lock().unwrap().iter().any(|(event, _)| event == "new-notifications"));
 }
