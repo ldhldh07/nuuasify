@@ -177,8 +177,43 @@ private actor ControlledReads {
     expect(presentation.inbox.inboxPresentationStatus == .empty,
       "all checked is available after exhaustive unread lookup completes")
     let legacyAccount = ConnectedAccount(raw: value(#"{"id":"legacy"}"#))
-    expect(legacyAccount.unreadComplete && !legacyAccount.loadingUnread && legacyAccount.unreadError.isEmpty,
+    expect(legacyAccount.unreadComplete && !legacyAccount.loadingUnread && legacyAccount.unreadError.isEmpty
+      && legacyAccount.unreadUnavailableComments == 0,
       "legacy and sample account snapshots without exhaustive unread fields remain complete")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true,"unreadUnavailableComments":1}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .empty && presentation.inbox.unreadAccounts.count == 1,
+      "unavailable comments retain a warning footer without blocking completed unread lookup")
+    let unavailable = presentation.session.accounts[0]
+    expect(presentation.inbox.emptyStateTitle == "확인 가능한 알림을 모두 확인했어요"
+      && presentation.inbox.unreadUnavailableMessage(unavailable) == "댓글 1개는 삭제되었거나 접근할 수 없어 표시하지 않았어요.",
+      "empty warning state distinguishes checked available notifications from hidden comments")
+    expect(presentation.inbox.unreadStatusMessage(unavailable) == "Atlassian 확인 가능한 미읽음 알림을 불러왔어요."
+      && presentation.inbox.canRetryUnread(unavailable),
+      "warning-only completed lookup is accurate and can retry unavailable comments")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadUnavailableComments":1}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .loading
+      && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 알림 확인 중…"
+      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "an unavailable comment does not mask ongoing unread lookup or enable duplicate retry")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadUnavailableComments":1,"unreadError":"합성 권한 오류"}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .error
+      && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인을 완료하지 못했어요.",
+      "a real lookup failure takes precedence over unavailable-comment warnings")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true,"unreadUnavailableComments":1}]"#)
+    presentation.inbox.selectedProducts = ["gitlab"]
+    expect(presentation.inbox.unreadAccounts.isEmpty && presentation.inbox.inboxPresentationStatus == .empty,
+      "unavailable Atlassian comments do not display warnings for a GitLab-only filter")
+    expect(presentation.inbox.emptyStateTitle == "일치하는 알림이 없어요",
+      "a scoped filter keeps its ordinary empty-result description")
+    presentation.inbox.selectedProducts = []
+    presentation.inbox.unreadOnly = false
+    expect(presentation.inbox.unreadAccounts.isEmpty && presentation.inbox.emptyStateTitle == "모두 확인했어요",
+      "unavailable unread warnings do not replace the all-notifications history footer")
+    presentation.inbox.unreadOnly = true
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true,"unreadUnavailableComments":1}]"#, online: false)
+    expect(presentation.inbox.inboxPresentationStatus == .empty
+      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "offline completed lookup retains its warning without enabling a network retry")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","name":"비공개 합성 이름","lastSyncAt":1,"unreadComplete":false,"unreadError":"합성 조회 실패"}]"#)
     let incomplete = presentation.inbox.unreadAccounts[0]
     expect(presentation.inbox.unreadStatusMessage(incomplete) == "Atlassian 미읽음 확인을 완료하지 못했어요."

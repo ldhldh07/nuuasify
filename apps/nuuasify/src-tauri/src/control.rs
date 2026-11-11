@@ -22,7 +22,7 @@ use std::{
 
 pub fn status(runtime: &Runtime) -> Value {
     let s = runtime.service.snapshot();
-    json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":list(&s["accounts"]).iter().map(|a|pick(a,&["id","provider","name","syncing","lastSyncAt","error","nextRetryAt"])).collect::<Vec<_>>(),"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
+    json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":list(&s["accounts"]).iter().map(|a|pick(a,&["id","provider","name","syncing","lastSyncAt","error","nextRetryAt","unreadComplete","loadingUnread","unreadError","unreadUnavailableComments"])).collect::<Vec<_>>(),"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
 }
 fn limit(params: &Value) -> Result<usize, String> {
     params

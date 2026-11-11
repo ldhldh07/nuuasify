@@ -17,10 +17,11 @@ use unread::UnreadScan;
 
 const POLL_MS: u64 = 30_000;
 const WORK_MS: u64 = 120_000;
-const COMMENT_FIELDS: [&str; 3] = [
+const COMMENT_FIELDS: [&str; 4] = [
     "commentText",
     "commentTextTruncated",
     "commentTextUnavailable",
+    "commentTextUnavailableStatus",
 ];
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -236,6 +237,7 @@ impl NativeService {
     pub fn snapshot(&self) -> Value {
         let accounts = self.store_accounts();
         let settings = self.store_settings();
+        let include_comments = comment_rules_enabled(&settings);
         let state = self.state.lock().unwrap();
         let mut public_accounts = Vec::new();
         let mut items = Vec::new();
@@ -252,29 +254,40 @@ impl NativeService {
             value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.feed.continuation)));
             value["loadingOlder"] = json!(cached.is_some_and(|e| e.loading_older));
             value["olderError"] = json!(cached.and_then(|e| e.older_error.as_ref()));
-            let pending_comments = cached.is_some_and(|entry| {
-                entry.feed.items.iter().any(|item| {
-                    item["read"] != true
-                        && comment_body_pending(item, account, comment_rules_enabled(&settings))
-                })
-            });
-            let failed_comments = pending_comments
-                && cached.is_some_and(|entry| {
-                    entry.feed.items.iter().any(|item| {
-                        item["read"] != true
-                            && item["commentTextUnavailable"] == true
-                            && comment_body_pending(item, account, comment_rules_enabled(&settings))
-                    })
-                });
+            let mut has_pending_comments = false;
+            let mut has_failed_comments = false;
+            let mut unavailable_comments = HashSet::new();
+            for item in cached.into_iter().flat_map(|entry| &entry.feed.items) {
+                if item["read"] == true || !comment_body_pending(item, account, include_comments) {
+                    continue;
+                }
+                if item["commentTextUnavailable"] == true
+                    && item["commentTextUnavailableStatus"] == 404
+                {
+                    // Jira also uses 404 for inaccessible comments. Keep the
+                    // item hidden, but do not report the whole feed as failed.
+                    if let Some(reference) = crate::notification_model::comment_reference(
+                        item,
+                        text(account, "siteHostname"),
+                    ) {
+                        unavailable_comments.insert(reference);
+                    }
+                } else {
+                    has_pending_comments = true;
+                    has_failed_comments |= item["commentTextUnavailable"] == true;
+                }
+            }
+            value["unreadUnavailableComments"] = json!(unavailable_comments.len());
             value["unreadComplete"] =
-                json!(cached.is_some_and(|e| e.unread.complete) && !pending_comments);
+                json!(cached.is_some_and(|e| e.unread.complete) && !has_pending_comments);
             value["loadingUnread"] = json!(
-                cached.is_some_and(|e| e.unread.loading) || (pending_comments && !failed_comments)
+                cached.is_some_and(|e| e.unread.loading)
+                    || (has_pending_comments && !has_failed_comments)
             );
             value["unreadError"] =
                 json!(cached
                     .and_then(|e| e.unread.error.as_deref())
-                    .or(if failed_comments {
+                    .or(if has_failed_comments {
                         Some("일부 댓글을 확인하지 못해 미읽음 확인을 마치지 못했어요.")
                     } else {
                         None
@@ -490,6 +503,7 @@ impl NativeService {
             }
         }
         drop(state);
+        self.providers.retry_failed_comments(id);
         self.sync_account(id, 0);
         Ok(self.snapshot())
     }

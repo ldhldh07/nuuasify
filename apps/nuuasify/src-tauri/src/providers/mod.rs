@@ -655,6 +655,20 @@ impl Providers {
             .unwrap()
             .retain(|(id, _)| id != account_id);
     }
+    pub fn retry_failed_comments(&self, account_id: &str) {
+        let prefix = format!("{account_id}:");
+        let mut cache = self.comments.lock().unwrap();
+        let removed: HashSet<_> = cache
+            .entries
+            .iter()
+            .filter(|(key, entry)| key.starts_with(&prefix) && entry.value["unavailable"] == true)
+            .map(|(key, _)| key.clone())
+            .collect();
+        cache.entries.retain(|key, _| !removed.contains(key));
+        cache.order.retain(|key| !removed.contains(key));
+        // Account throttling is independent of negative-cache reuse. A manual
+        // retry must still respect the server's Retry-After/backoff deadline.
+    }
     fn advance_comment_cursor(&self, account_id: &str, key: &str) {
         let mut cursors = self.comment_cursors.lock().unwrap();
         cursors.retain(|(id, _)| id != account_id);
@@ -754,7 +768,7 @@ impl Providers {
             .find(|(id, _)| id == account_id)
             .and_then(|(_, after)| groups.iter().position(|group| &group.0 == after))
             .map_or(0, |index| index + 1);
-        let priority = {
+        let uncached_groups = {
             let at = self.current_time();
             let cache = self.comments.lock().unwrap();
             groups
@@ -766,22 +780,53 @@ impl Providers {
                             && indices
                                 .iter()
                                 .all(|i| entry.ids.contains(&string(&items[*i]["id"])))
-                    }) && (pass.urgent_ids.is_empty()
-                        || indices
-                            .iter()
-                            .any(|i| pass.urgent_ids.contains(&string(&items[*i]["id"]))))
+                    })
                 })
                 .map(|(index, _)| index)
-                .take(pass.urgent_slots.min(7))
-                .collect::<Vec<_>>()
+                .collect::<HashSet<_>>()
         };
-        // One recent miss keeps priority; the remaining slots advance independently
-        // of TTL and LRU eviction so older comments cannot be starved by refreshes.
-        let order = priority.iter().copied().chain(
-            (start..groups.len())
-                .chain(0..start)
-                .filter(|index| !priority.contains(index)),
-        );
+        let has_pending_unread = |index: usize| {
+            groups[index].3.iter().any(|i| {
+                items[*i]["read"] != true
+                    && (!items[*i]["commentText"].is_string()
+                        || items[*i]["commentTextUnavailable"] == true)
+            })
+        };
+        let priority_groups = (0..groups.len())
+            .filter(|index| uncached_groups.contains(index))
+            .filter(|index| {
+                if pass.urgent_ids.is_empty() {
+                    has_pending_unread(*index)
+                } else {
+                    groups[*index]
+                        .3
+                        .iter()
+                        .any(|i| pass.urgent_ids.contains(&string(&items[*i]["id"])))
+                }
+            })
+            .take(pass.urgent_slots.min(7))
+            .collect::<Vec<_>>();
+        let rotating_groups = (start..groups.len())
+            .chain(0..start)
+            .filter(|index| !priority_groups.contains(index))
+            .collect::<Vec<_>>();
+        let pending_priority = rotating_groups
+            .iter()
+            .copied()
+            .filter(|index| uncached_groups.contains(index) && has_pending_unread(*index))
+            .take(7_usize.saturating_sub(priority_groups.len()))
+            .collect::<Vec<_>>();
+        // Resolve unread bodies before revalidating settled history. Reserve a
+        // rotating request so new arrivals and permanent misses cannot starve it.
+        let order = priority_groups
+            .iter()
+            .copied()
+            .chain(pending_priority.iter().copied())
+            .chain(
+                rotating_groups
+                    .into_iter()
+                    .filter(|index| !pending_priority.contains(index)),
+            );
         let mut fetched = 0;
         for index in order {
             if !active() {
@@ -811,7 +856,7 @@ impl Providers {
                     continue;
                 }
                 fetched += 1;
-                if !priority.contains(&index) {
+                if !priority_groups.contains(&index) {
                     self.advance_comment_cursor(account_id, &key);
                 }
                 let endpoint = format!(
@@ -833,6 +878,13 @@ impl Providers {
                     }
                     Err(error) => {
                         let at = self.current_time();
+                        if let Some(delay) = error.retry_after_ms {
+                            self.comments
+                                .lock()
+                                .unwrap()
+                                .backoffs
+                                .insert(text(account, "id").into(), at.saturating_add(delay));
+                        }
                         if error.transient() {
                             self.comments.lock().unwrap().backoffs.insert(
                                 text(account, "id").into(),
@@ -844,7 +896,7 @@ impl Providers {
                                 fetched_at_ms: at,
                                 expires_at_ms: at + 2 * 60000,
                                 ids,
-                                value: json!({"text":"","unavailable":true}),
+                                value: json!({"text":"","unavailable":true,"status":error.status}),
                             })
                         } else {
                             None
@@ -860,6 +912,7 @@ impl Providers {
                         items[*i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
                         items[*i]["commentTextUnavailable"] =
                             json!(entry.value["unavailable"] == true);
+                        items[*i]["commentTextUnavailableStatus"] = entry.value["status"].clone();
                     }
                     if active() {
                         resolved(
@@ -1082,14 +1135,12 @@ fn http_error(status: u16, content_type: &str, retry: Option<u64>) -> ProviderEr
     ProviderError {
         message,
         status: Some(status),
-        retry_after_ms: if status == 429 || status >= 500 {
-            retry
-        } else {
-            None
-        },
+        retry_after_ms: retry,
     }
 }
 
+#[cfg(test)]
+mod comment_recovery_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

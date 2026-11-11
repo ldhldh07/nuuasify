@@ -58,10 +58,18 @@ import SwiftUI
     if accounts.isEmpty { return isInitialInboxLoading ? .loading : .welcome }
     if !visibleNotifications.isEmpty { return .ready }
     if accounts.contains(where: { !$0.error.isEmpty }) { return .error }
-    if unreadAccounts.contains(where: { !$0.unreadError.isEmpty }) || (!online && !unreadAccounts.isEmpty) {
+    let incompleteAccounts = unreadAccounts.filter { !$0.unreadComplete }
+    if incompleteAccounts.contains(where: { !$0.unreadError.isEmpty }) || (!online && !incompleteAccounts.isEmpty) {
       return .error
     }
-    return isInitialInboxLoading || !unreadAccounts.isEmpty ? .loading : .empty
+    return isInitialInboxLoading || !incompleteAccounts.isEmpty ? .loading : .empty
+  }
+  var emptyStateTitle: String {
+    if hasInboxFilters { return "일치하는 알림이 없어요" }
+    if unreadAccounts.contains(where: { $0.unreadUnavailableComments > 0 }) {
+      return "확인 가능한 알림을 모두 확인했어요"
+    }
+    return "모두 확인했어요"
   }
   var connectionDotStatus: ConnectionDotStatus {
     if !isDemo && !accounts.isEmpty && online
@@ -78,12 +86,16 @@ import SwiftUI
   }
   var unreadAccounts: [ConnectedAccount] {
     guard unreadOnly && !isDemo else { return [] }
-    return accounts.filter { !$0.unreadComplete && matchesInboxFilters($0) }
+    return accounts.filter { (!$0.unreadComplete || $0.unreadUnavailableComments > 0) && matchesInboxFilters($0) }
   }
   func unreadStatusMessage(_ account: ConnectedAccount) -> String {
     if !account.unreadError.isEmpty { return "\(account.serviceName) 미읽음 확인을 완료하지 못했어요." }
+    if account.unreadComplete { return "\(account.serviceName) 확인 가능한 미읽음 알림을 불러왔어요." }
     if !online { return "\(account.serviceName) 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요." }
     return "\(account.serviceName) 미읽음 알림 확인 중…"
+  }
+  func unreadUnavailableMessage(_ account: ConnectedAccount) -> String {
+    "댓글 \(account.unreadUnavailableComments)개는 삭제되었거나 접근할 수 없어 표시하지 않았어요."
   }
   func canRetryUnread(_ account: ConnectedAccount) -> Bool {
     online && !account.loadingUnread && !account.syncing && !operations.busy.contains("retry-" + account.id)
