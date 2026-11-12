@@ -107,6 +107,7 @@ struct State {
     work_started: bool,
     work_polled_at: u64,
     scheduled_notifications: HashSet<String>,
+    scheduled_comments: HashSet<String>,
     scheduled_work: bool,
     contexts: HashMap<String, ContextEntry>,
     context_flights: HashMap<String, Arc<Flight>>,
@@ -129,11 +130,26 @@ impl Default for State {
             work_started: false,
             work_polled_at: 0,
             scheduled_notifications: HashSet::new(),
+            scheduled_comments: HashSet::new(),
             scheduled_work: false,
             contexts: HashMap::new(),
             context_flights: HashMap::new(),
             context_sequence: 0,
         }
+    }
+}
+
+struct ScheduledCommentLease<'a> {
+    state: &'a Mutex<State>,
+    account_id: &'a str,
+}
+impl Drop for ScheduledCommentLease<'_> {
+    fn drop(&mut self) {
+        self.state
+            .lock()
+            .unwrap()
+            .scheduled_comments
+            .remove(self.account_id);
     }
 }
 
@@ -446,6 +462,7 @@ impl NativeService {
                     .unwrap()
                     .scheduled_notifications
                     .remove(&id);
+                service.schedule_comment_backlog(&id);
             });
         }
         if work {
@@ -457,6 +474,95 @@ impl NativeService {
                 service.state.lock().unwrap().scheduled_work = false;
             });
         }
+    }
+    fn comment_backlog_input(&self, id: &str, generation: u64) -> Option<(Value, Vec<Value>)> {
+        if !self.running.load(Ordering::SeqCst) || !self.comment_details_active(id, generation) {
+            return None;
+        }
+        let account = self.store_credentials(id).ok()?;
+        if account["provider"] != "atlassian" {
+            return None;
+        }
+        let settings = self.store_settings();
+        let state = self.state.lock().unwrap();
+        let items = state
+            .notifications
+            .get(id)?
+            .feed
+            .items
+            .iter()
+            .filter(|item| {
+                item["read"] != true
+                    && !is_hidden_own_activity(item, &account, &settings)
+                    && !is_unavailable_comment(item, &account)
+                    && comment_body_pending(item, &account, true)
+            })
+            .cloned()
+            .collect();
+        Some((account, items))
+    }
+    fn schedule_comment_backlog(self: &Arc<Self>, id: &str) {
+        let generation = self.generation(id);
+        let Some((account, pending)) = self.comment_backlog_input(id, generation) else {
+            return;
+        };
+        if !self
+            .providers
+            .comment_schedule(&account, &pending, 0)
+            .eligible_remaining
+        {
+            return;
+        }
+        if !self
+            .state
+            .lock()
+            .unwrap()
+            .scheduled_comments
+            .insert(id.into())
+        {
+            return;
+        }
+        let service = self.clone();
+        let id = id.to_owned();
+        std::thread::spawn(move || {
+            let _lease = ScheduledCommentLease {
+                state: &service.state,
+                account_id: &id,
+            };
+            while let Some((account, pending)) = service.comment_backlog_input(&id, generation) {
+                if !service
+                    .providers
+                    .comment_schedule(&account, &pending, 0)
+                    .eligible_remaining
+                {
+                    break;
+                }
+                let references = |items: &[Value]| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            crate::notification_model::comment_reference(
+                                item,
+                                text(&account, "siteHostname"),
+                            )
+                        })
+                        .collect::<HashSet<_>>()
+                };
+                let before = references(&pending);
+                // Each pass retains the existing 16-request bound and provider
+                // lease. Separate ownership lets regular feed polls keep running.
+                service.hydrate_comment_details(&id, generation, true);
+                let Some((_, remaining)) = service.comment_backlog_input(&id, generation) else {
+                    break;
+                };
+                let after = references(&remaining);
+                if before.is_subset(&after) {
+                    // Backoff, failed responses or another detail owner must not
+                    // turn this background worker into a busy retry loop.
+                    break;
+                }
+            }
+        });
     }
     pub fn stop(&self) {
         let _write_guard = self.persistence.lock().unwrap();
@@ -795,6 +901,17 @@ impl NativeService {
             && self.online()
             && self.active(id, generation)
             && comment_rules_enabled(&self.store_settings())
+            && self
+                .state
+                .lock()
+                .unwrap()
+                .notification_requests
+                .get(id)
+                .is_none_or(|request| {
+                    let now = (self.now)();
+                    now >= request.retry_after_until
+                        && (!request.rate_limited || now >= request.next_retry_at)
+                })
     }
     fn hydrate_comment_details(&self, id: &str, generation: u64, mut notified: bool) {
         if !self.comment_details_active(id, generation) {
@@ -4414,4 +4531,5 @@ mod tests {
     }
     include!("native_unread_tests.rs");
     include!("native_unread_race_tests.rs");
+    include!("native_comment_backlog_tests.rs");
 }
