@@ -116,7 +116,7 @@ fn new_notification_identity_revalidates_and_replaces_carried_successful_body() 
 
 #[test]
 fn explicit_retry_recovers_restricted_comments_without_clearing_unrelated_cache() {
-    for status in [403, 404] {
+    for status in [400, 403, 404] {
         let calls = Arc::new(Mutex::new(HashMap::<(String, String), usize>::new()));
         let captured = calls.clone();
         let mut p = provider(move |account, path, _, _, _, _| {
@@ -169,6 +169,115 @@ fn explicit_retry_recovers_restricted_comments_without_clearing_unrelated_cache(
         assert_eq!(calls[&("a".into(), "2".into())], 2);
         assert_eq!(calls.values().sum::<usize>(), 4);
     }
+}
+
+#[test]
+fn attempted_comment_failures_report_retryable_details_and_recover() {
+    for scenario in [0, 200, 201, 400, 429, 500] {
+        let clock = Arc::new(AtomicU64::new(1000));
+        let calls = Arc::new(Mutex::new(0));
+        let captured = calls.clone();
+        let mut p = provider(move |_, path, _, _, _, _| {
+            let mut calls = captured.lock().unwrap();
+            *calls += 1;
+            let id = path.rsplit('/').next().unwrap();
+            if *calls > 1 {
+                return Ok(json!({"id":id,"body":"Recovered comment"}));
+            }
+            match scenario {
+                0 => Err(ProviderError::new("private timeout diagnostics")),
+                200 => Ok(json!({"id":"wrong-id","body":"private malformed body"})),
+                201 => Ok(json!({"id":id,"body":null})),
+                status => Err(http_error(
+                    status,
+                    "application/json",
+                    (status == 429).then_some(90_000),
+                )),
+            }
+        });
+        let now = clock.clone();
+        p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+        let mut updates = Vec::new();
+        let first = p
+            .stream_comment_details(
+                &jira(),
+                vec![comment(1, false, false)],
+                &CommentDetailPass::default(),
+                &mut |items| updates.extend_from_slice(items),
+                &|| true,
+            )
+            .unwrap();
+        assert_eq!(
+            first.items[0]["commentTextUnavailable"], true,
+            "scenario {scenario}"
+        );
+        assert_eq!(first.items[0]["commentText"], "");
+        assert_eq!(
+            first.items[0]["commentTextUnavailableStatus"],
+            if scenario >= 400 {
+                json!(scenario)
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(
+            updates, first.items,
+            "failed attempts must publish detail state"
+        );
+        assert!(!serde_json::to_string(&first.items)
+            .unwrap()
+            .contains("private"));
+        let deadline = first
+            .schedule
+            .next_eligible_at
+            .expect("failure must schedule a retry");
+        assert!(!first.schedule.eligible_remaining);
+        if scenario == 429 {
+            assert_eq!(deadline, 91_000);
+        }
+        clock.store(deadline - 1, Ordering::SeqCst);
+        let waiting = p
+            .enrich_notification_comments(&jira(), first.items)
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert_eq!(waiting[0]["commentTextUnavailable"], true);
+        clock.store(deadline, Ordering::SeqCst);
+        let recovered = p.enrich_notification_comments(&jira(), waiting).unwrap();
+        assert_eq!(*calls.lock().unwrap(), 2);
+        assert_eq!(recovered[0]["commentText"], "Recovered comment");
+        assert_eq!(recovered[0]["commentTextUnavailable"], false);
+        assert!(recovered[0]["commentTextUnavailableStatus"].is_null());
+    }
+}
+
+#[test]
+fn retryable_comment_failure_preserves_carried_body_availability() {
+    let clock = Arc::new(AtomicU64::new(1000));
+    let mut p = provider(|_, _, _, _, _, _| Err(http_error(500, "application/json", None)));
+    let now = clock.clone();
+    p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
+    let original = vec![comment(1, false, true)];
+    let failed = p
+        .enrich_notification_comments(&jira(), original.clone())
+        .unwrap();
+    assert_eq!(failed, original);
+    clock.store(61_000, Ordering::SeqCst);
+    let retried = p.enrich_notification_comments(&jira(), failed).unwrap();
+    assert_eq!(retried, original);
+}
+
+#[test]
+fn shared_comment_failure_preserves_settled_identity_and_marks_unresolved_identity() {
+    let p = provider(|_, _, _, _, _, _| Err(http_error(500, "application/json", None)));
+    let settled = comment(1, false, true);
+    let mut pending = comment(1, false, false);
+    pending["id"] = json!("new-comment-notification");
+    let failed = p
+        .enrich_notification_comments(&jira(), vec![settled.clone(), pending])
+        .unwrap();
+    assert_eq!(failed[0], settled);
+    assert_eq!(failed[1]["commentTextUnavailable"], true);
+    assert_eq!(failed[1]["commentTextUnavailableStatus"], 500);
 }
 
 #[test]

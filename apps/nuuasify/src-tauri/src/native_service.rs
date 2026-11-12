@@ -254,11 +254,11 @@ impl NativeService {
             value["hasOlder"] = json!(cached.is_some_and(|e| has_value(&e.feed.continuation)));
             value["loadingOlder"] = json!(cached.is_some_and(|e| e.loading_older));
             value["olderError"] = json!(cached.and_then(|e| e.older_error.as_ref()));
-            let mut has_pending_comments = false;
-            let mut has_failed_comments = false;
+            let mut pending_comments = HashSet::new();
+            let mut failed_comments = HashSet::new();
             let mut unavailable_comments = HashSet::new();
             for item in cached.into_iter().flat_map(|entry| &entry.feed.items) {
-                if item["read"] == true {
+                if item["read"] == true || is_hidden_own_activity(item, account, &settings) {
                     continue;
                 }
                 if is_unavailable_comment(item, account) {
@@ -271,10 +271,22 @@ impl NativeService {
                         unavailable_comments.insert(reference);
                     }
                 } else if comment_body_pending(item, account, include_comments) {
-                    has_pending_comments = true;
-                    has_failed_comments |= item["commentTextUnavailable"] == true;
+                    if let Some(reference) = crate::notification_model::comment_reference(
+                        item,
+                        text(account, "siteHostname"),
+                    ) {
+                        pending_comments.insert(reference.clone());
+                        if item["commentTextUnavailable"] == true {
+                            failed_comments.insert(reference);
+                        }
+                    }
                 }
             }
+            let has_pending_comments = !pending_comments.is_empty();
+            let has_failed_comments = !failed_comments.is_empty();
+            value["unreadScanComplete"] = json!(cached.is_some_and(|e| e.unread.complete));
+            value["unreadPendingComments"] = json!(pending_comments.len());
+            value["unreadFailedComments"] = json!(failed_comments.len());
             value["unreadUnavailableComments"] = json!(unavailable_comments.len());
             value["unreadComplete"] =
                 json!(cached.is_some_and(|e| e.unread.complete) && !has_pending_comments);
@@ -795,11 +807,17 @@ impl NativeService {
             return;
         }
         let input = || {
+            let settings = self.store_settings();
             let state = self.state.lock().unwrap();
             let entry = state.notifications.get(id)?;
-            let urgent_ids = entry
+            let items = entry
                 .feed
                 .items
+                .iter()
+                .filter(|item| !is_hidden_own_activity(item, &account, &settings))
+                .cloned()
+                .collect::<Vec<_>>();
+            let urgent_ids = items
                 .iter()
                 .filter(|item| {
                     item["read"] != true
@@ -809,7 +827,7 @@ impl NativeService {
                 })
                 .map(|item| text(item, "id").to_owned())
                 .collect::<HashSet<_>>();
-            Some((entry.feed.items.clone(), urgent_ids))
+            Some((items, urgent_ids))
         };
         let Some((items, urgent_ids)) = input() else {
             return;
@@ -856,12 +874,13 @@ impl NativeService {
                 return None;
             }
             let (items, urgent_ids) = input()?;
-            if urgent_ids.is_empty() {
-                return None;
-            }
             let pending = items
                 .iter()
-                .filter(|item| urgent_ids.contains(text(item, "id")))
+                .filter(|item| {
+                    item["read"] != true
+                        && item["commentTextUnavailable"] != true
+                        && comment_body_pending(item, &account, true)
+                })
                 .cloned()
                 .collect::<Vec<_>>();
             let schedule =
@@ -870,8 +889,8 @@ impl NativeService {
             if !schedule.eligible_remaining || schedule.next_eligible_at.is_some() {
                 return None;
             }
-            // One extra pass per successful feed: at most 8 + 8 HTTP requests.
-            // Seven urgent slots leave at least one rotating backlog slot.
+            // Startup backlog gets the same bounded followup as new arrivals.
+            // At most 8 + 8 requests; server deadlines and one rotating slot remain.
             let followup = CommentDetailPass {
                 urgent_ids,
                 urgent_slots: 7,
@@ -1395,9 +1414,13 @@ fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -
             {
                 return false;
             }
-            settings["hideOwnActivity"] == false || !is_own_activity(item, account)
+            !is_hidden_own_activity(item, account, settings)
         })
         .collect()
+}
+
+fn is_hidden_own_activity(item: &Value, account: &Value, settings: &Value) -> bool {
+    settings["hideOwnActivity"] != false && is_own_activity(item, account)
 }
 
 fn is_own_activity(item: &Value, account: &Value) -> bool {
@@ -1434,7 +1457,7 @@ fn unavailable_comment_notices(
     items.iter().filter_map(|item| {
         let account = accounts.iter().find(|a| a["id"] == item["accountId"])?;
         if !is_unavailable_comment(item, account)
-            || (settings["hideOwnActivity"] != false && is_own_activity(item, account))
+            || is_hidden_own_activity(item, account, settings)
         {
             return None;
         }
@@ -2996,6 +3019,99 @@ mod tests {
             .ticket_context(&json!({"key":"DEMO-2"}))
             .unwrap_err()
             .contains("재시도"));
+    }
+
+    #[test]
+    fn hidden_own_pending_comment_does_not_block_unread_or_consume_detail_budget() {
+        let (f, trace, id) = detail_fixture(plain_comment);
+        trace.comments(1);
+        trace.nodes.lock().unwrap()[0]["headNotification"]["content"]["actor"]["ari"] =
+            json!("ari:cloud:identity::user/self");
+        f.service.refresh(0);
+        let account = f.service.snapshot()["accounts"][0].clone();
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(account["unreadComplete"], true);
+        assert_eq!(account["loadingUnread"], false);
+        assert_eq!(account["unreadPendingComments"], 0);
+        assert!(array(&f.service.snapshot()["notifications"]).is_empty());
+
+        f.store
+            .lock()
+            .unwrap()
+            .update_settings(&json!({"hideOwnActivity":false}))
+            .unwrap();
+        assert_eq!(f.service.snapshot()["accounts"][0]["unreadComplete"], false);
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["unreadPendingComments"],
+            1
+        );
+        f.service.hydrate_comment_details(&id, 0, false);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(f.service.snapshot()["accounts"][0]["unreadComplete"], true);
+        assert_eq!(array(&f.service.snapshot()["notifications"]).len(), 1);
+    }
+
+    #[test]
+    fn failed_unread_detail_reports_retry_state_and_recovers_without_exposing_raw_comment() {
+        let attempts = Arc::new(AtomicU64::new(0));
+        let called = attempts.clone();
+        let (f, trace, id) = detail_fixture(move |id| {
+            if called.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(json!({"id":id,"body":null}))
+            } else {
+                plain_comment(id)
+            }
+        });
+        trace.comments(1);
+        f.service.refresh(0);
+        let snapshot = f.service.snapshot();
+        let account = &snapshot["accounts"][0];
+        assert_eq!(account["unreadScanComplete"], true);
+        assert_eq!(account["unreadComplete"], false);
+        assert_eq!(account["loadingUnread"], false);
+        assert_eq!(account["unreadPendingComments"], 1);
+        assert_eq!(account["unreadFailedComments"], 1);
+        assert!(!text(account, "unreadError").is_empty());
+        assert!(array(&snapshot["notifications"]).is_empty());
+        assert!(arrivals(&f).is_empty());
+
+        // Provider retry/deadline tests cover HTTP recovery; exercise the same
+        // successful detail callback that updates this service's public state.
+        let mut resolved = f.service.state.lock().unwrap().notifications[&id]
+            .feed
+            .items
+            .clone();
+        resolved[0]["commentText"] = json!("정상 합성 댓글");
+        resolved[0]["commentTextUnavailable"] = json!(false);
+        resolved[0]["commentTextUnavailableStatus"] = Value::Null;
+        let account = f.service.store_credentials(&id).unwrap();
+        f.service.merge_comment_details(&account, 0, &resolved);
+        let snapshot = f.service.snapshot();
+        assert_eq!(snapshot["accounts"][0]["unreadComplete"], true);
+        assert_eq!(snapshot["accounts"][0]["unreadFailedComments"], 0);
+        assert!(snapshot["accounts"][0]["unreadError"].is_null());
+        assert_eq!(array(&snapshot["notifications"]).len(), 1);
+    }
+
+    #[test]
+    fn cold_unread_backlog_uses_existing_bounded_followup_without_waiting_for_next_poll() {
+        let (f, trace, _) = detail_fixture(plain_comment);
+        trace.comments(20);
+        f.service.refresh(0);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 16);
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(f.clock.load(Ordering::SeqCst), 1000);
+        let snapshot = f.service.snapshot();
+        assert_eq!(snapshot["accounts"][0]["unreadScanComplete"], true);
+        assert_eq!(snapshot["accounts"][0]["unreadPendingComments"], 4);
+        assert_eq!(array(&snapshot["notifications"]).len(), 16);
+        assert!(
+            arrivals(&f).is_empty(),
+            "startup history must not create desktop banners"
+        );
+        f.service.refresh(0);
+        assert_eq!(f.service.snapshot()["accounts"][0]["unreadComplete"], true);
+        assert_eq!(array(&f.service.snapshot()["notifications"]).len(), 20);
     }
 
     #[test]
