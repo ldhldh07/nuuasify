@@ -90,6 +90,11 @@ try {
   await run(path.join(output, "bridge-tests"), []);
   if (testArguments.includes("--gui-session")) {
     await run("/usr/bin/xcrun", [...compiler,
+      "native/sources/shared/ui/Theme.swift", "native/sources/shared/ui/LoadingViews.swift",
+      "native/tests/shared/SegmentedControlTests.swift", "-o", path.join(output, "segment-tests"),
+    ]);
+    await run(path.join(output, "segment-tests"), []);
+    await run("/usr/bin/xcrun", [...compiler,
       "-import-objc-header", "native/include/nuuasify_core.h",
       "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/sources/platform/NativeSystem.swift",
       "native/tests/platform/TerminationTests.swift", path.join(output, "bridge-stub.o"),
