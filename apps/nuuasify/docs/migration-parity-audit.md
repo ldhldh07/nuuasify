@@ -28,6 +28,7 @@ Swift 최초 이관(PR30, `163cd0b`, 최초 View 변경 `2d02e4d`)에서 웹 ren
 | 여러 활동을 펼친 뒤 수동 새로고침 | 원본 work/controller.js expandedWork.forEach | 업무 busy는 업무 응답/board까지, 펼친 상세는 개별 busy와 FIFO 최대4 병렬. 느린 첫 상세 때문에 다음 카드가 기다리지 않음. 대기 중 계정 변경 시 옛 요청/결과 폐기 회귀. |
 | 맨 위로 / 펼친 상세가 화면 아래로 넘칠 때 이동 | 원본 smooth scroll/disclosure-scroll, Swift 기존 driver | 실제 패키지에서도 NSClipView animator가 endpoint를 반영하지 않아1332→1332 회귀 확인. coordinator 소유180ms direct scroll/reflect로 대체, 중간 프레임/최종0/최신 요청/live scroll/페이지 teardown 취소 검증. pixel offset은 비발행, threshold/overflow만 발행. |
 | 새로고침 진행 중 시각 피드백 | desktop.css `.spin` | sidebar와 활동 버튼에 원본 1초 회전, reduced motion 정지. 선언적 View 수명으로 애니메이션 정리. |
+| 전체/미읽음과 업무 탭의 선택 배경 슬라이딩 | `desktop/shared/ui/segmented-control.js` | 2026-11-12 추가 복구. `299d37f`의 Swift 화면 복원에서 즉시 배경 교체만 이관돼 누락됐다. 공용 컨트롤 배경만 원본과 같은 180ms cubic(.2,.8,.2,1)로 이동하며 목록과 개수는 애니메이션하지 않는다. 실제 SwiftUI 픽셀 관측 7개로 2개/3개 탭의 중간 위치, 역방향, 빠른 재선택, 컨트롤 간 독립성을 검증. 시스템 모션 감소 시 애니메이션을 생략하며 해당 시스템 설정 전환은 수동 미확인. [시작](images/segment-slide-inbox-before.png), [이동 중](images/segment-slide-inbox-mid.png), [완료](images/segment-slide-inbox-after.png)는 합성 데이터이며 촬영 이름은 정밀 시간 측정이 아니다. |
 | 버튼에 focus한 뒤 j/k/e | 원본 events.js | text 입력은 차단하되 button/link는 Enter만 자체 동작에 양보. 실제 NSButton firstResponder에서 NSEvent j/e 검증. |
 | 검색 변경 후 키보드 선택 | 원본 session-controller.setQuery | 검색 변경 시 기존 focusedNotificationID 정리. 같은 값은 no-op. |
 | 계정 없는 화면의 새로고침 | 원본 session.refresh | provider 호출 대신 기존 계정 연결 dialog intent. demo에서는 실제 연결 열지 않음. |

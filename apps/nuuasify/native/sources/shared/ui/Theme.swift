@@ -83,6 +83,7 @@ struct AppToggleStyle: ToggleStyle {
 
 struct AppSegmentedControl: View {
   @Environment(\.isEnabled) private var isEnabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let options: [(String, String)]
   var counts: [String: String] = [:]
   var countsLoading = false
@@ -100,12 +101,22 @@ struct AppSegmentedControl: View {
           }
             .frame(maxWidth: .infinity).padding(.vertical, 7)
             .foregroundColor(selection == option.0 ? AppTheme.brand : AppTheme.muted)
-            .background(selection == option.0 ? AppTheme.canvas : .clear).cornerRadius(4)
-            .shadow(color: selection == option.0 ? Color.black.opacity(0.15) : .clear, radius: 1, y: 1)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).focused($focusedOption, equals: option.0)
           .accessibilityAddTraits(selection == option.0 ? .isSelected : [])
       }
+    }.background {
+      GeometryReader { geometry in
+        let segmentWidth = (geometry.size.width - CGFloat(max(0, options.count - 1)) * 4) / CGFloat(max(1, options.count))
+        if let index = options.firstIndex(where: { $0.0 == selection }) {
+          RoundedRectangle(cornerRadius: 4).fill(AppTheme.canvas)
+            .shadow(color: Color.black.opacity(0.15), radius: 1, y: 1)
+            .frame(width: segmentWidth)
+            .offset(x: CGFloat(index) * (segmentWidth + 4))
+            // Animate only the selection background, never the list or its counts.
+            .animation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1, duration: 0.18), value: selection)
+        }
+      }.allowsHitTesting(false).accessibilityHidden(true)
     }.padding(3).background(AppTheme.surface).cornerRadius(6)
       .opacity(isEnabled ? 1 : 0.45)
       .onMoveCommand { direction in
