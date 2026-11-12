@@ -863,11 +863,15 @@ impl Providers {
                     "/ex/jira/{}/rest/api/3/issue/{issue}/comment/{comment}",
                     encoded(text(account, "siteCloudId"))
                 );
-                match self.jira(account, &endpoint, 3000) {
+                let response = self.jira(account, &endpoint, 3000).and_then(|result| {
+                    if string(&result["id"]) != comment || result["body"].is_null() {
+                        Err(ProviderError::new("댓글 응답 형식을 확인하지 못했어요."))
+                    } else {
+                        Ok(result)
+                    }
+                });
+                match response {
                     Ok(result) => {
-                        if string(&result["id"]) != comment || result["body"].is_null() {
-                            continue;
-                        }
                         let at = self.current_time();
                         Some(CacheEntry {
                             fetched_at_ms: at,
@@ -890,16 +894,27 @@ impl Providers {
                                 text(account, "id").into(),
                                 at.saturating_add(error.retry_after_ms.unwrap_or(0).max(60000)),
                             );
+                        }
+                        // Revalidation failures must not hide a known valid body.
+                        // Denied access still clears it; unresolved attempts need
+                        // observable failure state rather than endless loading.
+                        let carried_body = indices.iter().all(|i| {
+                            items[*i]["commentText"].is_string()
+                                && items[*i]["commentTextUnavailable"] != true
+                        });
+                        if !error.restricted() && carried_body {
                             None
-                        } else if error.restricted() {
+                        } else {
                             Some(CacheEntry {
                                 fetched_at_ms: at,
-                                expires_at_ms: at + 2 * 60000,
+                                expires_at_ms: at.saturating_add(if error.restricted() {
+                                    2 * 60000
+                                } else {
+                                    error.retry_after_ms.unwrap_or(0).max(60000)
+                                }),
                                 ids,
                                 value: json!({"text":"","unavailable":true,"status":error.status}),
                             })
-                        } else {
-                            None
                         }
                     }
                 }
@@ -908,6 +923,13 @@ impl Providers {
                 self.comments.lock().unwrap().put(key, entry.clone());
                 if entry.value["text"].is_string() {
                     for i in &indices {
+                        if entry.value["unavailable"] == true
+                            && !matches!(entry.value["status"].as_u64(), Some(401 | 403 | 404))
+                            && items[*i]["commentText"].is_string()
+                            && items[*i]["commentTextUnavailable"] != true
+                        {
+                            continue;
+                        }
                         items[*i]["commentText"] = entry.value["text"].clone();
                         items[*i]["commentTextTruncated"] = json!(entry.value["truncated"] == true);
                         items[*i]["commentTextUnavailable"] =
@@ -1918,16 +1940,22 @@ pub(crate) mod tests {
         let now = clock.clone();
         p.test_clock = Some(Arc::new(move || now.load(Ordering::SeqCst)));
         let items=(1..=3).map(|i|json!({"id":i,"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={i}")})).collect::<Vec<_>>();
+        let failed = p
+            .enrich_notification_comments(&jira(), items.clone())
+            .unwrap();
+        assert_eq!(failed[0]["id"], items[0]["id"]);
+        assert_eq!(failed[0]["commentTextUnavailable"], true);
+        assert_eq!(failed[0]["commentTextUnavailableStatus"], 429);
         assert_eq!(
-            p.enrich_notification_comments(&jira(), items.clone())
-                .unwrap(),
-            items
+            &failed[1..],
+            &items[1..],
+            "unattempted comments stay pending"
         );
         clock.store(90_999, Ordering::SeqCst);
         assert_eq!(
-            p.enrich_notification_comments(&jira(), items.clone())
+            p.enrich_notification_comments(&jira(), failed.clone())
                 .unwrap(),
-            items
+            failed
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         clock.store(91_000, Ordering::SeqCst);
