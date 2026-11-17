@@ -4,12 +4,16 @@ struct AccountErrorView: View {
   @ObservedObject var store: AppStore
   let account: ConnectedAccount
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text("\(account.serviceName), \(account.name)").font(.system(size: 10, weight: .semibold))
-      Text(account.error).font(.system(size: 10)).textSelection(.enabled)
-      Button(store.isRetrying(account) ? "연결 중…" : "다시 연결") {
+    ConnectionNoticeView(
+      title: "\(account.serviceName)에 연결하지 못했어요",
+      message: "\(account.name)\n" + (store.session.online
+        ? "인터넷 연결과 서비스 상태를 확인한 뒤 다시 시도해 주세요."
+        : "인터넷이 연결되면 다시 시도할 수 있어요."),
+      detail: account.error
+    ) {
+      ConnectionRetryButton(isRetrying: store.isRetrying(account), isEnabled: store.canRetry(account)) {
         Task { await store.retryAccount(account) }
-      }.buttonStyle(AppButtonStyle(.secondary)).disabled(!store.canRetry(account))
-    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(AppTheme.warningSoft)
+      }.accessibilityIdentifier("account-retry-\(account.id)")
+    }
   }
 }

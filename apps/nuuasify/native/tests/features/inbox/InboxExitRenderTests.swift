@@ -96,9 +96,11 @@ import SwiftUI
       "notifications": .array(notifications), "settings": .object([:]), "online": .bool(true),
     ])
     let reads = Reads()
+    let retries = Reads()
     let store = AppStore(request: { method, arguments in
       if method == "state" { return fixture }
       if method == "read" { return try await reads.request(arguments) }
+      if method == "account-retry" { return try await retries.request(arguments) }
       if method == "open" { await reads.open(arguments) }
       return .null
     }, openURL: { _, _ in })
@@ -208,8 +210,45 @@ import SwiftUI
       pump(0.1)
       expect(modeButtons().allSatisfy(isEnabled), "\(name) first sync releases disabled mode controls")
     }
+
+    var connectionFailure = fixture.object
+    var retryAccount = fixture["accounts"].array[0].object
+    let connectionDetail = "합성 연결 오류: 서비스 응답을 받지 못했어요."
+    retryAccount["error"] = .string(connectionDetail)
+    connectionFailure["accounts"] = .array([.object(retryAccount)])
+    connectionFailure["notifications"] = .array([])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(connectionFailure)]))
+    pump(0.2)
+    expect(control(identifier: "account-retry-account").map(isEnabled) == true,
+      "the connection card exposes an enabled retry when online")
+    expect(!descendants(host).contains { label($0) == connectionDetail || accessibilityValue($0) == connectionDetail },
+      "technical connection details are initially collapsed")
+    expect(descendants(host).contains { label($0) == "오류 상세" && press($0) },
+      "the native connection disclosure accepts an accessibility press")
+    pump(0.2)
+    expect(descendants(host).contains { label($0) == connectionDetail || accessibilityValue($0) == connectionDetail },
+      "expanding the connection card preserves the original diagnostic text")
+    expect(control(identifier: "account-retry-account").map(press) == true,
+      "the styled retry button invokes the existing account action")
+    pump(0.1)
+    expect(retries.calls == [.string("account")]
+      && control(identifier: "account-retry-account").map { !isEnabled($0) } == true,
+      "one retry targets the selected account and remains disabled while awaiting the response")
+    expect(control(identifier: "account-retry-account").map(label) == "연결 중",
+      "the pending retry has a spoken progress label")
+    retries.finish()
+    pump(0.1)
+    expect(control(identifier: "account-retry-account").map(isEnabled) == true,
+      "a completed request restores the retry while the account still reports an error")
+    connectionFailure["online"] = .bool(false)
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(connectionFailure)]))
+    pump(0.1)
+    expect(control(identifier: "account-retry-account").map { !isEnabled($0) } == true && retries.calls.count == 1,
+      "offline disables retry without initiating another network request")
     store.receive(frame: .object(["event": .string("changed"), "value": fixture]))
     pump(0.2)
+    expect(control(identifier: "account-retry-account") == nil,
+      "the connection card disappears after a healthy account snapshot")
     let keyboardButton = NSButton(title: "합성 키보드 포커스", target: nil, action: nil)
     keyboardButton.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
     host.addSubview(keyboardButton)
