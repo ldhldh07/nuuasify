@@ -57,7 +57,9 @@ struct InboxView: View {
                   .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                   .background(AppTheme.warningSoft)
               }
-              ForEach(store.session.accounts.filter { !$0.error.isEmpty }) { account in AccountErrorView(store: store, account: account) }
+              ForEach(store.session.accounts.filter { !$0.error.isEmpty }) { account in
+                AccountErrorView(store: store, account: account).padding(.horizontal, 12).padding(.vertical, 6)
+              }
               if store.inbox.inboxPresentationStatus == .loading {
                 LoadingSkeletonView(kind: .inbox)
               } else if store.inbox.inboxPresentationStatus == .empty && hasNoRows {
@@ -77,12 +79,17 @@ struct InboxView: View {
               if store.inbox.unreadOnly {
                 ForEach(store.inbox.unreadAccounts) { account in
                   VStack(spacing: 5) {
-                    Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
                     if !account.unreadError.isEmpty {
-                      NoticeView(text: account.unreadError, isError: true)
-                      Button("미읽음 다시 확인") { Task { await store.retryAccount(account) } }
-                        .buttonStyle(AppButtonStyle(.secondary)).disabled(!store.inbox.canRetryUnread(account))
-                        .accessibilityIdentifier("inbox-unread-retry-\(account.id)")
+                      ConnectionNoticeView(title: store.inbox.unreadStatusMessage(account),
+                        message: "연결 상태를 확인한 뒤 미읽음 알림을 다시 확인해 주세요.", detail: account.unreadError) {
+                        ConnectionRetryButton(title: "미읽음 다시 확인",
+                          isRetrying: account.loadingUnread || store.isRetrying(account),
+                          isEnabled: store.inbox.canRetryUnread(account)) {
+                          Task { await store.retryAccount(account) }
+                        }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
+                      }
+                    } else {
+                      Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
                     }
                   }.frame(maxWidth: .infinity).padding(12)
                 }

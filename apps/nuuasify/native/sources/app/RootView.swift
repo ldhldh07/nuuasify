@@ -21,7 +21,12 @@ public struct RootView: View {
           header
           if store.page == .inbox && !store.session.accounts.isEmpty { InboxToolbar(store: store) }
           if searchOpen && [.inbox, .work].contains(store.page) { search }
-          if !store.session.online { NoticeView(text: "오프라인이에요. 마지막으로 가져온 내용을 표시합니다.") }
+          if !store.session.online {
+            ConnectionNoticeView(title: "인터넷 연결이 끊겼어요",
+              message: "마지막으로 가져온 내용을 보여드리고 있어요.\nWi-Fi나 인터넷 연결을 확인해 주세요. 연결되면 자동으로 동기화해요.",
+              icon: "wifi.slash") { EmptyView() }
+              .padding(.horizontal, 12).padding(.vertical, 8)
+          }
           if !store.operations.error.isEmpty {
             HStack(spacing: 0) {
               NoticeView(text: store.operations.error, isError: true)
