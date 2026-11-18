@@ -43,6 +43,21 @@ import AppKit
 }
 
 enum NativeWindowGeometry {
+  static let defaultSize = CGSize(width: 500, height: 400)
+
+  static func resizeLimits(visible: CGRect) -> (minimum: CGSize, maximum: CGSize) {
+    let width = min(defaultSize.width, max(1, visible.width - 16))
+    let height = max(1, visible.height - 16)
+    return (CGSize(width: width, height: min(320, height)), CGSize(width: width, height: height))
+  }
+
+  static func size(requested: CGSize, visible: CGRect) -> CGSize {
+    let limits = resizeLimits(visible: visible)
+    let height = requested.height.isFinite ? requested.height : defaultSize.height
+    return CGSize(width: limits.maximum.width,
+      height: min(max(height, limits.minimum.height), limits.maximum.height))
+  }
+
   static func isValidAnchor(_ rect: CGRect) -> Bool {
     [rect.origin.x, rect.origin.y, rect.width, rect.height].allSatisfy { $0.isFinite }
       && rect.width > 0 && rect.height > 0
