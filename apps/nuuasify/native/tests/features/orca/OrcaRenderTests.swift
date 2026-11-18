@@ -80,9 +80,9 @@ private actor Requests {
     let operations = NativeOperations(request: { method, _ in await requests.request(method) }, openURL: { _, _ in })
     let store = OrcaIntegrationStore(operations: operations)
     store.receive(fixture(1))
-    let host = NSHostingView(rootView: OrcaIntegrationView(store: store).padding(18).frame(width: 570)
+    let host = NSHostingView(rootView: OrcaIntegrationView(store: store).padding(18).frame(width: 426)
       .foregroundColor(AppTheme.text).background(AppTheme.canvas).preferredColorScheme(.light))
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 1000),
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 426, height: 1000),
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host
@@ -92,7 +92,7 @@ private actor Requests {
     pump(0.4)
     func control(_ text: String) -> NSObject {
       let matches = descendants(host).filter { label($0) == text }
-      let interactiveRoles = ["AXButton", "AXCheckBox", "AXSwitch", "AXPopUpButton", "AXTextField"]
+      let interactiveRoles = ["AXButton", "AXDisclosureTriangle", "AXCheckBox", "AXSwitch", "AXPopUpButton", "AXTextField"]
       let interactive = matches.first { object in
         let selector = NSSelectorFromString("accessibilityRole")
         guard object.responds(to: selector), let role = object.perform(selector)?.takeUnretainedValue() as? String else { return false }
@@ -103,6 +103,26 @@ private actor Requests {
       }
       return object
     }
+    func snapshot(_ suffix: String) {
+      guard let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--snapshot=") }) else { return }
+      let destination = URL(fileURLWithPath: String(argument.dropFirst("--snapshot=".count))).deletingPathExtension().appendingPathExtension(suffix + ".png").standardizedFileURL
+      guard destination.path.contains("/.workflow/orca-workflow/"), destination.pathExtension == "png",
+        let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+        fatalError("Synthetic screenshots must be under .workflow/orca-workflow")
+      }
+      host.cacheDisplay(in: host.bounds, to: image)
+      do {
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let data = image.representation(using: .png, properties: [:]) else { fatalError("PNG encoding failed") }
+        try data.write(to: destination)
+        print("Synthetic Orca settings snapshot: \(destination.path)")
+      } catch { fatalError("Synthetic screenshot failed: \(error)") }
+    }
+    snapshot("collapsed")
+    expect(!descendants(host).contains { label($0) == "재시도" || label($0).contains("합성 리뷰 작업") },
+      "recent history starts collapsed without exposing job rows or retry controls")
+    expect(press(control("최근 자동화 작업 3개")), "history disclosure accepts an actual accessibility press")
+    pump()
     expect(!enabled(control("연동 설정 저장")), "save is disabled before any config changes")
     expect(press(control("Orca 저장소 확인")), "explicit discovery accepts an actual accessibility press")
     pump()
@@ -127,26 +147,18 @@ private actor Requests {
       "only the safely failed job exposes a retry control, uncertain job does not")
     expect(descendants(host).contains { label($0).contains("중복 실행을 막기 위해 재시도하지 않습니다") },
       "uncertain result renders inspection guidance")
-    if let argument = CommandLine.arguments.first(where: { $0.hasPrefix("--snapshot=") }) {
-      let destination = URL(fileURLWithPath: String(argument.dropFirst("--snapshot=".count))).standardizedFileURL
-      guard destination.path.contains("/.workflow/orca-workflow/"), destination.pathExtension == "png",
-        let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-        fatalError("Synthetic screenshots must be under .workflow/orca-workflow")
-      }
-      host.cacheDisplay(in: host.bounds, to: image)
-      do {
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard let data = image.representation(using: .png, properties: [:]) else { fatalError("PNG encoding failed") }
-        try data.write(to: destination)
-        print("Synthetic Orca settings snapshot: \(destination.path)")
-      } catch { fatalError("Synthetic screenshot failed: \(error)") }
-    }
+    snapshot("expanded")
     store.receive(fixture(4, enabled: true, manyJobs: true))
     pump()
     expect(descendants(host).contains { label($0).contains("이전 작업 5개가 더 있어요") },
       "actual render exposes the omitted history count")
     expect(!descendants(host).contains { label($0).contains("합성 리뷰 작업 20") },
       "actual view excludes jobs beyond the twenty-row limit")
+    expect(press(control("최근 자동화 작업 25개")), "updated history count retains the same expanded disclosure")
+    pump()
+    expect(!descendants(host).contains { label($0) == "재시도"
+      || label($0).contains("합성 리뷰 작업") || label($0).contains("이전 작업 5개") },
+      "collapsing removes all history details from the actual accessibility tree")
     print("Swift Orca actual UI tests passed: \(checked)")
   }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct OrcaIntegrationView: View {
   @ObservedObject var store: OrcaIntegrationStore
+  @State private var isHistoryExpanded = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -64,16 +65,22 @@ struct OrcaIntegrationView: View {
         Text("확인된 저장소 \(store.repositories.count)개").font(.system(size: 9)).foregroundColor(AppTheme.muted)
       }
       if !store.jobs.isEmpty {
-        Text("최근 자동화 작업").font(.system(size: 11, weight: .semibold)).padding(.top, 8)
-        ForEach(store.recentJobs) { job in
-          OrcaJobRow(job: job, isRetrying: store.isRetrying(job.id)) {
-            Task { await store.retry(job.id) }
-          }
-        }
-        if store.additionalJobCount > 0 {
-          Text("이전 작업 \(store.additionalJobCount)개가 더 있어요. CLI에서 전체 작업을 확인할 수 있습니다.")
-            .font(.system(size: 9)).foregroundColor(AppTheme.muted)
-        }
+        DisclosureGroup(isExpanded: $isHistoryExpanded) {
+          VStack(alignment: .leading, spacing: 12) {
+            ForEach(store.recentJobs) { job in
+              OrcaJobRow(job: job, isRetrying: store.isRetrying(job.id)) {
+                Task { await store.retry(job.id) }
+              }
+            }
+            if store.additionalJobCount > 0 {
+              Text("이전 작업 \(store.additionalJobCount)개가 더 있어요. CLI에서 전체 작업을 확인할 수 있습니다.")
+                .font(.system(size: 9)).foregroundColor(AppTheme.muted)
+            }
+          }.padding(.top, 8)
+        } label: {
+          Text("최근 자동화 작업 \(store.jobs.count)개")
+            .font(.system(size: 11, weight: .semibold)).frame(minHeight: 24)
+        }.accentColor(AppTheme.text).padding(.top, 8)
       }
     }.font(.system(size: 11)).frame(maxWidth: .infinity, alignment: .leading)
   }
