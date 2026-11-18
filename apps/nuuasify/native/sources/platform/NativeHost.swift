@@ -2,19 +2,12 @@ import AppKit
 import Network
 import SwiftUI
 
-private final class MenuPanel: NSPanel {
-  var onCancel: (() -> Void)?
-  override var canBecomeKey: Bool { true }
-  override var canBecomeMain: Bool { true }
-  override func cancelOperation(_ sender: Any?) { onCancel?() }
-}
-
 @MainActor final class NativeHost: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private let arguments: [String]
   private var core: CoreBridge?
   private var store: AppStore?
   private var system: NativeSystem?
-  private var panel: MenuPanel?
+  private var panel: NativePanel?
   private var statusItem: NSStatusItem?
   private let trayImages = NativeTrayImages()
   private var keepItem: NSMenuItem?
@@ -138,29 +131,13 @@ private final class MenuPanel: NSPanel {
   }
 
   private func createPanel(store: AppStore) {
-    let panel = MenuPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.borderless],
-      backing: .buffered, defer: false)
+    let panel = NativePanel(rootView: RootView(store: store))
     panel.delegate = self
-    panel.isReleasedWhenClosed = false
-    panel.isOpaque = false
-    panel.backgroundColor = .clear
-    panel.hasShadow = true
-    panel.level = .floating
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-    panel.hidesOnDeactivate = false
-    panel.isMovable = false
     panel.onCancel = { [weak self] in
       if self?.dialogOpen == true {
         NotificationCenter.default.post(name: .nativeCancelDialog, object: nil)
       } else { self?.hide() }
     }
-    let hosting = NSHostingView(rootView: RootView(store: store))
-    hosting.wantsLayer = true
-    hosting.layer?.cornerRadius = 9
-    hosting.layer?.masksToBounds = true
-    panel.contentView = hosting
-    panel.setContentSize(NSSize(width: 500, height: 400))
     self.panel = panel
   }
 
@@ -281,10 +258,16 @@ private final class MenuPanel: NSPanel {
     guard let screen = anchoredScreen ?? activeScreen ?? panel.screen ?? NSScreen.main else {
       return false
     }
-    panel.setFrameOrigin(NativeWindowGeometry.origin(
-      anchor: anchoredScreen == nil ? nil : anchor, size: panel.frame.size,
-      visible: screen.visibleFrame))
+    panel.position(anchor: anchoredScreen == nil ? nil : anchor, visible: screen.visibleFrame)
     return anchoredScreen != nil
+  }
+
+  func windowDidChangeScreen(_ notification: Notification) {
+    if requested { _ = positionPanel() }
+  }
+
+  func applicationDidChangeScreenParameters(_ notification: Notification) {
+    if requested { _ = positionPanel() }
   }
 
   func hide() {
