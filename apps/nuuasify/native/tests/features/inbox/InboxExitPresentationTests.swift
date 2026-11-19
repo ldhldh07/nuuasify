@@ -64,13 +64,25 @@ private func input(_ items: [InboxNotification], context: String = "unread") -> 
     expect(inboxReadExitIDs(previous: before, current: allMode).isEmpty,
       "read styling in an all-items list is not a removal")
     let owner = InboxExitPresentation(automaticallySchedules: false)
+    owner.reconcile(input([]), viewportHeight: 100, reduceMotion: false, now: 0)
+    expect(owner.renderedRows(for: before, reduceMotion: false).map(\.id) == before.rows.map(\.id),
+      "new unread content never waits for animation reconciliation after an empty snapshot")
     owner.reconcile(before, viewportHeight: 100, reduceMotion: false, now: 0)
     owner.record(frames: ["account:1": CGRect(x: 0, y: 0, width: 400, height: 40),
                           "account:2": CGRect(x: 0, y: 40, width: 400, height: 40),
                           "account:3": CGRect(x: 0, y: 140, width: 400, height: 40)])
+    expect(owner.renderedRows(for: firstRead, reduceMotion: false).map(\.id) == before.rows.map(\.id),
+      "an unreconciled read retains visible departing pixels without postponing new content")
+    expect(owner.renderedRows(for: firstRead, reduceMotion: true).map(\.id) == firstRead.rows.map(\.id),
+      "reduced motion uses current rows before reconciliation")
+    let changedFilter = input([notification("new")], context: "search")
+    expect(owner.renderedRows(for: changedFilter, reduceMotion: false).map(\.id) == ["account:new"],
+      "a new filter cannot inherit another context's cached rows")
     owner.reconcile(firstRead, viewportHeight: 100, reduceMotion: false, now: 0)
     expect(owner.rows.map(\.id) == before.rows.map(\.id), "visible exit retains its layout until160ms")
     expect(owner.exitingIDs == ["account:1"], "the visible read receives its own exit")
+    expect(owner.renderedRows(for: before, reduceMotion: false).map(\.id) == before.rows.map(\.id),
+      "a returned unread row survives a still-pending exit reconciliation exactly once")
     owner.advance(to: 0.159)
     expect(owner.rows.count == 3, "159ms retains the departing row")
     owner.advance(to: 0.160)

@@ -87,9 +87,21 @@ private func retainingInboxExits(
   private var fadeStart: Task<Void, Never>?
   private let automaticallySchedules: Bool
   private var generation = 0
-  var hasInput: Bool { input != nil }
   var exitingIDs: Set<String> { departures.reduce(into: []) { $0.formUnion($1.ids) } }
   var measuredFrameCount: Int { frames.count }
+  func renderedRows(for current: InboxExitInput, reduceMotion: Bool) -> [InboxRow] {
+    guard let previous = input, previous.context == current.context, !reduceMotion else {
+      return current.rows
+    }
+    // onChange owns animation scheduling, not the source of visible content.
+    // A new snapshot must render even before that callback has reconciled it.
+    let visibleIDs = Set(frames.filter {
+      $0.value.maxY > 0 && $0.value.minY < viewportHeight
+    }.map(\.key))
+    let startingExits = inboxReadExitIDs(previous: previous, current: current).intersection(visibleIDs)
+    return retainingInboxExits(current: current.rows, previous: rows,
+      retaining: exitingIDs.union(startingExits))
+  }
   func bundlePosition(for id: String) -> BundleChildPosition? {
     retainedBundlePositions[id] ?? currentBundlePositions[id]
   }
@@ -218,26 +230,35 @@ struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
   let input: InboxExitInput
   let position: NativeScrollPosition
   @ObservedObject var presentation: InboxExitPresentation
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ViewBuilder let header: (Bool) -> Header
   @ViewBuilder let content: (Int, InboxRow, BundleChildPosition?) -> RowContent
   @ViewBuilder let footer: () -> Footer
 
   var body: some View {
-    let rows = presentation.hasInput ? presentation.rows : input.rows
+    let rows = presentation.renderedRows(for: input, reduceMotion: reduceMotion)
+    let currentIDs = Set(input.rows.map(\.id))
+    let currentBundleIDs = Set(input.rows.compactMap { row -> String? in
+      if case .bundleHeader(let bundle) = row { return bundle.id }; return nil
+    })
+    let currentBundlePositions = inboxBundleChildren(input.rows, expandedIDs: currentBundleIDs)
     VStack(alignment: .leading, spacing: 0) {
       LazyVStack(alignment: .leading, spacing: 0) {
         header(rows.isEmpty)
         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-          content(index, row, presentation.bundlePosition(for: row.id))
+          let isExiting = !currentIDs.contains(row.id) && presentation.exitingIDs.contains(row.id)
+          let isFading = isExiting && presentation.fadingIDs.contains(row.id)
+          content(index, row, currentIDs.contains(row.id)
+            ? currentBundlePositions[row.id] : presentation.bundlePosition(for: row.id))
             .background(GeometryReader { geometry in
               Color.clear.preference(key: InboxRowFrames.self,
                 value: [row.id: geometry.frame(in: .named(position.coordinateSpaceID))])
             })
-            .offset(x: presentation.fadingIDs.contains(row.id) ? InboxExitPresentation.exitDistance : 0)
-            .opacity(presentation.fadingIDs.contains(row.id) ? 0 : 1)
-            .disabled(presentation.exitingIDs.contains(row.id))
-            .allowsHitTesting(!presentation.exitingIDs.contains(row.id))
-            .accessibilityHidden(presentation.exitingIDs.contains(row.id))
+            .offset(x: isFading ? InboxExitPresentation.exitDistance : 0)
+            .opacity(isFading ? 0 : 1)
+            .disabled(isExiting)
+            .allowsHitTesting(!isExiting)
+            .accessibilityHidden(isExiting)
             .transition(.identity)
         }
       }

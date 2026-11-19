@@ -440,6 +440,39 @@ import SwiftUI
     expect(close != nil, "actual root refresh opens the connection dialog through the existing presentation intent")
     if let close = close { _ = press(close) }
     pump(0.05)
+    // SwiftUI can render a snapshot before its onChange animation callback.
+    // Exercise that boundary directly, rather than relying on run-loop timing.
+    let presentation = InboxExitPresentation()
+    let empty = InboxExitInput(rows: [], notifications: [], context: "unread")
+    presentation.reconcile(empty, viewportHeight: 500, reduceMotion: false)
+    let freshItem = InboxNotification(raw: notifications[0])
+    let fresh = InboxExitInput(rows: [.notification(freshItem)], notifications: [freshItem], context: "unread")
+    func projectionHost(_ input: InboxExitInput) -> NSHostingView<some View> {
+      NSHostingView(rootView: InboxExitRows(input: input, position: position, presentation: presentation,
+        header: { _ in EmptyView() }, content: { _, _, _ in Button("새 합성 알림") {} },
+        footer: { EmptyView() }).frame(width: 454, height: 500))
+    }
+    let freshHost = projectionHost(fresh)
+    window.contentView = freshHost
+    pump(0.2)
+    capture(freshHost, name: "current-snapshot")
+    expect(descendants(freshHost).contains { label($0) == "새 합성 알림" },
+      "actual rows render the current unread snapshot before animation reconciliation")
+    presentation.reconcile(fresh, viewportHeight: 500, reduceMotion: false)
+    presentation.record(frames: [freshItem.id: CGRect(x: 0, y: 0, width: 454, height: 40)])
+    var readItem = freshItem.raw.object
+    readItem["read"] = .bool(true)
+    presentation.reconcile(InboxExitInput(rows: [], notifications: [InboxNotification(raw: .object(readItem))],
+      context: "unread"), viewportHeight: 500, reduceMotion: false)
+    pump(0.04)
+    expect(presentation.fadingIDs.contains(freshItem.id), "the fixture has a real pending fade")
+    let rollbackHost = projectionHost(fresh)
+    window.contentView = rollbackHost
+    pump(0.02)
+    let returned = descendants(rollbackHost).first { label($0) == "새 합성 알림" }
+    expect(returned.map(isEnabled) == true,
+      "a current unread row stays visible and actionable while an obsolete fade is pending")
+    presentation.cancel()
     print("Swift inbox actual UI tests passed: \(checked)")
   }
 }
