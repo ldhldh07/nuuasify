@@ -206,6 +206,58 @@ pub struct Providers {
     #[cfg(test)]
     test_clock: Option<std::sync::Arc<dyn Fn() -> u64 + Send + Sync>>,
 }
+fn graphql_error(errors: &[Value]) -> ProviderError {
+    let has_status = |matches_status: fn(u64) -> bool| {
+        errors.iter().any(|error| {
+            let status = error["extensions"]["statusCode"].as_u64().or_else(|| {
+                error["extensions"]["statusCode"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+            });
+            status.is_some_and(matches_status)
+        })
+    };
+    let has_code = |codes: &[&str]| {
+        errors.iter().any(|error| {
+            ["code", "errorType", "classification"].iter().any(|key| {
+                error["extensions"][key]
+                    .as_str()
+                    .is_some_and(|code| codes.contains(&code))
+            })
+        })
+    };
+    if has_status(|status| matches!(status, 401 | 403))
+        || has_code(&[
+            "UNAUTHENTICATED",
+            "UNAUTHORIZED",
+            "FORBIDDEN",
+            "UnauthorizedException",
+            "ForbiddenException",
+            "AuthenticationError",
+            "AuthorizationError",
+            "PermissionDenied",
+            "PERMISSION_DENIED",
+        ])
+    {
+        return ProviderError::new(
+            "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
+        );
+    }
+    if has_status(|status| status == 429) || has_code(&["RATE_LIMITED", "TOO_MANY_REQUESTS"]) {
+        return http_error(429, "application/json", None);
+    }
+    if has_status(|status| (500..=599).contains(&status))
+        || has_code(&["INTERNAL_SERVER_ERROR", "SERVICE_UNAVAILABLE", "TIMEOUT"])
+    {
+        return ProviderError::new(
+            "Atlassian 서비스에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요.",
+        );
+    }
+    ProviderError::new(
+        "Atlassian 요청을 처리하지 못했어요. 다시 시도하고, 계속되면 연결 도움말을 확인해 주세요.",
+    )
+}
+
 impl Providers {
     pub fn new() -> Result<Self, String> {
         // Credentials must never follow a redirect, including redirects to another origin.
@@ -405,9 +457,7 @@ impl Providers {
             if let Some(diagnostics) = &self.diagnostics {
                 diagnostics.record(&graphql_diagnostic(query, array(&value["errors"])));
             }
-            return Err(ProviderError::new(
-                "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.",
-            ));
+            return Err(graphql_error(array(&value["errors"])));
         }
         if value["data"].is_null() {
             return Err(ProviderError::new("Atlassian 응답 형식이 예상과 달라요."));
@@ -1346,6 +1396,37 @@ pub(crate) mod tests {
         assert!(text(&calls[1], "query").contains("markNotificationsByIdsAsUnread"));
     }
     #[test]
+    fn graphql_server_failure_does_not_blame_credentials() {
+        let p = provider(|_, _, _, _, _, _| {
+            Ok(json!({"errors":[{
+                "message":"private-server-message",
+                "extensions":{"statusCode":500,"code":"INTERNAL_SERVER_ERROR","classification":"DataFetchingException"}
+            }]}))
+        });
+        let error = p.mark_read(&jira(), &[json!("id")], true).unwrap_err();
+        assert!(error.message.contains("일시적인 오류"));
+        assert!(!error.message.contains("토큰"));
+        assert!(!error.message.contains("private"));
+    }
+    #[test]
+    fn graphql_error_guidance_uses_metadata_not_server_message() {
+        for (extensions, expected) in [
+            (json!({"statusCode":"503"}), "일시적인 오류"),
+            (json!({"code":"TIMEOUT"}), "일시적인 오류"),
+            (json!({"statusCode":401}), "토큰 범위"),
+            (json!({"code":"FORBIDDEN"}), "토큰 범위"),
+            (json!({"statusCode":429}), "요청을 제한"),
+            (json!({"code":"RATE_LIMITED"}), "요청을 제한"),
+            (json!({}), "처리하지 못했어요"),
+        ] {
+            let error = graphql_error(&[
+                json!({"extensions":extensions,"message":"UNAUTHORIZED private text"}),
+            ]);
+            assert!(error.message.contains(expected));
+            assert!(!error.message.contains("private"));
+        }
+    }
+    #[test]
     fn graphql_diagnostics_preserve_safe_fields_and_redact_server_text() {
         let directory = std::env::temp_dir().join(format!(
             "nuuasify-provider-diagnostic-{}",
@@ -1429,7 +1510,7 @@ pub(crate) mod tests {
         let error = p.profile(&jira()).unwrap_err();
         assert_eq!(
             error.message,
-            "Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요."
+            "Atlassian 요청을 처리하지 못했어요. 다시 시도하고, 계속되면 연결 도움말을 확인해 주세요."
         );
         assert!(error.status.is_none());
         std::fs::remove_file(path).unwrap();

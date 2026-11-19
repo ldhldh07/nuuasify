@@ -17,12 +17,7 @@ struct AccountConnectionDraft {
     ])
   }
   var tokenPage: URL? {
-    if provider == "atlassian" { return URL(string: "https://id.atlassian.com/manage-profile/security/api-tokens") }
-    guard var parts = URLComponents(string: baseURL), parts.scheme == "https", parts.host != nil else { return nil }
-    parts.path = "/-/user_settings/personal_access_tokens"
-    parts.query = nil
-    parts.fragment = nil
-    return parts.url
+    AccountRecovery.tokenPage(provider: provider, baseURL: baseURL)
   }
 }
 

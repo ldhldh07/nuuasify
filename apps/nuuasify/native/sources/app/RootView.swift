@@ -28,10 +28,17 @@ public struct RootView: View {
               .padding(.horizontal, 12).padding(.vertical, 8)
           }
           if !store.operations.error.isEmpty {
-            HStack(spacing: 0) {
-              NoticeView(text: store.operations.error, isError: true)
-              Button { store.operations.error = "" } label: { AppIcon(name: "close", size: 12) }
-                .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("오류 안내 닫기")
+            VStack(alignment: .leading, spacing: 5) {
+              HStack(spacing: 0) {
+                NoticeView(text: store.operations.error, isError: true)
+                Button { store.operations.error = "" } label: { AppIcon(name: "close", size: 12) }
+                  .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("오류 안내 닫기")
+              }
+              if store.operations.error.contains("Atlassian") && store.session.online {
+                AccountRecoveryLinks(tokenPage: AccountRecovery.needsCredentialReview(error: store.operations.error)
+                  ? AccountRecovery.tokenPage(provider: "atlassian", baseURL: "") : nil,
+                  openURL: store.operations.openURL).padding(.horizontal, 8).padding(.bottom, 5)
+              }
             }
           }
           Group {
