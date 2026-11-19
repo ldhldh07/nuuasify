@@ -12,6 +12,19 @@ import Foundation
     expect(!draft.canSubmit(token: " \n") && draft.canSubmit(token: "synthetic"), "empty credentials remain disabled")
     expect(draft.tokenPage?.absoluteString == "https://id.atlassian.com/manage-profile/security/api-tokens",
       "Atlassian token page is independent of GitLab draft")
+    let authAccount = ConnectedAccount(raw: .object(["provider": .string("atlassian"),
+      "error": .string("Atlassian 요청이 거부됐어요. 이메일, 토큰 범위와 계정 권한을 확인해 주세요.")]))
+    expect(AccountRecovery(account: authAccount, isOnline: true).tokenPage == draft.tokenPage,
+      "credential guidance links to the same validated issuer as account connection")
+    expect(AccountRecovery(account: authAccount, isOnline: false).tokenPage == nil,
+      "offline guidance does not imply credentials need changing")
+    let serverAccount = ConnectedAccount(raw: .object(["provider": .string("atlassian"),
+      "error": .string("Atlassian 서비스에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요.")]))
+    expect(AccountRecovery(account: serverAccount, isOnline: true).tokenPage == nil
+      && AccountRecovery(account: serverAccount, isOnline: true).message.contains("잠시 후"),
+      "server failures guide retry without prompting token management")
+    expect(!AccountRecovery.needsCredentialReview(error: "공유 오피스 Wi-Fi에서 접근을 거부했어요. (HTTP 403)"),
+      "network access denial does not imply token failure")
     draft.provider = "gitlab"
     draft.baseURL = "https://git.example.test:8443/group?old=true#section"
     expect(draft.tokenPage?.absoluteString == "https://git.example.test:8443/-/user_settings/personal_access_tokens",

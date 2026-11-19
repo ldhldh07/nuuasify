@@ -43,6 +43,7 @@ const modelSources = [
   "native/sources/features/settings/SettingsPolicy.swift",
   "native/sources/features/settings/SettingsStore.swift",
   "native/sources/features/settings/CommentRulesStore.swift",
+  "native/sources/features/accounts/AccountRecovery.swift",
   "native/sources/features/accounts/AccountConnectionStore.swift",
   "native/sources/features/orca/OrcaIntegrationStore.swift",
   "native/sources/app/AppStore.swift",
@@ -126,6 +127,10 @@ try {
       "native/tests/features/orca/OrcaRenderTests.swift", "-o", path.join(output, "orca-render-tests"),
     ]);
     await run(path.join(output, "orca-render-tests"), ["--gui-session"]);
+    await run("/usr/bin/xcrun", [...compiler, ...modelSources, ...viewSources,
+      "native/tests/features/accounts/AccountRecoveryRenderTests.swift", "-o", path.join(output, "account-recovery-render-tests"),
+    ]);
+    await run(path.join(output, "account-recovery-render-tests"), ["--gui-session"]);
     await run("/usr/bin/xcrun", [...compiler,
       "native/sources/shared/ui/Theme.swift", "native/sources/shared/ui/LoadingViews.swift", "native/sources/shared/ui/NativeScrollView.swift", "native/tests/shared/ScrollViewTests.swift",
       "-o", path.join(output, "scroll-tests"),
