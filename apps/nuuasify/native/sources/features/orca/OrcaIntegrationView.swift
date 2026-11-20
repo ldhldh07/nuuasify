@@ -7,7 +7,7 @@ struct OrcaIntegrationView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Orca 연동").font(.system(size: 11, weight: .semibold))
-      Text("새 리뷰 요청과 Jira 할당으로 작업을 준비합니다. GitLab은 저장소의 원격 주소가 일치할 때 연결하고, Jira는 아래 연결을 사용합니다.")
+      Text("새 리뷰 요청과 Jira 할당으로 작업을 준비합니다. GitLab은 저장소의 원격 주소가 일치할 때 연결합니다.")
         .font(.system(size: 10)).foregroundColor(AppTheme.muted)
       VStack(alignment: .leading, spacing: 12) {
         Toggle("Orca 연동 사용", isOn: $store.draft.enabled).toggleStyle(AppToggleStyle())
@@ -22,6 +22,9 @@ struct OrcaIntegrationView: View {
         }
         Text("에이전트 시작을 선택하면 해당 알림으로 작업 에이전트도 실행합니다. 설정을 저장한 뒤 새로 도착하는 알림부터 적용합니다.")
           .font(.system(size: 9)).foregroundColor(AppTheme.muted)
+        Text("Jira는 제목 규칙을 우선 적용합니다. 규칙이 없으면 연결된 MR에서 저장소 하나를 확인하고, MR이 없으면 프로젝트 기본 연결을 사용합니다.")
+          .font(.system(size: 9)).foregroundColor(AppTheme.muted)
+          .fixedSize(horizontal: false, vertical: true)
         ForEach($store.draft.jiraRoutes) { $route in
           VStack(alignment: .leading, spacing: 7) {
             HStack {
@@ -32,6 +35,10 @@ struct OrcaIntegrationView: View {
             }
             TextField("프로젝트 키", text: $route.project).textFieldStyle(AppFieldStyle())
               .accessibilityLabel("Jira 프로젝트 키")
+            TextField("티켓 제목 접두어 (선택)", text: $route.titlePrefix).textFieldStyle(AppFieldStyle())
+              .accessibilityLabel("티켓 제목 접두어")
+            Text("비우면 프로젝트 기본 연결로 사용해요. 여러 접두어가 맞으면 가장 긴 규칙을 먼저 적용합니다.")
+              .font(.system(size: 9)).foregroundColor(AppTheme.muted)
             Picker("연결할 저장소", selection: $route.repoId) {
               Text("저장소 선택").tag("")
               if !route.repoId.isEmpty && !store.repositories.contains(where: { $0.id == route.repoId }) {
@@ -62,7 +69,8 @@ struct OrcaIntegrationView: View {
           .textSelection(.enabled)
       }
       if store.state != nil {
-        Text("확인된 저장소 \(store.repositories.count)개").font(.system(size: 9)).foregroundColor(AppTheme.muted)
+        Text(store.repositories.isEmpty ? "저장소를 아직 확인하지 않았어요." : "확인된 저장소 \(store.repositories.count)개")
+          .font(.system(size: 9)).foregroundColor(AppTheme.muted)
       }
       if !store.jobs.isEmpty {
         DisclosureGroup(isExpanded: $isHistoryExpanded) {

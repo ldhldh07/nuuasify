@@ -793,6 +793,7 @@ sys.exit(response.get('exit', 0))
                 project: "OBT".into(),
                 iid: 0,
                 head_sha: String::new(),
+                repository_remotes: vec![],
             },
             status: "queued".into(),
             message: String::new(),

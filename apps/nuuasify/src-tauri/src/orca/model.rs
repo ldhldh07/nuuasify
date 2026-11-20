@@ -14,6 +14,8 @@ pub struct JiraRoute {
     pub host: String,
     pub project: String,
     pub repo_id: String,
+    #[serde(default)]
+    pub title_prefix: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,6 +61,8 @@ pub struct Candidate {
     pub iid: u64,
     #[serde(default)]
     pub head_sha: String,
+    #[serde(default)]
+    pub repository_remotes: Vec<String>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

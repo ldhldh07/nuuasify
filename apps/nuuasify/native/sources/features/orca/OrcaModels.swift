@@ -21,9 +21,27 @@ struct OrcaJiraRoute: Codable, Identifiable, Equatable {
   var host: String
   var project: String
   var repoId: String
-  enum CodingKeys: String, CodingKey { case host, project, repoId }
+  var titlePrefix: String
+  enum CodingKeys: String, CodingKey { case host, project, repoId, titlePrefix }
+
+  init(host: String, project: String, repoId: String, titlePrefix: String = "") {
+    self.host = host
+    self.project = project
+    self.repoId = repoId
+    self.titlePrefix = titlePrefix
+  }
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    host = try values.decode(String.self, forKey: .host)
+    project = try values.decode(String.self, forKey: .project)
+    repoId = try values.decode(String.self, forKey: .repoId)
+    titlePrefix = try values.decodeIfPresent(String.self, forKey: .titlePrefix) ?? ""
+  }
+
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.host == rhs.host && lhs.project == rhs.project && lhs.repoId == rhs.repoId
+      && lhs.titlePrefix == rhs.titlePrefix
   }
 }
 
@@ -103,6 +121,7 @@ enum OrcaConfigurationPolicy {
       var route = route
       route.host = route.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       route.project = route.project.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      route.titlePrefix = route.titlePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
       return route
     }
     return normalized
@@ -123,8 +142,12 @@ enum OrcaConfigurationPolicy {
       guard validHost, validProject, UUID(uuidString: route.repoId) != nil else {
         return "Jira 호스트, 프로젝트 키, 연결할 저장소를 입력하세요. 호스트에는 https://나 경로를 넣지 마세요."
       }
-      guard routes.insert(host.lowercased() + "/" + project.uppercased()).inserted else {
-        return "같은 Jira 호스트와 프로젝트는 한 저장소에만 연결할 수 있어요."
+      guard route.titlePrefix.unicodeScalars.count <= 128,
+        !route.titlePrefix.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else {
+        return "티켓 제목 접두어는 제어 문자 없이 128자까지 입력할 수 있어요."
+      }
+      guard routes.insert(host + "/" + project + "/" + route.titlePrefix.lowercased()).inserted else {
+        return "같은 Jira 호스트, 프로젝트, 제목 접두어는 한 저장소에만 연결할 수 있어요."
       }
     }
     return nil

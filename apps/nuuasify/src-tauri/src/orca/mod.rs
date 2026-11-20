@@ -463,6 +463,17 @@ impl Coordinator {
         } else {
             known
         };
+        {
+            let mut s = self.state.lock().unwrap();
+            if !s.journal.config.enabled
+                || s.journal.config != config
+                || self.stopped.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            // Discovery succeeded independently of whether this ticket has a route.
+            s.repositories = repos.clone();
+        }
         let repo = match policy::repository(&candidate, &config, &repos) {
             Ok(r) => r.clone(),
             Err(e) => {
@@ -478,7 +489,6 @@ impl Coordinator {
             {
                 return false;
             }
-            s.repositories = repos;
             let Some(job) = s
                 .journal
                 .jobs
@@ -520,6 +530,8 @@ impl Coordinator {
                 .any(|candidate| {
                     candidate.key == job.candidate.key
                         && candidate.head_sha == job.candidate.head_sha
+                        && policy::repository(candidate, &config, &repos)
+                            .is_ok_and(|current| current.id == repo.id)
                 })
         };
         match self.client.execute(&job, &repo, &config.agent, &permit) {

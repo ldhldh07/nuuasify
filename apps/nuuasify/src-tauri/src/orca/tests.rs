@@ -73,13 +73,14 @@ fn config() -> Config {
             host: "jira.example.test".into(),
             project: "QA".into(),
             repo_id: repo().id,
+            title_prefix: String::new(),
         }],
         ..Config::default()
     }
 }
 fn values(at: u64, keys: &[&str]) -> (Value, Value) {
     (
-        json!({"online":true,"accounts":[{"accountId":"a","lastSyncAt":at,"issues":keys.iter().map(|key|json!({"accountId":"a","key":key,"url":format!("https://jira.example.test/browse/{key}"),"title":"Synthetic","assignedToMe":true})).collect::<Vec<_>>()}]}),
+        json!({"online":true,"accounts":[{"accountId":"a","lastSyncAt":at,"issues":keys.iter().map(|key|json!({"accountId":"a","key":key,"url":format!("https://jira.example.test/browse/{key}"),"title":"Synthetic","assignedToMe":true,"statusCategory":"new"})).collect::<Vec<_>>()}]}),
         json!([{"id":"a","provider":"atlassian","siteHostname":"jira.example.test"}]),
     )
 }
@@ -272,8 +273,16 @@ fn missing_route_blocks_until_explicit_safe_retry() {
         .config
         .jira_routes
         .clear();
+    f.coordinator.state.lock().unwrap().repositories.clear();
     f.coordinator.execute(f.job());
     assert_eq!(f.job().status, "blocked");
+    assert_eq!(
+        f.coordinator.snapshot()["repositories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(f.client.calls.load(Ordering::SeqCst), 0);
     f.coordinator.state.lock().unwrap().journal.config = config();
     let id = f.job().id;
@@ -516,6 +525,36 @@ fn account_removed_during_lookup_prevents_create() {
     let source = f.source.clone();
     *f.client.before_permit.lock().unwrap() = Some(Box::new(move || {
         source.values.lock().unwrap().1 = json!([])
+    }));
+    f.coordinator.execute(f.job());
+    assert_eq!(f.client.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(f.job().status, "failed");
+}
+#[test]
+fn changed_title_route_during_lookup_prevents_create() {
+    let f = Fixture::new();
+    f.enable();
+    f.coordinator
+        .state
+        .lock()
+        .unwrap()
+        .journal
+        .config
+        .jira_routes
+        .push(model::JiraRoute {
+            host: "jira.example.test".into(),
+            project: "QA".into(),
+            repo_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            title_prefix: "[Other]".into(),
+        });
+    f.set(1, &[]);
+    f.ingest();
+    f.set(2, &["QA-1"]);
+    f.ingest();
+    let source = f.source.clone();
+    *f.client.before_permit.lock().unwrap() = Some(Box::new(move || {
+        source.values.lock().unwrap().0["accounts"][0]["issues"][0]["title"] =
+            json!("[Other] Synthetic");
     }));
     f.coordinator.execute(f.job());
     assert_eq!(f.client.calls.load(Ordering::SeqCst), 0);
