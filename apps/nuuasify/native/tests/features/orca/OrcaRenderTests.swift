@@ -34,7 +34,8 @@ import SwiftUI
   typealias Getter = @convention(c) (NSObject, Selector) -> Bool
   return unsafeBitCast(object.method(for: selector), to: Getter.self)(object, selector)
 }
-private func fixture(_ revision: Int, enabled: Bool = false, manyJobs: Bool = false) -> JSONValue {
+private func fixture(_ revision: Int, enabled: Bool = false, manyJobs: Bool = false,
+  emptyRepositories: Bool = false) -> JSONValue {
   let jobs: [JSONValue] = (manyJobs ? Array(0..<25) : Array(0..<3)).map { index in
     .object([
       "id": .string("synthetic-job-\(index)"), "kind": .string("review"),
@@ -49,7 +50,7 @@ private func fixture(_ revision: Int, enabled: Bool = false, manyJobs: Bool = fa
     "config": .object([
       "enabled": .bool(enabled), "reviewAction": .string("prepare"),
       "assignmentAction": .string("prepare"), "agent": .string("codex"), "jiraRoutes": .array([]),
-    ]), "repositories": .array([.object([
+    ]), "repositories": .array(emptyRepositories ? [] : [.object([
       "id": .string("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), "name": .string("합성 저장소"),
       "path": .string("/synthetic/repository"), "remote": .string("https://git.example.test/team/project.git"),
     ])]), "jobs": .array(jobs), "error": .string(""),
@@ -140,6 +141,16 @@ private actor Requests {
     expect(store.draft.jiraRoutes.count == 1 && !enabled(control("연동 설정 저장")), "incomplete route disables actual save")
     _ = control("Jira 호스트")
     _ = control("Jira 프로젝트 키")
+    expect(enabled(control("티켓 제목 접두어")), "title routing has an enabled and named actual text field")
+    store.draft.jiraRoutes[0].host = "jira.example.test"
+    store.draft.jiraRoutes[0].project = "QA"
+    store.draft.jiraRoutes[0].repoId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    store.draft.jiraRoutes[0].titlePrefix = "[Portal]"
+    pump()
+    expect(enabled(control("연동 설정 저장")), "a complete title-specific rule enables the actual save button")
+    expect(descendants(host).contains { label($0).contains("비우면 프로젝트 기본 연결") },
+      "actual form explains default routing and prefix precedence")
+    snapshot("title-route")
     expect(press(control("삭제")), "route delete accepts an actual accessibility press")
     pump()
     expect(store.draft.jiraRoutes.isEmpty, "route delete removes the displayed draft")
@@ -159,6 +170,11 @@ private actor Requests {
     expect(!descendants(host).contains { label($0) == "재시도"
       || label($0).contains("합성 리뷰 작업") || label($0).contains("이전 작업 5개") },
       "collapsing removes all history details from the actual accessibility tree")
+    store.receive(fixture(5, enabled: true, emptyRepositories: true))
+    pump()
+    expect(descendants(host).contains { label($0) == "저장소를 아직 확인하지 않았어요." }
+      && !descendants(host).contains { label($0) == "확인된 저장소 0개" },
+      "an empty runtime cache does not claim Orca has zero registered repositories")
     print("Swift Orca actual UI tests passed: \(checked)")
   }
 }

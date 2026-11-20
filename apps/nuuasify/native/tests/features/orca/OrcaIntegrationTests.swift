@@ -57,6 +57,43 @@ private func job(_ id: String, _ status: String, worktreeID: String = "", agentH
     expect(!store.draft.enabled && store.draft.reviewAction == .prepare && store.draft.agent == .codex,
       "automation starts disabled with prepare actions and Codex")
     expect(!store.canSave, "unknown server configuration cannot be overwritten")
+    let legacyRoute: JSONValue = .object([
+      "host": .string("jira.example.test"), "project": .string("QA"),
+      "repoId": .string("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+    ])
+    let legacySnapshot = OrcaSnapshot(state(0, routes: [legacyRoute]))
+    expect(legacySnapshot?.config.jiraRoutes.first?.titlePrefix == "",
+      "saved routes predating title rules decode as project defaults")
+    var titleRoutes = OrcaConfiguration()
+    titleRoutes.jiraRoutes = [
+      OrcaJiraRoute(host: "jira.example.test", project: "QA", repoId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+      OrcaJiraRoute(host: "jira.example.test", project: "QA", repoId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", titlePrefix: " [Portal] "),
+    ]
+    expect(OrcaConfigurationPolicy.validationMessage(titleRoutes) == nil,
+      "one Jira project accepts both a project default and title-specific repository")
+    let normalizedTitles = OrcaConfigurationPolicy.normalized(titleRoutes)
+    expect(normalizedTitles.jiraRoutes[1].titlePrefix == "[Portal]",
+      "title rule normalization trims outer whitespace without changing display text")
+    let encodedTitles = try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(normalizedTitles))
+    expect(encodedTitles["jiraRoutes"].array[1]["titlePrefix"] == .string("[Portal]"),
+      "title rules use the backend titlePrefix wire key")
+    var differentTitleRule = titleRoutes.jiraRoutes[0]
+    differentTitleRule.titlePrefix = "[Portal]"
+    expect(titleRoutes.jiraRoutes[0] != differentTitleRule, "title rules participate in draft equality")
+    titleRoutes.jiraRoutes.append(OrcaJiraRoute(host: "JIRA.example.test", project: "qa",
+      repoId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", titlePrefix: "[portal]"))
+    expect(OrcaConfigurationPolicy.validationMessage(titleRoutes) != nil,
+      "case variants of the same title rule cannot target different repositories")
+    titleRoutes.jiraRoutes.removeLast()
+    titleRoutes.jiraRoutes[1].titlePrefix = String(repeating: "가", count: 128)
+    expect(OrcaConfigurationPolicy.validationMessage(titleRoutes) == nil,
+      "title rules accept the maximum Unicode scalar length")
+    titleRoutes.jiraRoutes[1].titlePrefix += "가"
+    expect(OrcaConfigurationPolicy.validationMessage(titleRoutes) != nil,
+      "title rules reject prefixes exceeding 128 Unicode scalars")
+    titleRoutes.jiraRoutes[1].titlePrefix = "[Portal]\u{0000}"
+    expect(OrcaConfigurationPolicy.validationMessage(titleRoutes) != nil,
+      "title rules reject control characters")
     await requests.respond(state(1))
     await store.load()
     expect(store.state?.revision == 1 && store.repositories.count == 1, "initial state decodes repository discovery")

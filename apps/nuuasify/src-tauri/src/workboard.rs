@@ -102,15 +102,18 @@ fn deployed(issue: &Value) -> bool {
         .unwrap()
         .is_match(text(issue, "deploymentStatus").trim())
 }
+pub fn assigned_implementation_pending(issue: &Value) -> bool {
+    yes(issue, "assignedToMe")
+        && !awaiting(issue)
+        && !deployed(issue)
+        && ["new", "indeterminate"].contains(&text(issue, "statusCategory"))
+}
 fn follow_up(issue: &Value, mrs: &[Value], url: &Value) -> Value {
     let active: Vec<_> = mrs
         .iter()
         .filter(|m| m["relationship"] == "work" && m["state"] != "closed")
         .collect();
-    if yes(issue, "assignedToMe")
-        && !awaiting(issue)
-        && !deployed(issue)
-        && ["new", "indeterminate"].contains(&text(issue, "statusCategory"))
+    if assigned_implementation_pending(issue)
         && !active.is_empty()
         && active.iter().all(|m| m["state"] == "merged")
     {
