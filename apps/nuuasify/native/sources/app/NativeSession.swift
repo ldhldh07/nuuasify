@@ -23,6 +23,7 @@ import SwiftUI
   private(set) var accountGeneration = 0
 
   var isDemo: Bool { demo != nil }
+  private var displayedSource: JSONValue { demo?.snapshot ?? snapshot }
   var displayedSnapshot: JSONValue {
     if let demo { return demo.snapshot }
     return snapshot(applying: readOverrides)
@@ -52,9 +53,9 @@ import SwiftUI
     if projection != readOverrides { readOverrides = projection }
   }
   var connectedAccounts: [ConnectedAccount] { snapshot["accounts"].array.map(ConnectedAccount.init) }
-  var accounts: [ConnectedAccount] { displayedSnapshot["accounts"].array.map(ConnectedAccount.init) }
+  var accounts: [ConnectedAccount] { displayedSource["accounts"].array.map(ConnectedAccount.init) }
   var settings: JSONValue { snapshot["settings"] }
-  var online: Bool { displayedSnapshot["online"] != .bool(false) }
+  var online: Bool { displayedSource["online"] != .bool(false) }
 
   // nil rejects malformed frames; false still represents an accepted snapshot.
   func applySnapshot(_ value: JSONValue) -> Bool? {

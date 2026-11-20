@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod reconciliation;
 mod unread;
+use reconciliation::{merge_feed_items, merge_older_items, preserve_comment_bodies};
 use unread::UnreadScan;
 
 const POLL_MS: u64 = 30_000;
@@ -35,6 +37,9 @@ struct RequestState {
     retry_after_until: u64,
 }
 impl RequestState {
+    fn server_wait_active(&self, now: u64) -> bool {
+        (self.rate_limited && now < self.next_retry_at) || now < self.retry_after_until
+    }
     fn fail(&mut self, now: u64, cause: &ProviderError) {
         self.failures = self.failures.saturating_add(1);
         let backoff = (60_000 * 2_u64.pow(self.failures.saturating_sub(1).min(3))).min(300_000);
@@ -609,14 +614,13 @@ impl NativeService {
         }
         let status = state.notification_requests.entry(id.into()).or_default();
         let now = (self.now)();
-        if (status.rate_limited && now < status.next_retry_at) || now < status.retry_after_until {
+        if status.server_wait_active(now) {
             return Err("서버에서 재시도 대기를 요청했어요. 잠시 후 다시 시도해 주세요.".into());
         }
         status.next_retry_at = 0;
         if let Some(entry) = state.notifications.get_mut(id) {
             let retry = &mut entry.unread.retry;
-            if now >= retry.retry_after_until && (!retry.rate_limited || now >= retry.next_retry_at)
-            {
+            if !retry.server_wait_active(now) {
                 retry.next_retry_at = 0;
             }
         }
@@ -647,18 +651,7 @@ impl NativeService {
             .map_err(|_| ProviderError::new("알림 응답 형식이 예상과 달라요."))?;
         let mut items = result.items;
         // A continuation preserves local reads for duplicates; new poll items get budget first.
-        for item in previous {
-            if let Some(index) = items
-                .iter()
-                .position(|existing| existing["id"] == item["id"])
-            {
-                if has_value(continuation) {
-                    items[index] = item.clone();
-                }
-            } else {
-                items.push(item.clone());
-            }
-        }
+        merge_feed_items(&mut items, previous, has_value(continuation));
         if enrich && has_value(continuation) {
             items = self
                 .providers
@@ -907,11 +900,7 @@ impl NativeService {
                 .unwrap()
                 .notification_requests
                 .get(id)
-                .is_none_or(|request| {
-                    let now = (self.now)();
-                    now >= request.retry_after_until
-                        && (!request.rate_limited || now >= request.next_retry_at)
-                })
+                .is_none_or(|request| !request.server_wait_active((self.now)()))
     }
     fn hydrate_comment_details(&self, id: &str, generation: u64, mut notified: bool) {
         if !self.comment_details_active(id, generation) {
@@ -1290,7 +1279,7 @@ impl NativeService {
             if state
                 .notification_requests
                 .get(id)
-                .is_some_and(|s| s.rate_limited && (self.now)() < s.next_retry_at)
+                .is_some_and(|request| request.server_wait_active((self.now)()))
             {
                 return Err(
                     "서버 요청 제한으로 기다리는 중이에요. 잠시 후 다시 시도해 주세요.".into(),
@@ -1339,6 +1328,9 @@ impl NativeService {
             .collect::<HashSetValue>()
             .0;
         let result = self.providers.mark_read(&account, &unique, read);
+        let server_wait = result.as_ref().err().is_some_and(|cause| {
+            cause.status == Some(429) || cause.retry_after_ms.is_some_and(|delay| delay > 0)
+        });
         let active = self.active(id, generation);
         let refresh = {
             let mut state = self.state.lock().unwrap();
@@ -1346,11 +1338,11 @@ impl NativeService {
                 if let Err(cause) = &result {
                     if let Some(entry) = state.notifications.get_mut(id) {
                         entry.feed.items = before;
-                        if cause.status == Some(429) {
+                        if server_wait {
                             entry.error = Some(cause.message.clone());
                         }
                     }
-                    if cause.status == Some(429) {
+                    if server_wait {
                         state
                             .notification_requests
                             .entry(id.into())
@@ -1370,7 +1362,7 @@ impl NativeService {
         };
         self.publish();
         if let Err(cause) = result {
-            if cause.status == Some(429) {
+            if server_wait {
                 return Err(cause.message);
             }
             self.sync_account(id, 0);
@@ -1442,66 +1434,6 @@ fn arrival_identity(item: &Value, account: &Value) -> String {
         crate::notification_model::comment_reference(item, text(account, "siteHostname"))
     ])
     .to_string()
-}
-fn preserve_comment_bodies(account: &Value, previous: &[Value], items: &mut [Value]) {
-    for item in items
-        .iter_mut()
-        .filter(|item| !item["commentText"].is_string())
-    {
-        let reference =
-            crate::notification_model::comment_reference(item, text(account, "siteHostname"));
-        if reference.is_none() {
-            continue;
-        }
-        if let Some(old) = previous.iter().find(|old| {
-            old["id"] == item["id"]
-                && crate::notification_model::comment_reference(old, text(account, "siteHostname"))
-                    == reference
-        }) {
-            for field in COMMENT_FIELDS {
-                if let Some(value) = old.get(field) {
-                    item[field] = value.clone();
-                }
-            }
-        }
-    }
-}
-fn merge_older_items(account: &Value, previous: &[Value], current: &[Value], items: &mut [Value]) {
-    for item in items {
-        let Some(latest) = current.iter().find(|current| current["id"] == item["id"]) else {
-            continue;
-        };
-        item["read"] = latest["read"].clone();
-        let reference =
-            crate::notification_model::comment_reference(item, text(account, "siteHostname"));
-        if reference.is_none()
-            || crate::notification_model::comment_reference(latest, text(account, "siteHostname"))
-                != reference
-        {
-            continue;
-        }
-        let advanced = previous
-            .iter()
-            .find(|old| {
-                old["id"] == item["id"]
-                    && crate::notification_model::comment_reference(
-                        old,
-                        text(account, "siteHostname"),
-                    ) == reference
-            })
-            .is_some_and(|old| {
-                COMMENT_FIELDS
-                    .iter()
-                    .any(|field| old.get(field) != latest.get(field))
-            });
-        if advanced || !item["commentText"].is_string() {
-            for field in COMMENT_FIELDS {
-                if let Some(value) = latest.get(field) {
-                    item[field] = value.clone();
-                }
-            }
-        }
-    }
 }
 fn comment_rules_enabled(settings: &Value) -> bool {
     settings.get("notificationRules").is_none_or(|rules| {
@@ -2804,6 +2736,164 @@ mod tests {
         assert_eq!(f.service.snapshot()["accounts"][0]["error"], Value::Null);
     }
     #[test]
+    fn read_failures_with_explicit_server_wait_preserve_rollback_and_request_deadlines() {
+        for status in [Some(503), Some(403), None] {
+            let writes = Arc::new(AtomicU64::new(0));
+            let write_count = writes.clone();
+            let feeds = Arc::new(AtomicU64::new(0));
+            let feed_count = feeds.clone();
+            let f = Fixture::new(move |request| match text(&request, "method") {
+                "markRead" if write_count.fetch_add(1, Ordering::SeqCst) == 0 => {
+                    error("server maintenance", status, Some(90_000))
+                }
+                "markRead" => ok(Value::Null),
+                "notifications" => {
+                    feed_count.fetch_add(1, Ordering::SeqCst);
+                    default_response(&request)
+                }
+                _ => default_response(&request),
+            });
+            let id = f.account("gitlab");
+            f.service.refresh(0);
+            let input = json!({"accountId":id,"ids":["one"],"read":true});
+            assert!(f.service.mark_read(&input).is_err(), "{status:?}");
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+            assert_eq!(feeds.load(Ordering::SeqCst), 1, "{status:?}");
+            assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
+            assert!(f.service.mark_read(&input).is_err());
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+            f.advance(89_999);
+            f.service.refresh(0);
+            assert!(f.service.mark_read(&input).is_err());
+            assert_eq!(feeds.load(Ordering::SeqCst), 1);
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+            f.advance(1);
+            assert!(f.service.mark_read(&input).is_ok());
+            assert_eq!(writes.load(Ordering::SeqCst), 2);
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
+        }
+    }
+    #[test]
+    fn read_mutations_respect_feed_server_wait_but_allow_ordinary_backoff() {
+        for explicit_delay in [None, Some(90_000)] {
+            let feeds = Arc::new(AtomicU64::new(0));
+            let feed_count = feeds.clone();
+            let writes = Arc::new(AtomicU64::new(0));
+            let write_count = writes.clone();
+            let f = Fixture::new(move |request| match text(&request, "method") {
+                "notifications" if feed_count.fetch_add(1, Ordering::SeqCst) > 0 => {
+                    error("temporary feed error", Some(503), explicit_delay)
+                }
+                "markRead" => {
+                    write_count.fetch_add(1, Ordering::SeqCst);
+                    ok(Value::Null)
+                }
+                _ => default_response(&request),
+            });
+            let id = f.account("gitlab");
+            f.service.refresh(0);
+            f.service.refresh(0);
+            let input = json!({"accountId":id,"ids":["one"],"read":true});
+            assert_eq!(
+                f.service.mark_read(&input).is_ok(),
+                explicit_delay.is_none()
+            );
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                u64::from(explicit_delay.is_none())
+            );
+            if explicit_delay.is_some() {
+                f.advance(90_000);
+                assert!(f.service.mark_read(&input).is_ok());
+                assert_eq!(writes.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+    #[test]
+    fn feed_reconciliation_preserves_duplicate_precedence_and_item_order() {
+        let incoming = json!([
+            {"id":"same","version":"incoming-first"},
+            {"id":"same","version":"incoming-second"},
+            {"id":"fresh","version":"incoming"}
+        ]);
+        let previous = json!([
+            {"id":"same","version":"old-first"},
+            {"id":"same","version":"old-last"},
+            {"id":"retained","version":"old-first"},
+            {"id":"retained","version":"old-last"}
+        ]);
+        let response = incoming.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                return ok(json!({"items":response}));
+            }
+            default_response(&request)
+        });
+        let account = json!({"provider":"gitlab"});
+        for (continuation, expected) in [
+            (
+                Value::Null,
+                json!([
+                    {"id":"same","version":"incoming-first"},
+                    {"id":"same","version":"incoming-second"},
+                    {"id":"fresh","version":"incoming"},
+                    {"id":"retained","version":"old-first"}
+                ]),
+            ),
+            (
+                json!({"pending":2}),
+                json!([
+                    {"id":"same","version":"old-last"},
+                    {"id":"same","version":"incoming-second"},
+                    {"id":"fresh","version":"incoming"},
+                    {"id":"retained","version":"old-last"}
+                ]),
+            ),
+        ] {
+            let merged = f
+                .service
+                .read_notifications(&account, &continuation, previous.as_array().unwrap())
+                .unwrap();
+            assert_eq!(json!(merged.items), expected);
+        }
+    }
+    #[test]
+    fn comment_reconciliation_preserves_first_matching_reference_and_latest_reads() {
+        let account = json!({"siteHostname":"team.atlassian.net"});
+        let comment = |id: &str, reference: u64, body: Option<&str>| {
+            let mut value = json!({"id":id,"product":"jira","url":format!("https://team.atlassian.net/browse/DEMO-1?focusedCommentId={reference}"),"read":false});
+            if let Some(body) = body {
+                value["commentText"] = json!(body);
+            }
+            value
+        };
+        let previous = vec![
+            comment("same", 1, Some("other reference")),
+            comment("same", 2, Some("first body")),
+            comment("same", 2, Some("later duplicate")),
+        ];
+        let mut incoming = vec![
+            comment("same", 2, None),
+            comment("same", 3, None),
+            comment("same", 2, Some("new body")),
+        ];
+        preserve_comment_bodies(&account, &previous, &mut incoming);
+        assert_eq!(incoming[0]["commentText"], "first body");
+        assert!(incoming[1].get("commentText").is_none());
+        assert_eq!(incoming[2]["commentText"], "new body");
+        let mut current = previous.clone();
+        current[0]["read"] = json!(true);
+        current[1]["commentText"] = json!("late body");
+        let mut older = vec![comment("same", 2, Some("page body"))];
+        merge_older_items(&account, &previous, &current, &mut older);
+        assert_eq!(older[0]["read"], true);
+        // Latest lookup is first-ID, so its different reference cannot supply a body.
+        assert_eq!(older[0]["commentText"], "page body");
+        let current = vec![comment("same", 2, Some("late body"))];
+        merge_older_items(&account, &previous, &current, &mut older);
+        assert_eq!(older[0]["commentText"], "late body");
+    }
+    #[test]
     fn failed_reads_roll_back_and_reconcile_server_state_but_429_never_refetches() {
         for (status, server_read, success) in
             [(403, false, false), (403, true, true), (429, false, false)]
@@ -2815,7 +2905,11 @@ mod tests {
             let f = Fixture::new(move |request| match text(&request, "method") {
                 "markRead" => {
                     attempts.fetch_add(1, Ordering::SeqCst);
-                    error("write denied", Some(status), Some(120_000))
+                    error(
+                        "write denied",
+                        Some(status),
+                        (status == 429).then_some(120_000),
+                    )
                 }
                 "notifications" => {
                     let n = reads.fetch_add(1, Ordering::SeqCst);

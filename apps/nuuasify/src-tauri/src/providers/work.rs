@@ -1,13 +1,16 @@
 use super::*;
 use regex::Regex;
+use std::sync::OnceLock;
 
-fn key_regex() -> Regex {
-    Regex::new(r"^[A-Z][A-Z0-9_]*-[0-9]+$").unwrap()
+fn key_regex() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"^[A-Z][A-Z0-9_]*-[0-9]+$").unwrap())
 }
 pub(super) fn issue_keys(value: &str) -> Vec<String> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
     unique(
-        Regex::new(r"(?-u:\b)[A-Z][A-Z0-9_]*-[0-9]+(?-u:\b)")
-            .unwrap()
+        PATTERN
+            .get_or_init(|| Regex::new(r"(?-u:\b)[A-Z][A-Z0-9_]*-[0-9]+(?-u:\b)").unwrap())
             .find_iter(&value.chars().take(50000).collect::<String>().to_uppercase())
             .map(|m| m.as_str().into()),
     )
@@ -40,7 +43,9 @@ pub(super) fn mr_reference(value: &str, origins: &[String]) -> Option<Value> {
     {
         return None;
     }
-    let pattern = Regex::new(r"^/(.+)/-/merge_requests/([0-9]+)/?$").unwrap();
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern =
+        PATTERN.get_or_init(|| Regex::new(r"^/(.+)/-/merge_requests/([0-9]+)/?$").unwrap());
     let captures = pattern.captures(url.path())?;
     let iid = captures[2].parse::<u64>().ok()?;
     if iid == 0 || iid > 9_007_199_254_740_991 {
@@ -101,7 +106,8 @@ fn walk(body: &Value, mut visit: impl FnMut(&Value)) {
 }
 pub(super) fn mr_links(body: &Value, origins: &[String]) -> Vec<Value> {
     let mut result = Vec::new();
-    let regex = Regex::new(r#"https://[^\s<>"\x00-\x1f]+"#).unwrap();
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let regex = PATTERN.get_or_init(|| Regex::new(r#"https://[^\s<>"\x00-\x1f]+"#).unwrap());
     walk(body, |node| {
         let mut values = vec![
             text(&node["attrs"], "href").to_string(),
@@ -177,8 +183,10 @@ fn references(p: &Providers, a: &Value) -> Result<Value, ProviderError> {
     let rows = result
         .as_array()
         .ok_or_else(|| ProviderError::new("Jira 관계 필드를 확인하지 못했어요."))?;
-    let field_re = Regex::new(r"^customfield_[0-9]+$").unwrap();
-    let deployment_re = Regex::new(r"^배포\s*상태$").unwrap();
+    static FIELD_PATTERN: OnceLock<Regex> = OnceLock::new();
+    static DEPLOYMENT_PATTERN: OnceLock<Regex> = OnceLock::new();
+    let field_re = FIELD_PATTERN.get_or_init(|| Regex::new(r"^customfield_[0-9]+$").unwrap());
+    let deployment_re = DEPLOYMENT_PATTERN.get_or_init(|| Regex::new(r"^배포\s*상태$").unwrap());
     let ids: Vec<Value> = rows
         .iter()
         .filter(|f| {
@@ -859,6 +867,15 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+    #[test]
+    fn work_key_validation_reuses_one_compiled_pattern() {
+        let first = key_regex();
+        for _ in 0..100 {
+            assert!(std::ptr::eq(first, key_regex()));
+            assert!(key_regex().is_match("DEMO-123"));
+            assert!(!key_regex().is_match("DEMO-１２３"));
+        }
+    }
     fn params(path: &str) -> HashMap<String, String> {
         url::Url::parse(&format!("https://example.invalid{path}"))
             .unwrap()
