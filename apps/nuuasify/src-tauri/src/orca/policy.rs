@@ -1,7 +1,7 @@
 use super::model::{Action, Candidate, Config, Repository};
 use crate::service_models::valid_ticket_key;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub fn validate_config(mut config: Config) -> Result<Config, String> {
     if !["codex", "claude"].contains(&config.agent.as_str()) || config.jira_routes.len() > 50 {
@@ -52,6 +52,7 @@ pub fn candidates(work: &Value, accounts: &Value, config: &Config) -> Vec<Candid
         return vec![];
     }
     let mut result = vec![];
+    let mut known_merge_requests = None;
     for group in work["accounts"].as_array().into_iter().flatten() {
         if group["error"].as_str().is_some()
             || group["loading"] == true
@@ -85,16 +86,9 @@ pub fn candidates(work: &Value, accounts: &Value, config: &Config) -> Vec<Candid
                 continue;
             }
             for row in group[field].as_array().into_iter().flatten() {
-                let linked_work = if kind == "assignment" {
-                    linked_work_merge_requests(row, work, accounts)
-                } else {
-                    vec![]
-                };
                 if kind == "assignment" {
                     if account["provider"] != "atlassian"
                         || !crate::workboard::assigned_implementation_pending(row)
-                        || (!linked_work.is_empty()
-                            && linked_work.iter().all(|mr| mr["state"] == "merged"))
                     {
                         continue;
                     }
@@ -170,6 +164,21 @@ pub fn candidates(work: &Value, accounts: &Value, config: &Config) -> Vec<Candid
                     }
                     (project.to_owned(), iid)
                 };
+                let linked_work = if kind == "assignment" {
+                    let known = known_merge_requests
+                        .get_or_insert_with(|| KnownMergeRequests::from_snapshot(work, accounts));
+                    let linked = known.primary_for_issue(row);
+                    if !linked.is_empty()
+                        && linked
+                            .iter()
+                            .all(|mr| mr.merge_request["state"] == "merged")
+                    {
+                        continue;
+                    }
+                    linked
+                } else {
+                    vec![]
+                };
                 url.set_query(None);
                 url.set_fragment(None);
                 let reference = url.to_string();
@@ -185,8 +194,8 @@ pub fn candidates(work: &Value, accounts: &Value, config: &Config) -> Vec<Candid
                     head_sha: text(row, "headSha").to_owned(),
                     repository_remotes: linked_work
                         .iter()
-                        .filter_map(|mr| merge_request_remote(mr))
-                        .collect::<std::collections::BTreeSet<_>>()
+                        .map(|mr| mr.remote.clone())
+                        .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect(),
                 });
@@ -253,6 +262,8 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 }
 
 fn merge_request_remote(mr: &Value) -> Option<String> {
+    #[cfg(test)]
+    MR_VALIDATIONS.with(|count| count.set(count.get() + 1));
     let url = url::Url::parse(text(mr, "url")).ok()?;
     if url.scheme() != "https"
         || !url.username().is_empty()
@@ -278,76 +289,107 @@ fn merge_request_remote(mr: &Value) -> Option<String> {
     Some(format!("{}/{project}", url.host_str()?))
 }
 
-fn linked_work_merge_requests<'a>(
-    issue: &Value,
-    work: &'a Value,
-    accounts: &Value,
-) -> Vec<&'a Value> {
-    let known: Vec<_> = work["accounts"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|group| {
-            group["loading"] != true
-                && group["truncated"] != true
-                && group["linksUnavailable"] != true
-                && group["error"].as_str().is_none()
-                && group["lastSyncAt"].as_u64().is_some()
-        })
-        .flat_map(|group| {
-            let account = accounts
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|a| a["id"] == group["accountId"] && a["provider"] == "gitlab");
-            group["mergeRequests"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(move |mr| {
-                    let Some(account) = account else {
-                        return false;
-                    };
-                    mr["accountId"] == account["id"]
-                        && merge_request_remote(mr).is_some_and(|remote| {
-                            url::Url::parse(text(account, "baseUrl"))
-                                .ok()
-                                .and_then(|u| u.host_str().map(str::to_owned))
-                                .is_some_and(|host| remote.starts_with(&format!("{host}/")))
-                        })
-                })
-        })
-        .collect();
-    // Jira may expose a new MR link before the next GitLab snapshot includes it.
-    // A known subset cannot prove a unique repository or fully merged work.
-    if issue["mergeRequestLinks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|link| !known.iter().any(|mr| mr["url"] == link["url"]))
-    {
-        return vec![];
-    }
-    known
-        .into_iter()
-        .filter(|mr| {
-            let same_issue = issue["mergeRequestLinks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|link| link["url"] == mr["url"])
-                || mr["linkedIssues"]
+struct KnownMergeRequest<'a> {
+    merge_request: &'a Value,
+    remote: String,
+}
+
+// This index belongs to one candidate calculation. Mutation permits build it
+// again from their fresh snapshot, so it cannot retain revoked authority.
+#[derive(Default)]
+struct KnownMergeRequests<'a> {
+    rows: Vec<KnownMergeRequest<'a>>,
+    by_url: HashMap<&'a str, Vec<usize>>,
+    by_issue_url: HashMap<&'a str, Vec<usize>>,
+}
+impl<'a> KnownMergeRequests<'a> {
+    fn from_snapshot(work: &'a Value, accounts: &Value) -> Self {
+        let mut known = Self::default();
+        for group in work["accounts"].as_array().into_iter().flatten() {
+            if group["loading"] == true
+                || group["truncated"] == true
+                || group["linksUnavailable"] == true
+                || group["error"].as_str().is_some()
+                || group["lastSyncAt"].as_u64().is_none()
+            {
+                continue;
+            }
+            let Some(account) = accounts.as_array().into_iter().flatten().find(|account| {
+                account["id"] == group["accountId"] && account["provider"] == "gitlab"
+            }) else {
+                continue;
+            };
+            let Some(host) = url::Url::parse(text(account, "baseUrl"))
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            let remote_prefix = format!("{host}/");
+            for mr in group["mergeRequests"].as_array().into_iter().flatten() {
+                if mr["accountId"] != account["id"] {
+                    continue;
+                }
+                let Some(remote) =
+                    merge_request_remote(mr).filter(|remote| remote.starts_with(&remote_prefix))
+                else {
+                    continue;
+                };
+                let row_index = known.rows.len();
+                known.rows.push(KnownMergeRequest {
+                    merge_request: mr,
+                    remote,
+                });
+                known
+                    .by_url
+                    .entry(text(mr, "url"))
+                    .or_default()
+                    .push(row_index);
+                for url in mr["linkedIssues"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|url| url == &issue["url"]);
-            same_issue
-                && mr["primaryKeys"]
+                    .filter_map(Value::as_str)
+                {
+                    known.by_issue_url.entry(url).or_default().push(row_index);
+                }
+            }
+        }
+        known
+    }
+
+    fn primary_for_issue(&self, issue: &Value) -> Vec<&KnownMergeRequest<'a>> {
+        let mut selected_indices = BTreeSet::new();
+        for link in issue["mergeRequestLinks"].as_array().into_iter().flatten() {
+            let Some(indices) = link["url"].as_str().and_then(|url| self.by_url.get(url)) else {
+                // Jira may expose a link before GitLab. A known subset cannot
+                // prove a unique repository or fully merged work.
+                return vec![];
+            };
+            selected_indices.extend(indices.iter().copied());
+        }
+        if let Some(indices) = issue["url"]
+            .as_str()
+            .and_then(|url| self.by_issue_url.get(url))
+        {
+            selected_indices.extend(indices.iter().copied());
+        }
+        selected_indices
+            .into_iter()
+            .map(|row_index| &self.rows[row_index])
+            .filter(|mr| {
+                mr.merge_request["primaryKeys"]
                     .as_array()
                     .is_some_and(|keys| keys.iter().any(|key| key == &issue["key"]))
-                && mr["state"] != "closed"
-        })
-        .collect()
+                    && mr.merge_request["state"] != "closed"
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static MR_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -363,6 +405,145 @@ mod tests {
                 ..Config::default()
             },
         )
+    }
+    fn linked_fixture() -> (Value, Value, Config) {
+        let (mut work, mut accounts, config) = fixture();
+        let url = "https://git.example.test/team/app/-/merge_requests/7";
+        work["accounts"][0]["issues"][0]["mergeRequestLinks"] = json!([{"url":url},{"url":url}]);
+        work["accounts"].as_array_mut().unwrap().push(json!({
+            "accountId":"g", "lastSyncAt":2, "mergeRequests":[{
+                "accountId":"g", "url":url, "iid":7, "state":"opened",
+                "primaryKeys":["QA-1"], "linkedIssues":["https://jira.example.test/browse/QA-1"]
+            }]
+        }));
+        accounts
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"g","provider":"gitlab","baseUrl":"https://git.example.test"}));
+        (work, accounts, config)
+    }
+    #[test]
+    fn linked_assignments_preserve_duplicate_unknown_closed_and_primary_contracts() {
+        let (mut work, accounts, config) = linked_fixture();
+        let expected = vec!["git.example.test/team/app"];
+        let inferred = |work: &Value| {
+            candidates(work, &accounts, &config)[0]
+                .repository_remotes
+                .clone()
+        };
+        assert_eq!(inferred(&work), expected);
+        let mut duplicate = work["accounts"][1]["mergeRequests"][0].clone();
+        duplicate["state"] = json!("merged");
+        work["accounts"][1]["mergeRequests"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert_eq!(inferred(&work), expected);
+        work["accounts"][1]["mergeRequests"][0]["state"] = json!("unknown");
+        assert_eq!(inferred(&work), expected);
+        work["accounts"][1]["mergeRequests"][0]["state"] = json!("closed");
+        assert!(candidates(&work, &accounts, &config).is_empty());
+        work["accounts"][1]["mergeRequests"][1]["state"] = json!("closed");
+        assert!(inferred(&work).is_empty());
+        work["accounts"][1]["mergeRequests"][0]["state"] = json!("opened");
+        // Reverse links work without explicit Jira links, but a mentioned key is not primary work.
+        work["accounts"][0]["issues"][0]["mergeRequestLinks"] = json!([]);
+        assert_eq!(inferred(&work), expected);
+        for primary in [json!([]), json!(["QA-99"]), Value::Null] {
+            work["accounts"][1]["mergeRequests"][0]["primaryKeys"] = primary;
+            work["accounts"][1]["mergeRequests"][0]["linkedKeys"] = json!(["QA-1"]);
+            assert!(inferred(&work).is_empty());
+        }
+        work["accounts"][1]["mergeRequests"][0]["primaryKeys"] = json!(["QA-1"]);
+        work["accounts"][1]["mergeRequests"][0]["linkedIssues"] = json!([]);
+        assert!(inferred(&work).is_empty());
+        work["accounts"][0]["issues"][0]["mergeRequestLinks"] = json!([
+            {"url":"https://git.example.test/team/app/-/merge_requests/7"},
+            {"url":"https://git.example.test/team/missing/-/merge_requests/8"}
+        ]);
+        assert!(inferred(&work).is_empty());
+    }
+    #[test]
+    fn linked_assignments_reject_untrusted_or_incomplete_groups_without_suppressing_jira() {
+        let (work, accounts, config) = linked_fixture();
+        let mut variants = vec![];
+        for (field, value) in [
+            ("loading", json!(true)),
+            ("truncated", json!(true)),
+            ("linksUnavailable", json!(true)),
+            ("error", json!("synthetic failure")),
+            ("lastSyncAt", Value::Null),
+            ("accountId", json!("disconnected")),
+        ] {
+            let mut changed = work.clone();
+            changed["accounts"][1][field] = value;
+            variants.push(changed);
+        }
+        for (field, value) in [
+            ("iid", Value::Null),
+            ("iid", json!(8)),
+            ("accountId", json!("other")),
+            (
+                "url",
+                json!("https://other.test/team/app/-/merge_requests/7"),
+            ),
+        ] {
+            let mut changed = work.clone();
+            changed["accounts"][1]["mergeRequests"][0][field] = value;
+            variants.push(changed);
+        }
+        for changed in variants {
+            let candidates = candidates(&changed, &accounts, &config);
+            assert_eq!(candidates.len(), 1);
+            assert!(candidates[0].repository_remotes.is_empty());
+        }
+        let mut disconnected = accounts.clone();
+        disconnected.as_array_mut().unwrap().pop();
+        assert!(candidates(&work, &disconnected, &config)[0]
+            .repository_remotes
+            .is_empty());
+    }
+    #[test]
+    fn candidate_mr_validation_is_reused_within_each_snapshot() {
+        let (work, accounts, config) = linked_fixture();
+        let count = |issue_count| {
+            let mut input = work.clone();
+            input["accounts"][0]["issues"] =
+                json!(vec![work["accounts"][0]["issues"][0].clone(); issue_count]);
+            MR_VALIDATIONS.with(|count| count.set(0));
+            assert_eq!(candidates(&input, &accounts, &config).len(), issue_count);
+            MR_VALIDATIONS.with(|count| count.get())
+        };
+        let measurements = (count(1), count(100));
+        assert_eq!(measurements, (1, 1));
+        eprintln!("MR validations for 1/100 issues: {measurements:?}");
+    }
+    #[test]
+    fn candidate_mr_index_is_lazy_and_does_not_retain_previous_snapshot_authority() {
+        let (mut work, accounts, mut config) = linked_fixture();
+        config.assignment_action = Action::Off;
+        MR_VALIDATIONS.with(|count| count.set(0));
+        assert!(candidates(&work, &accounts, &config).is_empty());
+        assert_eq!(MR_VALIDATIONS.with(|count| count.get()), 0);
+        config.assignment_action = Action::Prepare;
+        work["accounts"][0]["issues"][0]["assignedToMe"] = json!(false);
+        assert!(candidates(&work, &accounts, &config).is_empty());
+        assert_eq!(MR_VALIDATIONS.with(|count| count.get()), 0);
+        work["accounts"][0]["issues"][0]["assignedToMe"] = json!(true);
+        assert_eq!(
+            candidates(&work, &accounts, &config)[0]
+                .repository_remotes
+                .len(),
+            1
+        );
+        work["accounts"][1]["mergeRequests"][0]["state"] = json!("merged");
+        assert!(candidates(&work, &accounts, &config).is_empty());
+        assert_eq!(MR_VALIDATIONS.with(|count| count.get()), 2);
+        work["accounts"][1]["truncated"] = json!(true);
+        assert!(candidates(&work, &accounts, &config)[0]
+            .repository_remotes
+            .is_empty());
+        assert_eq!(MR_VALIDATIONS.with(|count| count.get()), 2);
     }
     #[test]
     fn config_defaults_and_validation() {

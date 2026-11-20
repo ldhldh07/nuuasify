@@ -12,6 +12,11 @@ import SwiftUI
     let selection: BoardSelection
     let message: String
   }
+  private struct BoardInput: Equatable {
+    let selection: BoardSelection
+    let sourceRevision: Int
+    let readOverrides: [JSONValue]
+  }
   private struct BoardPresentation {
     let mode: String
     let board: JSONValue
@@ -42,6 +47,9 @@ import SwiftUI
   private var contextWaiters: [CheckedContinuation<Void, Never>] = []
   private var workRevision = 0
   private var boardGeneration = 0
+  private var boardSourceRevision = 0
+  private var projectedSourceRevision: Int?
+  private var inFlightBoard: (input: BoardInput, generation: Int, task: Task<Void, Never>)?
   private var requestedMode = "mine"
   private var readObservation: AnyCancellable?
 
@@ -54,6 +62,7 @@ import SwiftUI
     readObservation = session.$readOverrides.dropFirst().sink { [weak self] _ in
       guard let self, !self.isDemo else { return }
       self.boardGeneration += 1
+      self.boardSourceRevision += 1
       // The shared projection is published before assignment. Rebuild afterward
       // through the existing Rust policy, without fetching providers again.
       if !self.board.isNull || self.navigation.page == .work {
@@ -139,6 +148,7 @@ import SwiftUI
   func receive(_ value: JSONValue) {
     workRevision += 1
     boardGeneration += 1
+    boardSourceRevision += 1
     snapshot = value
     if requestedWork && !value["accounts"].array.contains(where: { $0["loading"].bool }) {
       loadedAt = now()
@@ -147,6 +157,7 @@ import SwiftUI
   }
   func snapshotChanged(accountsChanged: Bool) {
     boardGeneration += 1
+    boardSourceRevision += 1
     if accountsChanged {
       requestedMode = mode
       boardPresentation = BoardPresentation(mode: mode, board: board, selection: nil, failure: nil)
@@ -195,7 +206,9 @@ import SwiftUI
   private func loadWork(refresh: Bool) async {
     guard !isDemo, !session.connectedAccounts.isEmpty, !operations.busy.contains("work") else { return }
     if !refresh, let loadedAt, now().timeIntervalSince(loadedAt) < 120 {
-      if boardPresentation.selection != requestedSelection { await loadBoard() }
+      if boardPresentation.selection != requestedSelection || projectedSourceRevision != boardSourceRevision {
+        await loadBoard()
+      }
       return
     }
     let generation = session.accountGeneration
@@ -225,17 +238,32 @@ import SwiftUI
   }
   func loadBoard() async {
     guard !isDemo else { return }
+    let input = BoardInput(selection: requestedSelection, sourceRevision: boardSourceRevision,
+      readOverrides: session.workboardReadOverrides)
+    if let inFlightBoard, inFlightBoard.input == input, inFlightBoard.generation == boardGeneration {
+      await inFlightBoard.task.value
+      return
+    }
     boardGeneration += 1
     let generation = boardGeneration
-    let targetSelection = requestedSelection
     if boardPresentation.failure != nil {
       boardPresentation = BoardPresentation(
         mode: mode, board: board, selection: boardPresentation.selection, failure: nil)
     }
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.projectBoard(input, generation: generation)
+    }
+    inFlightBoard = (input, generation, task)
+    await task.value
+    if inFlightBoard?.generation == generation { inFlightBoard = nil }
+  }
+  private func projectBoard(_ input: BoardInput, generation: Int) async {
+    let targetSelection = input.selection
     do {
       let result = try await operations.request(
         "workboard", [.object(["mode": .string(targetSelection.mode), "query": .string(targetSelection.query),
-          "readOverrides": .array(session.workboardReadOverrides)])])
+          "readOverrides": .array(input.readOverrides)])])
       if generation == boardGeneration && targetSelection == requestedSelection {
         guard !isDemo else {
           requestedMode = mode
@@ -243,6 +271,7 @@ import SwiftUI
         }
         boardPresentation = BoardPresentation(
           mode: targetSelection.mode, board: result, selection: targetSelection, failure: nil)
+        projectedSourceRevision = input.sourceRevision
         let visibleIDs = Set(result["cards"].array.map { $0["id"].string })
         expandedContextIDs.formIntersection(visibleIDs)
       }

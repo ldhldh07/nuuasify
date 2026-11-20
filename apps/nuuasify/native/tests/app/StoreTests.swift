@@ -90,6 +90,17 @@ private actor ControlledReads {
       precondition(condition, message)
       checked += 1
     }
+    let accountProjection = NativeSession()
+    _ = accountProjection.applySnapshot(fixture)
+    accountProjection.setPendingReads(["account:42": .init(sequence: 1, isRead: true)])
+    expect(accountProjection.accounts.map(\.id) == ["account"] && accountProjection.online
+      && accountProjection.displayedSnapshot["notifications"].array[0]["read"].bool,
+      "account and connection state remain independent of optimistic notification reads")
+    accountProjection.demo = NativeDemoContent(snapshot: value(
+      "{\"accounts\":[{\"id\":\"sample\"}],\"notifications\":[],\"online\":false}"), boards: [:])
+    expect(accountProjection.accounts.map(\.id) == ["sample"] && !accountProjection.online
+      && accountProjection.connectedAccounts.map(\.id) == ["account"],
+      "account and online projections use demo values while real connected accounts retain their source")
     let disclosureRequests = Requests()
     let disclosureStore = AppStore(
       request: { try await disclosureRequests.request($0, $1) }, openURL: { _, _ in })

@@ -1,5 +1,5 @@
-//! Host-independent service library. macOS UI and WebKit remain in the optional
-//! Tauri binary; the native host links this library into its own process.
+//! Host-independent service library linked into the shipping SwiftUI/AppKit host.
+//! The optional Tauri host remains available as a migration reference.
 #![allow(dead_code)]
 mod account_store;
 mod cli;

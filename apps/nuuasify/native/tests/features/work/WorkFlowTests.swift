@@ -64,6 +64,8 @@ private actor BoardReplies {
 private actor WorkPageReplies {
   private(set) var workCount = 0
   private(set) var boardInputs: [JSONValue] = []
+  private var boardSuffix = ""
+  func changeBoardSource() { boardSuffix = "-updated" }
   func request(_ method: String, _ args: [JSONValue]) async -> JSONValue {
     if method == "state" { return projectionFixture }
     if method == "work" {
@@ -73,7 +75,7 @@ private actor WorkPageReplies {
     guard method == "workboard" else { return .null }
     let input = args.first ?? .null
     boardInputs.append(input)
-    return .object(["cards": .array([.object(["id": .string("result-" + input["query"].string)])])])
+    return .object(["cards": .array([.object(["id": .string("result-" + input["query"].string + boardSuffix)])])])
   }
 }
 
@@ -137,6 +139,67 @@ private actor ContextRefreshReplies {
     func expect(_ condition: Bool, _ message: String) {
       precondition(condition, message); checked += 1
     }
+    let cachedSourceReplies = WorkPageReplies()
+    let cachedSourceApp = AppStore(request: { await cachedSourceReplies.request($0, $1) }, openURL: { _, _ in })
+    await cachedSourceApp.start()
+    await cachedSourceApp.work.loadForDisplay()
+    expect(cachedSourceApp.work.cards.map(\.id) == ["result-"], "source regression starts with a successful provider and board cache")
+    await cachedSourceReplies.changeBoardSource()
+    var changedSource = projectionFixture.object
+    changedSource["notifications"] = .array([])
+    cachedSourceApp.receive(frame: .object(["event": .string("changed"), "value": .object(changedSource)]))
+    await cachedSourceApp.work.loadForDisplay()
+    let cachedSourceWorkCount = await cachedSourceReplies.workCount
+    expect(cachedSourceApp.work.cards.map(\.id) == ["result--updated"]
+      && cachedSourceWorkCount == 1,
+      "notification changes while the work page is hidden reproject on return without refetching fresh providers")
+
+    let sharedBoardReplies = BoardReplies()
+    let sharedBoardSession = NativeSession()
+    _ = sharedBoardSession.applySnapshot(projectionFixture)
+    let sharedBoardWork = WorkStore(session: sharedBoardSession, navigation: NativeNavigation(),
+      operations: NativeOperations(request: { try await sharedBoardReplies.request($0, $1) }, openURL: { _, _ in }))
+    let firstSharedBoard = Task { await sharedBoardWork.loadBoard() }
+    while await sharedBoardReplies.count < 1 { await Task.yield() }
+    var secondSharedBoardStarted = false
+    let secondSharedBoard = Task {
+      secondSharedBoardStarted = true
+      await sharedBoardWork.loadBoard()
+    }
+    while !secondSharedBoardStarted { await Task.yield() }
+    let sharedBoardCount = await sharedBoardReplies.count
+    for index in 0..<sharedBoardCount { await sharedBoardReplies.finish(index, mentionBoard) }
+    await firstSharedBoard.value
+    await secondSharedBoard.value
+    expect(sharedBoardCount == 1 && sharedBoardWork.board == mentionBoard,
+      "concurrent identical board inputs share one request and publish one completed projection")
+    let oldSourceBoard = Task { await sharedBoardWork.loadBoard() }
+    while await sharedBoardReplies.count < 2 { await Task.yield() }
+    sharedBoardWork.snapshotChanged(accountsChanged: false)
+    let newSourceBoard = Task { await sharedBoardWork.loadBoard() }
+    while await sharedBoardReplies.count < 3 { await Task.yield() }
+    let updatedBoard: JSONValue = .object(["cards": .array([.object(["id": .string("updated-source")])])])
+    await sharedBoardReplies.finish(2, updatedBoard)
+    await newSourceBoard.value
+    await sharedBoardReplies.finish(1, mentionBoard)
+    await oldSourceBoard.value
+    expect(sharedBoardWork.board == updatedBoard,
+      "a changed notification source starts a distinct request and its older response cannot overwrite the latest board")
+    let abandonedSelection = Task { await sharedBoardWork.loadBoard() }
+    while await sharedBoardReplies.count < 4 { await Task.yield() }
+    sharedBoardWork.selectMode("reviews")
+    sharedBoardWork.selectMode("mine")
+    for _ in 0..<20_000 {
+      if await sharedBoardReplies.count >= 5 { break }
+      await Task.yield()
+    }
+    expect(await sharedBoardReplies.count == 5,
+      "returning to the same input after a cancelled tab intent starts a valid request instead of joining its invalidated predecessor")
+    await sharedBoardReplies.finish(4, mentionBoard)
+    while sharedBoardWork.board != mentionBoard { await Task.yield() }
+    await sharedBoardReplies.finish(3, updatedBoard)
+    await abandonedSelection.value
+    expect(sharedBoardWork.board == mentionBoard, "a reselected input still rejects its abandoned same-key response")
     let transitionReplies = BoardReplies()
     let transitionSession = NativeSession()
     _ = transitionSession.applySnapshot(projectionFixture)

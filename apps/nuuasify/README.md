@@ -704,7 +704,7 @@ Swift의 `let`은 재할당하지 않는 바인딩이며 JavaScript의 `const`�
 | 화면 / 데이터 | 소유권과 수명 | 변경, 갱신 시 처리 |
 | --- | --- | --- |
 | 알림·미읽음 | Rust feed + NativeSession snapshot/read intent | 초기 조회와 이벤트 revision으로 이전 결과 차단. 인박스와 업무에 동일 읽음 투영 |
-| 업무 목록 | Rust 업무 cache + WorkStore의 성공 freshness 2분 | 수동 갱신은 UI TTL을 건너뛰되 서버 backoff/429 준수 |
+| 업무 목록 | Rust 업무 cache + WorkStore의 성공 freshness 2분, 별도 보드 입력 revision | 알림·업무·읽음 의도 변경은 보드를 무효화하고 동일 입력의 진행 중 계산은 공유. 수동 갱신은 UI TTL을 건너뛰되 서버 backoff/429 준수 |
 | 티켓 활동 | WorkStore 최근 25개 LRU, 성공 2분/실패 10초, FIFO 최대4병렬 | 수동 실패 시 기존 상세 유지, 업무 새로고침 시 펼친 활동 재확인 |
 | 계정 연결/해제 | NativeSession 계정 generation | 관련 업무·상세 cache/펼침/오류 정리, 이전 응답 폐기 |
 | 검색·필터·펼침 | 기능별 store의 사용자 선택 | 현재 snapshot에서 재투영, 페이지 이동으로 불필요하게 초기화하지 않음 |
@@ -712,6 +712,8 @@ Swift의 `let`은 재할당하지 않는 바인딩이며 JavaScript의 `const`�
 | 메뉴바 이미지 | NativeTrayImages 호스트 수명, 최대2개 | 미읽음0은 기본,1개 이상은 같은 빨간 점. 폴링마다 파일을 읽지 않음 |
 
 업무 메뉴와 활동에 hover/focus하면 필요한 데이터만 선조회합니다. 계정 없음/데모에서는 요청하지 않습니다. 자동 댓글의 본문 사전 확인과 주체 필터, 원격 TTL과 backoff는 Rust 정책이며 Swift에 복제하지 않습니다. 규칙 컴파일 캐시와 런타임별 메모리 수치는 [측정 문서](docs/runtime-comparison.md)의 조건과 시점으로 구분합니다.
+
+단일 책임과 데이터 흐름, 캐시 무효화 및 반복 계산을 대조한 [2026-11-20 구조 검토 기록](docs/structure-review-2026-11-20.md)에 개선 근거와 검증 범위를 정리했습니다.
 
 ### UI와 접근성
 

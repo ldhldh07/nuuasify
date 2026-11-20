@@ -1,6 +1,7 @@
 //! CLI and activity responses share the same work policies as the web renderer.
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::OnceLock;
 pub fn list(v: &Value) -> Vec<Value> {
     v.as_array().cloned().unwrap_or_default()
 }
@@ -93,13 +94,17 @@ fn relationship(mr: &Value, key: &str) -> &'static str {
     }
 }
 fn awaiting(issue: &Value) -> bool {
-    regex::Regex::new(r"(?i)^ready[\s_-]+for[\s_-]+(?:merge|release)$")
-        .unwrap()
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            regex::Regex::new(r"(?i)^ready[\s_-]+for[\s_-]+(?:merge|release)$").unwrap()
+        })
         .is_match(text(issue, "status").trim())
 }
 fn deployed(issue: &Value) -> bool {
-    regex::Regex::new(r"(?i)^dev\s+배포$")
-        .unwrap()
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| regex::Regex::new(r"(?i)^dev\s+배포$").unwrap())
         .is_match(text(issue, "deploymentStatus").trim())
 }
 pub fn assigned_implementation_pending(issue: &Value) -> bool {
@@ -163,7 +168,9 @@ fn merge_mr(card: &mut Value, mut mr: Value) {
 }
 fn reference(url: &str) -> Option<Value> {
     let u = url::Url::parse(url).ok()?;
-    let re = regex::Regex::new(r"(?i)^/browse/([A-Z][A-Z0-9_]*-[0-9]+)/?$").unwrap();
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    let re = PATTERN
+        .get_or_init(|| regex::Regex::new(r"(?i)^/browse/([A-Z][A-Z0-9_]*-[0-9]+)/?$").unwrap());
     let key = re.captures(u.path())?.get(1)?.as_str().to_uppercase();
     if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
         return None;
@@ -446,9 +453,10 @@ pub fn build(work: &Value, notifications: &[Value], mode: &str, query: &str) -> 
     json!({"total":total,"mine":mine,"reviews":reviews,"cards":visible})
 }
 pub fn unread_mention(n: &Value) -> bool {
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
     !yes(n, "read")
-        && regex::Regex::new("(?i)mention|directly_addressed")
-            .unwrap()
+        && PATTERN
+            .get_or_init(|| regex::Regex::new("(?i)mention|directly_addressed").unwrap())
             .is_match(&format!("{} {}", text(n, "eventType"), text(n, "category")))
 }
 pub fn attention(c: &Value) -> Vec<Value> {
