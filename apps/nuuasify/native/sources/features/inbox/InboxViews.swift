@@ -18,6 +18,35 @@ struct InboxToolbar: View {
         }.padding(.horizontal, 14).padding(.top, 9).padding(.bottom, 10)
   }
 }
+struct ReadFailureNotice: View {
+  @ObservedObject var store: AppStore
+  var body: some View {
+    if let recovery = store.inbox.failedReadRecovery {
+      VStack(alignment: .leading, spacing: 5) {
+        HStack(spacing: 0) {
+          NoticeView(text: recovery.message, isError: true)
+          Button { store.inbox.dismissFailedRead() } label: { AppIcon(name: "close", size: 12) }
+            .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("읽음 처리 오류 안내 닫기")
+        }
+        Button { Task { await store.inbox.retryFailedRead() } } label: {
+          HStack(spacing: 5) {
+            RefreshIcon(isRefreshing: store.inbox.isRetryingFailedRead)
+            Text(recovery.retryTitle)
+          }
+        }.buttonStyle(AppButtonStyle(.secondary))
+          .disabled(!store.inbox.canRetryFailedRead)
+          .accessibilityIdentifier("inbox-read-retry").accessibilityLabel(recovery.retryTitle)
+          .accessibilityValue(store.inbox.isRetryingFailedRead ? "재시도 중" : "")
+          .padding(.horizontal, 8).padding(.bottom, 5)
+        if recovery.message.contains("Atlassian") && store.session.online {
+          AccountRecoveryLinks(tokenPage: AccountRecovery.needsCredentialReview(error: recovery.message)
+            ? AccountRecovery.tokenPage(provider: "atlassian", baseURL: "") : nil,
+            openURL: store.operations.openURL).padding(.horizontal, 8).padding(.bottom, 5)
+        }
+      }
+    }
+  }
+}
 struct InboxView: View {
   @ObservedObject var store: AppStore
   @ObservedObject var scrollPosition: NativeScrollPosition
@@ -81,15 +110,32 @@ struct InboxView: View {
                   VStack(spacing: 5) {
                     if !account.unreadError.isEmpty {
                       ConnectionNoticeView(title: store.inbox.unreadStatusMessage(account),
-                        message: "연결 상태를 확인한 뒤 미읽음 알림을 다시 확인해 주세요.", detail: account.unreadError) {
+                        message: store.inbox.unreadStatusDetail(account), detail: account.unreadError) {
                         ConnectionRetryButton(title: "미읽음 다시 확인",
-                          isRetrying: account.loadingUnread || store.isRetrying(account),
+                          isRetrying: store.isRetrying(account),
                           isEnabled: store.inbox.canRetryUnread(account)) {
                           Task { await store.retryAccount(account) }
                         }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
                       }
                     } else {
-                      Text(store.inbox.unreadStatusMessage(account)).font(.system(size: 10)).foregroundColor(AppTheme.muted)
+                      HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "text.bubble").font(.system(size: 15, weight: .medium))
+                          .foregroundColor(AppTheme.muted).frame(width: 32, height: 32)
+                          .background(AppTheme.brandSoft).cornerRadius(8).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 8) {
+                          Text(store.inbox.unreadStatusMessage(account))
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(AppTheme.text)
+                          Text(store.inbox.unreadStatusDetail(account))
+                            .font(.system(size: 10)).foregroundColor(AppTheme.muted).lineSpacing(3)
+                          ConnectionRetryButton(title: "미읽음 다시 확인",
+                            isRetrying: store.isRetrying(account),
+                            isEnabled: store.inbox.canRetryUnread(account)) {
+                            Task { await store.retryAccount(account) }
+                          }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                      }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppTheme.surfaceLight).cornerRadius(8)
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.line, lineWidth: 1))
                     }
                   }.frame(maxWidth: .infinity).padding(12)
                 }

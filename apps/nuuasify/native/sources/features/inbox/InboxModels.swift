@@ -1,6 +1,6 @@
 import Foundation
 
-enum InboxPresentationStatus { case loading, welcome, ready, error, empty }
+enum InboxPresentationStatus { case loading, checking, welcome, ready, error, empty }
 struct InboxNotification: Identifiable {
   let raw: JSONValue
   var id: String { accountID + ":" + raw["id"].string }
@@ -50,4 +50,13 @@ struct InboxNotification: Identifiable {
     parts.query = nil
     return parts.string ?? url
   }
+}
+
+struct FailedReadRecovery {
+  let sequence: Int
+  let accountGeneration: Int
+  let items: [InboxNotification]
+  let isRead: Bool
+  let message: String
+  var retryTitle: String { isRead ? "읽음 처리 다시 시도" : "미읽음 복원 다시 시도" }
 }
