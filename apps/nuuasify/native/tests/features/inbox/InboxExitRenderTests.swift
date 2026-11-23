@@ -30,6 +30,10 @@ import SwiftUI
   guard object.responds(to: selector) else { return "" }
   return object.perform(selector)?.takeUnretainedValue() as? String ?? ""
 }
+@MainActor private func accessibilityText(_ object: NSObject) -> String {
+  let name = label(object)
+  return name.isEmpty ? accessibilityValue(object) : name
+}
 @MainActor private func isEnabled(_ object: NSObject) -> Bool {
   let selector = NSSelectorFromString("isAccessibilityEnabled")
   guard object.responds(to: selector) else { return false }
@@ -69,6 +73,10 @@ import SwiftUI
     return try await withCheckedThrowingContinuation { completions.append($0) }
   }
   func finish() { completions.removeFirst().resume(returning: .null) }
+  func fail() {
+    completions.removeFirst().resume(throwing: NSError(domain: "synthetic", code: 500,
+      userInfo: [NSLocalizedDescriptionKey: "Atlassian 서비스에 일시적인 오류가 발생했어요."]))
+  }
   func open(_ arguments: [JSONValue]) { opens.append(arguments) }
 }
 @main struct InboxExitRenderTests {
@@ -95,6 +103,58 @@ import SwiftUI
         "name": .string("합성 계정"), "lastSyncAt": .string("2026-11-03T01:00:00Z")])]),
       "notifications": .array(notifications), "settings": .object([:]), "online": .bool(true),
     ])
+    do {
+      let manualReads = Reads()
+      let manualStore = AppStore(request: { method, arguments in
+        if method == "read" { return try await manualReads.request(arguments) }
+        return .null
+      }, openURL: { _, _ in })
+      manualStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      let manualWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      manualWindow.isReleasedWhenClosed = false
+      let manualHost = NSHostingView(rootView: RootView(store: manualStore).frame(width: 500, height: 500))
+      manualWindow.contentView = manualHost
+      manualWindow.orderBack(nil)
+      defer { manualWindow.contentView = nil; manualWindow.close() }
+      let failedTask = Task { await manualStore.inbox.markRead([manualStore.inbox.notifications[0]], read: true) }
+      pump(0.1)
+      manualReads.fail()
+      pump(0.2)
+      func manualRetry() -> NSObject? {
+        descendants(manualHost).first { object in
+          let selector = NSSelectorFromString("accessibilityIdentifier")
+          return object.responds(to: selector)
+            && object.perform(selector)?.takeUnretainedValue() as? String == "inbox-read-retry"
+        }
+      }
+      capture(manualHost, name: "manual-read-retry")
+      expect(manualRetry().map(isEnabled) == true
+        && manualRetry().map(label) == "읽음 처리 다시 시도",
+        "a final read failure exposes its own named manual recovery action")
+      _ = press(manualRetry()!)
+      _ = press(manualRetry()!)
+      pump(0.1)
+      expect(manualReads.calls.count == 2 && manualRetry().map { !isEnabled($0) } == true,
+        "two manual recovery presses dispatch one failed read and expose disabled busy semantics")
+      expect(manualReads.calls.last?["ids"].array == [.string("1")]
+        && manualReads.calls.last?["read"] == .bool(true),
+        "manual recovery sends only the failed original notification and read intent")
+      manualReads.fail()
+      pump(0.2)
+      expect(manualRetry().map(isEnabled) == true && !manualStore.inbox.notifications[0].isRead,
+        "a second final failure restores the unread row and leaves manual recovery available")
+      _ = press(manualRetry()!)
+      pump(0.1)
+      expect(manualReads.calls.count == 3, "a later explicit recovery can start after another final failure")
+      manualReads.finish()
+      pump(0.2)
+      expect(manualRetry() == nil && manualStore.operations.error.isEmpty
+        && manualStore.inbox.notifications[0].isRead,
+        "a successful manual retry removes its notice without a duplicate request")
+      failedTask.cancel()
+      print("manual read retry render regressions: ok")
+    }
     let reads = Reads()
     let retries = Reads()
     let store = AppStore(request: { method, arguments in
@@ -128,6 +188,7 @@ import SwiftUI
     pending["notifications"] = .array([])
     var pendingAccount = fixture["accounts"].array[0].object
     pendingAccount["lastSyncAt"] = .null
+    pendingAccount["syncing"] = .bool(true)
     pending["accounts"] = .array([.object(pendingAccount)])
     store.receive(frame: .object(["event": .string("changed"), "value": .object(pending)]))
     pump(0.4)
@@ -163,6 +224,9 @@ import SwiftUI
     catchupAccount["hasOlder"] = .bool(true)
     catchupAccount["unreadComplete"] = .bool(false)
     catchupAccount["loadingUnread"] = .bool(true)
+    catchupAccount["unreadScanComplete"] = .bool(true)
+    catchupAccount["unreadPendingComments"] = .number(4)
+    catchupAccount["unreadFailedComments"] = .number(0)
     catchup["accounts"] = .array([.object(catchupAccount)])
     store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
     pump(0.3)
@@ -174,24 +238,93 @@ import SwiftUI
       }
     }
     capture(host, name: "unread-checking")
-    expect(modeButtons().allSatisfy(isEnabled), "exhaustive unread catchup does not disable loaded view selectors")
-    expect(control(identifier: "inbox-older-account") == nil,
-      "actual unread catchup has no manual history button")
-    catchupAccount["loadingUnread"] = .bool(false)
-    catchupAccount["unreadError"] = .string("합성 미읽음 조회 오류")
-    catchup["accounts"] = .array([.object(catchupAccount)])
-    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
-    pump(0.2)
-    let unreadRetry = control(identifier: "inbox-unread-retry-account")
-    capture(host, name: "unread-failed")
-    expect(unreadRetry != nil && isEnabled(unreadRetry!),
-      "actual failed incomplete unread exposes an enabled retry")
-    catchupAccount["loadingUnread"] = .bool(true)
-    catchup["accounts"] = .array([.object(catchupAccount)])
-    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
-    pump(0.1)
-    expect(control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
-      "an active unread retry exposes disabled semantics")
+    do {
+      let badgeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      badgeWindow.isReleasedWhenClosed = false
+      let badgeHost = NSHostingView(rootView: RootView(store: store).frame(width: 500, height: 500))
+      badgeWindow.contentView = badgeHost
+      badgeWindow.orderBack(nil)
+      defer { badgeWindow.contentView = nil; badgeWindow.close() }
+      pump(0.1)
+      capture(badgeHost, name: "unread-checking-header")
+      expect(!descendants(host).contains { accessibilityText($0) == "알림을 가져오고 있어요." },
+        "a loaded comment backlog has no initial inbox skeleton")
+      expect(descendants(host).contains { accessibilityText($0).contains("댓글 4개") },
+        "actual checking status explains the remaining policy checks without an invented percentage")
+      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 중, 현재 불러온 알림 0개" },
+        "an incomplete zero count is announced as checking instead of exact unread zero")
+      store.operations.error = "Atlassian 서비스에 일시적인 오류가 발생했어요."
+      pump(0.1)
+      capture(badgeHost, name: "unread-service-error")
+      expect(!descendants(host).contains { accessibilityText($0) == "알림을 가져오고 있어요." }
+        && control(identifier: "inbox-unread-retry-account").map(isEnabled) == true,
+        "a global service error preserves recovery without a stale loading skeleton")
+      store.operations.error = ""
+      pump(0.1)
+      let checkingRetry = control(identifier: "inbox-unread-retry-account")
+      expect(checkingRetry != nil && isEnabled(checkingRetry!),
+        "an error-free incomplete backlog exposes recovery even when loadingUnread is true")
+      _ = press(checkingRetry!)
+      _ = press(checkingRetry!)
+      pump(0.1)
+      expect(retries.calls.count == 1
+        && control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
+        "two actual recovery presses dispatch one keyed request and expose disabled busy semantics")
+      retries.finish()
+      pump(0.1)
+      catchupAccount["syncing"] = .bool(true)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.1)
+      expect(control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
+        "an actual account sync disables checking recovery")
+      catchupAccount["syncing"] = .bool(false)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      catchup["notifications"] = .array([notifications[0]])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.2)
+      capture(badgeHost, name: "unread-checking-partial")
+      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 중, 현재 불러온 알림 1개" }
+        && descendants(host).contains { accessibilityText($0).contains("합성 알림 1") },
+        "verified partial rows render immediately with an incomplete loaded count")
+      catchup["notifications"] = .array([])
+      catchupAccount["unreadComplete"] = .bool(true)
+      catchupAccount["loadingUnread"] = .bool(false)
+      catchupAccount["unreadPendingComments"] = .number(0)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.3)
+      capture(badgeHost, name: "unread-complete")
+      expect(control(identifier: "inbox-unread-retry-account") == nil
+        && descendants(host).contains { accessibilityText($0) == "모두 확인했어요" }
+        && descendants(badgeHost).contains { accessibilityText($0) == "읽지 않은 알림 0개" },
+        "a completed frame removes checking and restores the exact empty count")
+      catchupAccount["unreadComplete"] = .bool(false)
+      catchupAccount["unreadPendingComments"] = .number(4)
+      catchupAccount["unreadFailedComments"] = .number(2)
+      expect(modeButtons().allSatisfy(isEnabled), "exhaustive unread catchup does not disable loaded view selectors")
+      expect(control(identifier: "inbox-older-account") == nil,
+        "actual unread catchup has no manual history button")
+      catchupAccount["loadingUnread"] = .bool(false)
+      catchupAccount["unreadError"] = .string("합성 미읽음 조회 오류")
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.2)
+      let unreadRetry = control(identifier: "inbox-unread-retry-account")
+      capture(host, name: "unread-failed")
+      expect(unreadRetry != nil && isEnabled(unreadRetry!),
+        "actual failed incomplete unread exposes an enabled retry")
+      catchupAccount["loadingUnread"] = .bool(true)
+      catchupAccount["syncing"] = .bool(true)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.1)
+      expect(control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
+        "an active account retry exposes disabled semantics")
+      print("unread loading render regressions: ok")
+      retries.calls.removeAll()
+    }
     store.inbox.setInboxMode(false)
     host.needsLayout = true
     host.layoutSubtreeIfNeeded()

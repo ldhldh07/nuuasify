@@ -27,7 +27,8 @@ public struct RootView: View {
               icon: "wifi.slash") { EmptyView() }
               .padding(.horizontal, 12).padding(.vertical, 8)
           }
-          if !store.operations.error.isEmpty {
+          ReadFailureNotice(store: store)
+          if !store.operations.error.isEmpty && store.operations.error != store.inbox.failedReadRecovery?.message {
             VStack(alignment: .leading, spacing: 5) {
               HStack(spacing: 0) {
                 NoticeView(text: store.operations.error, isError: true)
@@ -121,9 +122,9 @@ public struct RootView: View {
         if store.inbox.isInitialInboxLoading {
           SkeletonBlock().frame(width: 22, height: 14).accessibilityLabel("알림을 가져오고 있어요")
         } else {
-          Text("\(store.inbox.unreadCount)").font(.system(size: 10, weight: .semibold))
+          Text(store.inbox.unreadCountLabel).font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 5).padding(.vertical, 2).background(AppTheme.brandSoft).cornerRadius(4)
-            .accessibilityLabel("읽지 않은 알림 \(store.inbox.unreadCount)개")
+            .accessibilityLabel(store.inbox.unreadCountAccessibilityLabel)
         }
       }
       if store.session.isDemo {

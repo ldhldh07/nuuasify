@@ -27,6 +27,14 @@ const COMMENT_FIELDS: [&str; 4] = [
 ];
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+#[cfg(test)]
+type ReadRetryWait = Arc<dyn Fn(Duration) + Send + Sync>;
+
+fn transient_read_retry_delay(cause: &ProviderError) -> Option<Duration> {
+    (matches!(cause.status, Some(500 | 502 | 503 | 504))
+        && cause.retry_after_ms.is_none_or(|delay| delay == 0))
+    .then_some(Duration::from_secs(1))
+}
 
 #[derive(Default, Clone)]
 struct RequestState {
@@ -171,6 +179,8 @@ pub struct NativeService {
     stopped: AtomicBool,
     poll_generation: AtomicU64,
     wake: (Mutex<()>, Condvar),
+    #[cfg(test)]
+    read_retry_wait: Mutex<Option<ReadRetryWait>>,
 }
 
 impl NativeService {
@@ -210,6 +220,8 @@ impl NativeService {
             stopped: AtomicBool::new(false),
             poll_generation: AtomicU64::new(0),
             wake: (Mutex::new(()), Condvar::new()),
+            #[cfg(test)]
+            read_retry_wait: Mutex::new(None),
         })
     }
     pub(crate) fn store_accounts(&self) -> Vec<Value> {
@@ -1254,6 +1266,22 @@ impl NativeService {
         drop(guard);
         self.snapshot()
     }
+    fn wait_before_read_retry(&self, delay: Duration) {
+        #[cfg(test)]
+        {
+            let wait = self.read_retry_wait.lock().unwrap().clone();
+            if let Some(wait) = wait {
+                wait(delay);
+                return;
+            }
+        }
+        let guard = self.wake.0.lock().unwrap();
+        let _ = self
+            .wake
+            .1
+            .wait_timeout_while(guard, delay, |_| !self.stopped.load(Ordering::SeqCst))
+            .unwrap();
+    }
     fn mark_read(&self, input: &Value) -> Result<Value, String> {
         if !input.is_object() {
             return Err("읽음 요청을 확인해 주세요.".into());
@@ -1327,7 +1355,30 @@ impl NativeService {
             .cloned()
             .collect::<HashSetValue>()
             .0;
-        let result = self.providers.mark_read(&account, &unique, read);
+        let mut result = self.providers.mark_read(&account, &unique, read);
+        let retry_delay = result
+            .as_ref()
+            .err()
+            .filter(|_| account["provider"] == "atlassian")
+            .and_then(transient_read_retry_delay);
+        if let Some(delay) = retry_delay {
+            // Keep this mutation's optimistic state and ownership while the
+            // provider recovers, rather than making the user click it again.
+            self.wait_before_read_retry(delay);
+            let retry_active = !self.stopped.load(Ordering::SeqCst)
+                && self.online()
+                && self.active(id, generation)
+                && self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .notification_requests
+                    .get(id)
+                    .is_none_or(|request| !request.server_wait_active((self.now)()));
+            if retry_active {
+                result = self.providers.mark_read(&account, &unique, read);
+            }
+        }
         let server_wait = result.as_ref().err().is_some_and(|cause| {
             cause.status == Some(429) || cause.retry_after_ms.is_some_and(|delay| delay > 0)
         });
@@ -1362,7 +1413,11 @@ impl NativeService {
         };
         self.publish();
         if let Err(cause) = result {
-            if server_wait {
+            if server_wait
+                || self.stopped.load(Ordering::SeqCst)
+                || !self.online()
+                || !self.active(id, generation)
+            {
                 return Err(cause.message);
             }
             self.sync_account(id, 0);
@@ -2193,6 +2248,14 @@ mod tests {
         fn advance(&self, ms: u64) {
             self.clock.fetch_add(ms, Ordering::SeqCst);
         }
+        fn capture_read_retry_waits(&self) -> Arc<Mutex<Vec<Duration>>> {
+            let waits = Arc::new(Mutex::new(Vec::new()));
+            let captured = waits.clone();
+            *self.service.read_retry_wait.lock().unwrap() = Some(Arc::new(move |delay| {
+                captured.lock().unwrap().push(delay);
+            }));
+            waits
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -2677,6 +2740,356 @@ mod tests {
         assert_eq!(f.service.snapshot()["notifications"], json!([]));
         assert_eq!(f.service.snapshot()["accounts"], json!([]));
     }
+    #[test]
+    fn graphql_read_retry_after_header_prevents_fast_retry_and_preserves_deadline() {
+        let writes = Arc::new(AtomicU64::new(0));
+        let requests = writes.clone();
+        let providers = crate::providers::tests::response_provider(move |_, _, _, body, _, _| {
+            let body = body.unwrap();
+            let query = text(&body, "query");
+            let response = if query.contains("NuuasifyRead") {
+                requests.fetch_add(1, Ordering::SeqCst);
+                return Ok(crate::providers::tests::http_response("200 OK", "Retry-After: 90\r\n", &json!({
+                    "errors":[{"message":"private-server-token","extensions":{"statusCode":500,"code":"INTERNAL_SERVER_ERROR"}}]
+                }).to_string()));
+            } else if query.contains("NuuasifyMe") {
+                json!({"data":{"me":{"user":{"accountId":"self","name":"합성 사용자"}},"tenantContexts":[{"cloudId":"cloud","hostName":"nuuainc.atlassian.net"}]}})
+            } else {
+                assert!(query.contains("NuuasifyNotifications"));
+                json!({"data":{"notifications":{"notificationFeed":{"nodes":[{"headNotification":{
+                    "notificationId":"one","readState":"UNREAD","content":{"type":"updated","message":"합성 변경","entity":{"url":"https://nuuainc.atlassian.net/browse/DEMO-1"}}
+                }}],"pageInfo":{"hasNextPage":false}}}}})
+            };
+            Ok(crate::providers::tests::http_response(
+                "200 OK",
+                "",
+                &response.to_string(),
+            ))
+        });
+        let f = Fixture::with_provider(|request| default_response(&request), Some(providers));
+        let id = f.account("atlassian");
+        let waits = f.capture_read_retry_waits();
+        f.service.refresh(0);
+        let error = f
+            .service
+            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+            .unwrap_err();
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!(waits.lock().unwrap().is_empty());
+        assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+        assert!(f.service.retry_account(&id).is_err());
+        assert!(!error.contains("private"));
+        f.clock.store(90_999, Ordering::SeqCst);
+        assert!(f
+            .service
+            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+            .is_err());
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn transient_read_failure_recovers_without_publishing_a_rollback() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let writes = calls.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "markRead" {
+                let mut writes = writes.lock().unwrap();
+                writes.push(json!({"ids":request["ids"],"read":request["read"]}));
+                if writes.len() == 1 {
+                    return error("temporary server error", Some(500), None);
+                }
+            }
+            default_response(&request)
+        });
+        let id = f.account("atlassian");
+        let waits = f.capture_read_retry_waits();
+        f.service.refresh(0);
+        f.events.lock().unwrap().clear();
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+            .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![
+                json!({"ids":["one"],"read":true}),
+                json!({"ids":["one"],"read":true}),
+            ]
+        );
+        assert_eq!(*waits.lock().unwrap(), vec![Duration::from_secs(1)]);
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
+        assert!(f
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == "changed")
+            .all(|(_, snapshot)| snapshot["notifications"][0]["read"] == true));
+    }
+
+    #[test]
+    fn transient_read_failure_retries_once_then_rolls_back() {
+        for status in [500, 502, 503, 504] {
+            let writes = Arc::new(AtomicU64::new(0));
+            let calls = writes.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "markRead" {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    return error("temporary server error", Some(status), None);
+                }
+                default_response(&request)
+            });
+            let id = f.account("atlassian");
+            let waits = f.capture_read_retry_waits();
+            f.service.refresh(0);
+            let result = f
+                .service
+                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}));
+            assert_eq!(result.unwrap_err(), "temporary server error");
+            assert_eq!(writes.load(Ordering::SeqCst), 2, "{status}");
+            assert_eq!(*waits.lock().unwrap(), vec![Duration::from_secs(1)]);
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+            assert!(!f.service.state.lock().unwrap().mutations.contains(&id));
+        }
+    }
+
+    #[test]
+    fn read_retry_excludes_non_transient_and_server_directed_failures() {
+        for (status, retry_after) in [
+            (Some(400), None),
+            (Some(401), None),
+            (Some(403), None),
+            (Some(429), None),
+            (Some(501), None),
+            (None, None),
+            (Some(500), Some(90_000)),
+            (Some(503), Some(90_000)),
+        ] {
+            let writes = Arc::new(AtomicU64::new(0));
+            let calls = writes.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "markRead" {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    return error("request rejected", status, retry_after);
+                }
+                default_response(&request)
+            });
+            let id = f.account("atlassian");
+            let waits = f.capture_read_retry_waits();
+            f.service.refresh(0);
+            assert!(f
+                .service
+                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+                .is_err());
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                1,
+                "{status:?} {retry_after:?}"
+            );
+            assert!(waits.lock().unwrap().is_empty());
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+            if status == Some(429) || retry_after.is_some() {
+                assert!(f.service.retry_account(&id).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn gitlab_read_failure_does_not_use_the_atlassian_retry_policy() {
+        let writes = Arc::new(AtomicU64::new(0));
+        let calls = writes.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "markRead" {
+                calls.fetch_add(1, Ordering::SeqCst);
+                return error("partial todo update failed", Some(500), None);
+            }
+            default_response(&request)
+        });
+        let id = f.account("gitlab");
+        let waits = f.capture_read_retry_waits();
+        f.service.refresh(0);
+        assert!(f
+            .service
+            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+            .is_err());
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!(waits.lock().unwrap().is_empty());
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+    }
+
+    #[test]
+    fn read_retry_wait_retains_mutation_ownership_and_respects_invalidation() {
+        for invalidation in ["none", "stop", "offline", "removed", "server-wait"] {
+            let writes = Arc::new(AtomicU64::new(0));
+            let calls = writes.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "markRead" && calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return error("temporary server error", Some(500), None);
+                }
+                default_response(&request)
+            });
+            let id = f.account("atlassian");
+            f.service.refresh(0);
+            let gate = Arc::new(Gate::default());
+            let incoming = gate.clone();
+            let _release = BacklogGateRelease(gate.clone());
+            *f.service.read_retry_wait.lock().unwrap() = Some(Arc::new(move |delay| {
+                assert_eq!(delay, Duration::from_secs(1));
+                incoming.enter();
+            }));
+            let service = f.service.clone();
+            let read_id = id.clone();
+            let task = thread::spawn(move || {
+                service.mark_read(&json!({"accountId":read_id,"ids":["one"],"read":true}))
+            });
+            gate.wait(1);
+            assert!(f.service.state.lock().unwrap().mutations.contains(&id));
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
+            assert!(f
+                .service
+                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
+                .is_err());
+            match invalidation {
+                "stop" => f.service.stop(),
+                "offline" => f.service.set_online(false, false),
+                "removed" => {
+                    f.service.remove_account(&id).unwrap();
+                }
+                "server-wait" => {
+                    f.service
+                        .state
+                        .lock()
+                        .unwrap()
+                        .notification_requests
+                        .entry(id.clone())
+                        .or_default()
+                        .fail(
+                            (f.service.now)(),
+                            &ProviderError {
+                                message: "server wait".into(),
+                                status: Some(429),
+                                retry_after_ms: Some(90_000),
+                            },
+                        );
+                }
+                _ => {}
+            }
+            gate.release();
+            assert_eq!(
+                task.join().unwrap().is_ok(),
+                invalidation == "none",
+                "{invalidation}"
+            );
+            assert_eq!(
+                writes.load(Ordering::SeqCst),
+                if invalidation == "none" { 2 } else { 1 },
+                "{invalidation}"
+            );
+            assert!(!f.service.state.lock().unwrap().mutations.contains(&id));
+        }
+    }
+
+    #[test]
+    fn account_retry_joins_an_active_feed_flight_without_another_request() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let calls = Arc::new(AtomicU64::new(0));
+        let requested = calls.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "notifications" {
+                requested.fetch_add(1, Ordering::SeqCst);
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        let _release = BacklogGateRelease(gate.clone());
+        let id = f.account("gitlab");
+        let first = f.service.clone();
+        let refresh = thread::spawn(move || first.refresh(0));
+        gate.wait(1);
+        let flight = f.service.state.lock().unwrap().notification_flights[&id].clone();
+        let second = f.service.clone();
+        let retry = thread::spawn(move || second.retry_account(&id));
+        // Map, refresh owner and this test hold three references; the fourth
+        // proves retry joined the blocked flight before it is released.
+        wait_for_comment_backlog(|| Arc::strong_count(&flight) == 4);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        gate.release();
+        refresh.join().unwrap();
+        let snapshot = retry.join().unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot["accounts"][0]["syncing"], false);
+        assert!(!snapshot.to_string().contains("synthetic-private-token"));
+    }
+
+    #[test]
+    fn account_retry_during_comment_backlog_reuses_the_active_detail_owner() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let (f, trace, id) = detail_fixture(move |comment| {
+            if comment == 17 {
+                incoming.enter();
+            }
+            plain_comment(comment)
+        });
+        let _release = BacklogGateRelease(gate.clone());
+        trace.comments(40);
+        f.service.running.store(true, Ordering::SeqCst);
+        f.service.schedule_poll();
+        gate.wait(1);
+        assert_eq!(f.service.snapshot()["accounts"][0]["loadingUnread"], true);
+        let snapshot = f.service.retry_account(&id).unwrap();
+        assert_eq!(snapshot["accounts"][0]["unreadComplete"], false);
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 17);
+        assert_eq!(gate.state.lock().unwrap().0, 1);
+        assert_eq!(f.service.state.lock().unwrap().scheduled_comments.len(), 1);
+        gate.release();
+        wait_for_comment_backlog(|| {
+            f.service.snapshot()["accounts"][0]["unreadComplete"] == true
+                && f.service
+                    .state
+                    .lock()
+                    .unwrap()
+                    .scheduled_comments
+                    .is_empty()
+        });
+        assert_eq!(trace.body_calls.load(Ordering::SeqCst), 40);
+        assert_eq!(trace.feed_calls.load(Ordering::SeqCst), 2);
+        assert!(arrivals(&f).is_empty());
+    }
+
+    #[test]
+    fn account_retry_respects_explicit_feed_server_deadlines() {
+        for status in [429, 503, 403] {
+            let calls = Arc::new(AtomicU64::new(0));
+            let requested = calls.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "notifications"
+                    && requested.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    return error("private server response", Some(status), Some(90_000));
+                }
+                default_response(&request)
+            });
+            let id = f.account("gitlab");
+            f.service.refresh(0);
+            for at in [1000, 90_999] {
+                f.clock.store(at, Ordering::SeqCst);
+                assert!(f
+                    .service
+                    .retry_account(&id)
+                    .unwrap_err()
+                    .contains("재시도 대기"));
+                assert_eq!(calls.load(Ordering::SeqCst), 1, "status {status}");
+            }
+            f.clock.store(91_000, Ordering::SeqCst);
+            f.service.retry_account(&id).unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "status {status}");
+            assert!(f.service.snapshot()["accounts"][0]["nextRetryAt"].is_null());
+        }
+    }
+
     #[test]
     fn notification_backoff_retry_after_and_offline_are_account_scoped() {
         let limited = Arc::new(AtomicBool::new(true));

@@ -188,10 +188,22 @@ impl DetailCache {
 
 #[cfg(test)]
 type TestTransport = std::sync::Arc<
-    dyn Fn(&Value, &str, Method, Option<Value>, Option<&str>, u64) -> Result<Value, ProviderError>
+    dyn Fn(
+            &Value,
+            &str,
+            Method,
+            Option<Value>,
+            Option<&str>,
+            u64,
+        ) -> Result<ProviderResponse, ProviderError>
         + Send
         + Sync,
 >;
+#[derive(Debug)]
+struct ProviderResponse {
+    value: Value,
+    retry_after_ms: Option<u64>,
+}
 pub struct Providers {
     client: Client,
     fixture_endpoint: Option<String>,
@@ -207,16 +219,15 @@ pub struct Providers {
     test_clock: Option<std::sync::Arc<dyn Fn() -> u64 + Send + Sync>>,
 }
 fn graphql_error(errors: &[Value]) -> ProviderError {
-    let has_status = |matches_status: fn(u64) -> bool| {
-        errors.iter().any(|error| {
-            let status = error["extensions"]["statusCode"].as_u64().or_else(|| {
-                error["extensions"]["statusCode"]
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-            });
-            status.is_some_and(matches_status)
+    let status_code = |error: &Value| {
+        error["extensions"]["statusCode"].as_u64().or_else(|| {
+            error["extensions"]["statusCode"]
+                .as_str()
+                .and_then(|value| value.parse::<u64>().ok())
         })
     };
+    let has_status =
+        |matches_status: fn(u64) -> bool| errors.iter().filter_map(status_code).any(matches_status);
     let has_code = |codes: &[&str]| {
         errors.iter().any(|error| {
             ["code", "errorType", "classification"].iter().any(|key| {
@@ -249,9 +260,30 @@ fn graphql_error(errors: &[Value]) -> ProviderError {
     if has_status(|status| (500..=599).contains(&status))
         || has_code(&["INTERNAL_SERVER_ERROR", "SERVICE_UNAVAILABLE", "TIMEOUT"])
     {
-        return ProviderError::new(
+        let status = errors
+            .iter()
+            .filter_map(status_code)
+            .find(|status| (400..=499).contains(status))
+            .or_else(|| {
+                errors
+                    .iter()
+                    .filter_map(status_code)
+                    .find(|status| (500..=599).contains(status))
+            });
+        let status = status.unwrap_or_else(|| {
+            if has_code(&["SERVICE_UNAVAILABLE"]) {
+                503
+            } else if has_code(&["TIMEOUT"]) {
+                504
+            } else {
+                500
+            }
+        });
+        let mut error = ProviderError::new(
             "Atlassian 서비스에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요.",
         );
+        error.status = Some(status as u16);
+        return error;
     }
     ProviderError::new(
         "Atlassian 요청을 처리하지 못했어요. 다시 시도하고, 계속되면 연결 도움말을 확인해 주세요.",
@@ -354,6 +386,18 @@ impl Providers {
         base: Option<&str>,
         timeout: u64,
     ) -> Result<Value, ProviderError> {
+        self.request_with_metadata(account, path, method, body, base, timeout)
+            .map(|response| response.value)
+    }
+    fn request_with_metadata(
+        &self,
+        account: &Value,
+        path: &str,
+        method: Method,
+        body: Option<Value>,
+        base: Option<&str>,
+        timeout: u64,
+    ) -> Result<ProviderResponse, ProviderError> {
         #[cfg(test)]
         if let Some(fetch) = &self.transport {
             return fetch(account, path, method, body, base, timeout);
@@ -391,11 +435,17 @@ impl Providers {
             request = request.json(&body);
         }
         let response = request.send().map_err(|_| network())?;
-        decode_response(response)
+        decode_response_with_metadata(response, self.current_time())
     }
 }
 
 fn decode_response(response: reqwest::blocking::Response) -> Result<Value, ProviderError> {
+    decode_response_with_metadata(response, now()).map(|response| response.value)
+}
+fn decode_response_with_metadata(
+    response: reqwest::blocking::Response,
+    received_at: u64,
+) -> Result<ProviderResponse, ProviderError> {
     let status = response.status().as_u16();
     if (300..400).contains(&status) {
         return Err(ProviderError::new(
@@ -406,7 +456,7 @@ fn decode_response(response: reqwest::blocking::Response) -> Result<Value, Provi
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| retry_after_milliseconds(v, now()));
+        .and_then(|v| retry_after_milliseconds(v, received_at));
     let content_type = response
         .headers()
         .get("content-type")
@@ -417,7 +467,10 @@ fn decode_response(response: reqwest::blocking::Response) -> Result<Value, Provi
         return Err(http_error(status, &content_type, retry));
     }
     if status == 204 {
-        return Ok(Value::Null);
+        return Ok(ProviderResponse {
+            value: Value::Null,
+            retry_after_ms: retry,
+        });
     }
     if response.content_length().is_some_and(|n| n > BODY_LIMIT) {
         return Err(ProviderError::new("서버 응답이 너무 커서 읽을 수 없어요."));
@@ -430,7 +483,12 @@ fn decode_response(response: reqwest::blocking::Response) -> Result<Value, Provi
     if bytes.len() as u64 > BODY_LIMIT {
         return Err(ProviderError::new("서버 응답이 너무 커서 읽을 수 없어요."));
     }
-    serde_json::from_slice(&bytes).map_err(|_| ProviderError::new("서버 응답을 읽을 수 없어요."))
+    let value = serde_json::from_slice(&bytes)
+        .map_err(|_| ProviderError::new("서버 응답을 읽을 수 없어요."))?;
+    Ok(ProviderResponse {
+        value,
+        retry_after_ms: retry,
+    })
 }
 impl Providers {
     fn get(&self, account: &Value, path: &str) -> Result<Value, ProviderError> {
@@ -445,7 +503,7 @@ impl Providers {
         query: &str,
         variables: Value,
     ) -> Result<Value, ProviderError> {
-        let value = self.request(
+        let response = self.request_with_metadata(
             account,
             "/gateway/api/graphql",
             Method::POST,
@@ -453,11 +511,14 @@ impl Providers {
             None,
             15000,
         )?;
+        let value = response.value;
         if !array(&value["errors"]).is_empty() {
             if let Some(diagnostics) = &self.diagnostics {
                 diagnostics.record(&graphql_diagnostic(query, array(&value["errors"])));
             }
-            return Err(graphql_error(array(&value["errors"])));
+            let mut error = graphql_error(array(&value["errors"]));
+            error.retry_after_ms = response.retry_after_ms;
+            return Err(error);
         }
         if value["data"].is_null() {
             return Err(ProviderError::new("Atlassian 응답 형식이 예상과 달라요."));
@@ -1238,7 +1299,14 @@ pub(crate) mod tests {
             + 'static,
     ) -> Providers {
         let mut p = Providers::new().unwrap();
-        p.transport = Some(Arc::new(fetch));
+        p.transport = Some(Arc::new(
+            move |account, path, method, body, base, timeout| {
+                fetch(account, path, method, body, base, timeout).map(|value| ProviderResponse {
+                    value,
+                    retry_after_ms: None,
+                })
+            },
+        ));
         p
     }
     pub(super) fn jira() -> Value {
@@ -1247,7 +1315,35 @@ pub(crate) mod tests {
     pub(super) fn gitlab() -> Value {
         json!({"id":"g","provider":"gitlab","baseUrl":"https://git.example.com","token":"synthetic-secret","userId":"10"})
     }
-    fn http_response(status: &str, headers: &str, body: &str) -> reqwest::blocking::Response {
+    pub(crate) fn response_provider(
+        fetch: impl Fn(
+                &Value,
+                &str,
+                Method,
+                Option<Value>,
+                Option<&str>,
+                u64,
+            ) -> Result<reqwest::blocking::Response, ProviderError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> Providers {
+        let mut p = Providers::new().unwrap();
+        p.transport = Some(Arc::new(
+            move |account, path, method, body, base, timeout| {
+                decode_response_with_metadata(
+                    fetch(account, path, method, body, base, timeout)?,
+                    now(),
+                )
+            },
+        ));
+        p
+    }
+    pub(crate) fn http_response(
+        status: &str,
+        headers: &str,
+        body: &str,
+    ) -> reqwest::blocking::Response {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let response = format!(
@@ -1270,6 +1366,55 @@ pub(crate) mod tests {
         server.join().unwrap();
         response
     }
+    #[test]
+    fn successful_response_metadata_keeps_retry_after_dates_without_reclassifying_rest_json() {
+        let received_at = 784_111_777_000;
+        let value = json!({"errors":[{"extensions":{"statusCode":500}}],"restValue":"synthetic"});
+        let response = decode_response_with_metadata(
+            http_response(
+                "200 OK",
+                "Retry-After: Sun, 06 Nov 1994 08:51:07 GMT\r\n",
+                &value.to_string(),
+            ),
+            received_at,
+        )
+        .unwrap();
+        assert_eq!(response.value, value);
+        assert_eq!(response.retry_after_ms, Some(90_000));
+        let p = response_provider(move |_, _, _, _, _, _| {
+            Ok(http_response(
+                "200 OK",
+                "Retry-After: 90\r\n",
+                &value.to_string(),
+            ))
+        });
+        let body = p.get(&gitlab(), "/api/v4/todos").unwrap();
+        assert_eq!(body["restValue"], "synthetic");
+        assert_eq!(body["errors"][0]["extensions"]["statusCode"], 500);
+    }
+
+    #[test]
+    fn graphql_retry_after_metadata_preserves_error_diagnostics_and_rate_limits() {
+        let directory = std::env::temp_dir().join(format!(
+            "nuuasify-header-diagnostic-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let p = response_provider(|_, _, _, _, _, _| Ok(http_response("200 OK", "Retry-After: 90\r\n", &json!({
+            "errors":[{"message":"private-header-token","path":["notifications","markNotificationsByIdsAsRead"],"extensions":{"statusCode":429,"code":"RATE_LIMITED"}}]
+        }).to_string()))).with_diagnostics(directory.clone());
+        let error = p
+            .mark_read(&jira(), &[json!("private-id")], true)
+            .unwrap_err();
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.retry_after_ms, Some(90_000));
+        let diagnostic =
+            std::fs::read_to_string(directory.join("provider-diagnostics.log")).unwrap();
+        assert!(diagnostic.contains("NuuasifyRead"));
+        assert!(diagnostic.contains("RATE_LIMITED"));
+        assert!(!diagnostic.contains("private"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn errors_classify_json_and_wifi_denials_and_never_include_response_secrets() {
         let json_error = decode_response(http_response(
@@ -1395,6 +1540,38 @@ pub(crate) mod tests {
         );
         assert!(text(&calls[1], "query").contains("markNotificationsByIdsAsUnread"));
     }
+    #[test]
+    fn graphql_transient_errors_preserve_retry_status_without_private_text() {
+        for (extensions, expected_status) in [
+            (json!({"statusCode":500}), Some(500)),
+            (json!({"statusCode":"502"}), Some(502)),
+            (json!({"statusCode":503}), Some(503)),
+            (json!({"statusCode":504}), Some(504)),
+            (json!({"statusCode":501}), Some(501)),
+            (json!({"code":"INTERNAL_SERVER_ERROR"}), Some(500)),
+            (json!({"code":"SERVICE_UNAVAILABLE"}), Some(503)),
+            (json!({"code":"TIMEOUT"}), Some(504)),
+            (
+                json!({"statusCode":400,"code":"INTERNAL_SERVER_ERROR"}),
+                Some(400),
+            ),
+            (json!({"statusCode":500,"code":"FORBIDDEN"}), None),
+            (json!({"statusCode":500,"code":"RATE_LIMITED"}), Some(429)),
+        ] {
+            let metadata = extensions.clone();
+            let p = provider(move |_, _, _, _, _, _| {
+                Ok(json!({"errors":[{
+                    "message":"private-server-token", "extensions":metadata
+                }]}))
+            });
+            let error = p
+                .mark_read(&jira(), &[json!("synthetic-id")], true)
+                .unwrap_err();
+            assert_eq!(error.status, expected_status, "{extensions}");
+            assert!(!error.message.contains("private"));
+        }
+    }
+
     #[test]
     fn graphql_server_failure_does_not_blame_credentials() {
         let p = provider(|_, _, _, _, _, _| {

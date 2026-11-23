@@ -144,28 +144,36 @@ private actor ControlledReads {
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .welcome
       && presentation.inbox.connectionDotStatus == .neutral,
       "hydrated accountless inbox welcomes with neutral connection status")
-    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":null}]"#)
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":null,"syncing":true}]"#)
     expect(presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .loading
       && presentation.inbox.connectionDotStatus == .neutral,
       "connected account awaiting first sync remains loading and neutral")
-    showInbox(accounts: #"[{"id":"first","lastSyncAt":0}]"#)
+    showInbox(accounts: #"[{"id":"first","lastSyncAt":0,"syncing":true}]"#)
     expect(presentation.inbox.isInitialInboxLoading, "zero last-sync timestamp remains first-sync loading")
+    presentation.operations.error = "Atlassian 서비스에 일시적인 오류가 발생했어요."
+    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .error,
+      "a service error banner ends initial skeletons even before account flags catch up")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true}]"#)
+    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .error
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "a service error with an incomplete loaded feed exposes recovery rather than skeletons")
+    presentation.operations.error = ""
     showInbox(accounts: #"[{"id":"first","error":"합성 연결 오류"}]"#)
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .error
       && presentation.inbox.connectionDotStatus == .error,
       "failed first sync displays account error without an empty success state")
     showInbox(accounts: #"[{"id":"first"}]"#, online: false)
-    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .empty
+    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .error
       && presentation.inbox.connectionDotStatus == .error,
       "offline first sync does not wait indefinitely for a network result")
-    showInbox(accounts: #"[{"id":"first","lastSyncAt":1},{"id":"second"}]"#)
+    showInbox(accounts: #"[{"id":"first","lastSyncAt":1},{"id":"second","syncing":true}]"#)
     expect(presentation.inbox.isInitialInboxLoading && presentation.inbox.connectionDotStatus == .neutral,
       "every connected account must finish its initial sync before connected status")
     showInbox(accounts: #"[{"id":"first","lastSyncAt":1},{"id":"second","error":"오류"}]"#)
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .error
       && presentation.inbox.connectionDotStatus == .error,
       "other account errors terminate initial loading and take precedence over empty state")
-    showInbox(accounts: #"[{"id":"first"}]"#,
+    showInbox(accounts: #"[{"id":"first","syncing":true}]"#,
       notifications: #"[{"id":"available","accountId":"first","product":"jira","read":false}]"#)
     expect(presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .ready,
       "existing unread notifications remain visible while initial sync is pending")
@@ -174,8 +182,8 @@ private actor ControlledReads {
       && presentation.inbox.connectionDotStatus == .connected && !presentation.inbox.hasInboxFilters,
       "completed empty inbox has connected status and no active filter")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true}]"#)
-    expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .loading,
-      "an empty initial page cannot claim all checked while older unread is still being fetched")
+    expect(!presentation.inbox.isInitialInboxLoading && String(describing: presentation.inbox.inboxPresentationStatus) == "checking",
+      "an empty loaded feed checks older unread without an initial skeleton or false completion")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadError":"합성 조회 실패"}]"#)
     expect(presentation.inbox.inboxPresentationStatus == .error,
       "failed exhaustive unread lookup cannot display an empty success state")
@@ -187,6 +195,25 @@ private actor ControlledReads {
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true}]"#)
     expect(presentation.inbox.inboxPresentationStatus == .empty,
       "all checked is available after exhaustive unread lookup completes")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","unreadComplete":false,"syncing":false}]"#)
+    expect(!presentation.inbox.isInitialInboxLoading
+      && String(describing: presentation.inbox.inboxPresentationStatus) == "checking"
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "an idle first-feed account remains incomplete with recovery instead of an endless skeleton")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadScanComplete":true,"unreadPendingComments":4,"unreadFailedComments":0,"loadingUnread":true}]"#)
+    expect(String(describing: presentation.inbox.inboxPresentationStatus) == "checking"
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "a completed scan with pending policy checks is recoverable checking rather than completed or initial loading")
+    presentation.operations.busy.insert("retry-first")
+    expect(!presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "an actual keyed retry operation disables duplicate recovery")
+    presentation.operations.busy.remove("retry-first")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadScanComplete":true,"unreadPendingComments":4,"unreadFailedComments":0,"loadingUnread":true,"syncing":true}]"#)
+    expect(!presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "an active account sync disables duplicate recovery")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true}]"#)
+    expect(presentation.inbox.inboxPresentationStatus == .empty,
+      "a completed frame retires checking without a local timer")
     let legacyAccount = ConnectedAccount(raw: value(#"{"id":"legacy"}"#))
     expect(legacyAccount.unreadComplete && !legacyAccount.loadingUnread && legacyAccount.unreadError.isEmpty
       && legacyAccount.unreadUnavailableComments == 0,
@@ -225,10 +252,10 @@ private actor ControlledReads {
       && presentation.inbox.emptyStateTitle == "모두 확인했어요",
       "a diagnostic unavailable count alone does not change the completed empty state")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadUnavailableComments":1}]"#)
-    expect(presentation.inbox.inboxPresentationStatus == .loading
+    expect(String(describing: presentation.inbox.inboxPresentationStatus) == "checking"
       && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 알림 확인 중…"
-      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
-      "an unavailable comment does not mask ongoing unread lookup or enable duplicate retry")
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "backlog loading does not hide recovery while completion remains unknown")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadUnavailableComments":1,"unreadError":"합성 권한 오류"}]"#)
     expect(presentation.inbox.inboxPresentationStatus == .error
       && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인을 완료하지 못했어요.",
@@ -255,8 +282,8 @@ private actor ControlledReads {
       && presentation.inbox.canRetryUnread(incomplete),
       "incomplete unread failure has service-only status and an available retry")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadError":"합성 조회 실패"}]"#)
-    expect(!presentation.inbox.canRetryUnread(presentation.inbox.unreadAccounts[0]),
-      "an active exhaustive unread request disables duplicate retry")
+    expect(presentation.inbox.canRetryUnread(presentation.inbox.unreadAccounts[0]),
+      "loadingUnread alone does not prove an active request or disable recovery")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false}]"#, online: false)
     expect(presentation.inbox.inboxPresentationStatus == .error
       && !presentation.inbox.canRetryUnread(presentation.inbox.unreadAccounts[0]),
@@ -282,6 +309,7 @@ private actor ControlledReads {
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .empty
       && presentation.inbox.connectionDotStatus == .neutral,
       "demo has no network loading or connected indicator regardless of real hydration")
+    print("unread loading store regressions: ok")
     let requests = Requests()
     let store = AppStore(request: { try await requests.request($0, $1) }, openURL: { _, _ in })
     await store.start()
@@ -1377,6 +1405,113 @@ private actor ControlledReads {
     await delayedWork.finish(value("{\"accounts\":[{\"accountId\":\"removed\"}]}"))
     await refreshing.value
     expect(workStore.work.snapshot == currentWork, "late work request cannot overwrite newer work events")
+    // Recovery retains only failed batches and keeps the original mutation direction.
+    let recoveryReads = ControlledReads()
+    let recoveryStore = AppStore(request: { try await recoveryReads.request($0, $1) }, openURL: { _, _ in })
+    let recoveryFixture = value("""
+      {"online":true,"accounts":[{"id":"account","provider":"atlassian","lastSyncAt":1},{"id":"other","provider":"atlassian","lastSyncAt":1}],"notifications":[{"id":42,"accountId":"account","product":"jira","read":false},{"id":43,"accountId":"other","product":"jira","read":false}]}
+      """)
+    recoveryStore.receive(frame: .object(["event": .string("changed"), "value": recoveryFixture]))
+    let mixedRead = Task { await recoveryStore.inbox.markRead(recoveryStore.inbox.notifications, read: true) }
+    while !(await recoveryReads.waiting) { await Task.yield() }
+    let failedAccount = (await recoveryReads.calls)[0][0]["accountId"].string
+    await recoveryReads.fail()
+    while !(await recoveryReads.waiting) { await Task.yield() }
+    await recoveryReads.finish()
+    await mixedRead.value
+    expect(recoveryStore.inbox.failedReadRecovery?.items.count == 1
+      && recoveryStore.inbox.failedReadRecovery?.items.first?.accountID == failedAccount,
+      "only the failed account batch remains recoverable after a partial success")
+    expect(recoveryStore.inbox.failedReadRecovery?.retryTitle == "읽음 처리 다시 시도"
+      && recoveryStore.inbox.notifications.contains { $0.accountID == failedAccount && !$0.isRead },
+      "failed read restores its row and exposes an explicitly owned read recovery")
+    let retryRead = Task { await recoveryStore.inbox.retryFailedRead() }
+    while !(await recoveryReads.waiting) { await Task.yield() }
+    await recoveryStore.inbox.retryFailedRead()
+    let recoveryCalls = await recoveryReads.calls
+    expect(recoveryCalls.count == 3 && recoveryCalls.last?[0]["accountId"].string == failedAccount
+      && recoveryCalls.last?[0]["read"].bool == true,
+      "manual retry sends the failed batch once and excludes successful batches")
+    await recoveryReads.fail()
+    await retryRead.value
+    expect(recoveryStore.inbox.failedReadRecovery != nil && !recoveryStore.inbox.isRetryingFailedRead,
+      "final manual failure keeps a usable recovery and ends its busy lifetime")
+    let successRetry = Task { await recoveryStore.inbox.retryFailedRead() }
+    while !(await recoveryReads.waiting) { await Task.yield() }
+    await recoveryReads.finish()
+    await successRetry.value
+    expect(recoveryStore.inbox.failedReadRecovery == nil && recoveryStore.operations.error.isEmpty,
+      "successful manual read removes its owned notice and error")
+
+    let staleReads = ControlledReads()
+    let staleStore = AppStore(request: { try await staleReads.request($0, $1) }, openURL: { _, _ in })
+    staleStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    let failingRead = Task { await staleStore.inbox.markRead(staleStore.inbox.notifications, read: true) }
+    while !(await staleReads.waiting) { await Task.yield() }
+    await staleReads.fail(); await failingRead.value
+    let newerUnread = Task { await staleStore.inbox.markRead(staleStore.inbox.notifications, read: false) }
+    while !(await staleReads.waiting) { await Task.yield() }
+    expect(staleStore.inbox.failedReadRecovery == nil, "a newer user intent invalidates the old read recovery immediately")
+    await staleReads.fail(); await newerUnread.value
+    expect(staleStore.inbox.failedReadRecovery?.retryTitle == "미읽음 복원 다시 시도",
+      "unread restoration recovery preserves the opposite user intent")
+    staleStore.inbox.dismissFailedRead()
+    expect(staleStore.inbox.failedReadRecovery == nil && !staleStore.inbox.notifications[0].isRead,
+      "dismissing the failure only clears its notice and does not mark the notification read")
+    let generationFailure = Task { await staleStore.inbox.markRead(staleStore.inbox.notifications, read: true) }
+    while !(await staleReads.waiting) { await Task.yield() }
+    await staleReads.fail(); await generationFailure.value
+    staleStore.receive(frame: .object(["event": .string("changed"), "value": value("{\"accounts\":[],\"notifications\":[],\"online\":true}")]))
+    let callsBeforeStaleRetry = await staleReads.calls.count
+    await staleStore.inbox.retryFailedRead()
+    let callsAfterStaleRetry = await staleReads.calls.count
+    expect(staleStore.inbox.failedReadRecovery == nil && callsAfterStaleRetry == callsBeforeStaleRetry,
+      "account generation change discards failed targets without issuing a stale request")
+    for resolved in [false, true] {
+      let validationReads = ControlledReads()
+      let validationStore = AppStore(request: { try await validationReads.request($0, $1) }, openURL: { _, _ in })
+      validationStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      let original = Task { await validationStore.inbox.markRead(validationStore.inbox.notifications, read: true) }
+      while !(await validationReads.waiting) { await Task.yield() }
+      await validationReads.fail(); await original.value
+      var offline = fixture.object
+      offline["online"] = .bool(false)
+      validationStore.receive(frame: .object(["event": .string("changed"), "value": .object(offline)]))
+      await validationStore.inbox.retryFailedRead()
+      let offlineCalls = await validationReads.calls.count
+      expect(offlineCalls == 1 && validationStore.inbox.failedReadRecovery != nil,
+        "offline recovery stays available without sending requests")
+      var refreshed = fixture.object
+      if resolved {
+        var item = fixture["notifications"].array[0].object
+        item["read"] = .bool(true)
+        refreshed["notifications"] = .array([.object(item)])
+      } else { refreshed["notifications"] = .array([]) }
+      validationStore.receive(frame: .object(["event": .string("changed"), "value": .object(refreshed)]))
+      await validationStore.inbox.retryFailedRead()
+      let validatedCalls = await validationReads.calls.count
+      expect(validatedCalls == 1 && validationStore.inbox.failedReadRecovery == nil,
+        "missing or already resolved authoritative targets cannot replay a stale read")
+    }
+    let repeatedReads = ControlledReads()
+    let repeatedStore = AppStore(request: { try await repeatedReads.request($0, $1) }, openURL: { _, _ in })
+    repeatedStore.receive(frame: .object(["event": .string("changed"), "value": recoveryFixture]))
+    let twoFailures = Task { await repeatedStore.inbox.markRead(repeatedStore.inbox.notifications, read: true) }
+    for _ in 0..<2 {
+      while !(await repeatedReads.waiting) { await Task.yield() }
+      await repeatedReads.fail()
+    }
+    await twoFailures.value
+    expect(repeatedStore.inbox.failedReadRecovery?.items.count == 2,
+      "one intent retains both failed account batches")
+    let mixedRetry = Task { await repeatedStore.inbox.retryFailedRead() }
+    while !(await repeatedReads.waiting) { await Task.yield() }
+    await repeatedReads.finish()
+    while !(await repeatedReads.waiting) { await Task.yield() }
+    await repeatedReads.fail(); await mixedRetry.value
+    expect(repeatedStore.inbox.failedReadRecovery?.items.count == 1,
+      "retry success then failure retains one failed target without duplicate recovery entries")
+    print("manual read retry store regressions: ok")
     let roundtrip = try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(fixture))
     expect(
       roundtrip == fixture && (try! JSONValue(any: fixture.foundationValue)) == fixture,

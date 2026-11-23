@@ -14,6 +14,8 @@ import SwiftUI
   @Published var selectedProducts: Set<String> = []
   @Published var accountFilter = "all"
   private var readQueue: Task<Void, Never>?
+  @Published private(set) var failedReadRecovery: FailedReadRecovery?
+  @Published private(set) var isRetryingFailedRead = false
   private var readSequence = 0
   private var activeReadSequences: Set<Int> = []
   @Published private(set) var isMarkingAllRead = false
@@ -48,8 +50,21 @@ import SwiftUI
     session.displayedSnapshot["notifications"].array.map(InboxNotification.init)
   }
   var unreadCount: Int { notifications.filter { !$0.isRead }.count }
+  var isUnreadCountComplete: Bool {
+    isDemo || accounts.allSatisfy { hasSynced($0) && $0.unreadComplete }
+  }
+  var unreadCountLabel: String {
+    isUnreadCountComplete ? "\(unreadCount)" : unreadCount == 0 ? "…" : "\(unreadCount)+"
+  }
+  var unreadCountAccessibilityLabel: String {
+    guard !isUnreadCountComplete else { return "읽지 않은 알림 \(unreadCount)개" }
+    let status = !online || !operations.error.isEmpty
+      || accounts.contains { !$0.error.isEmpty || !$0.unreadError.isEmpty } ? "미읽음 확인 미완료" : "미읽음 확인 중"
+    return "\(status), 현재 불러온 알림 \(unreadCount)개"
+  }
   var isInitialInboxLoading: Bool {
-    !isDemo && (!loaded || (online && accounts.contains { !hasSynced($0) && $0.error.isEmpty }))
+    !isDemo && operations.error.isEmpty && (!loaded
+      || (online && accounts.contains { !hasSynced($0) && $0.error.isEmpty && $0.syncing }))
   }
   var hasInboxFilters: Bool {
     !query.isEmpty || !selectedProducts.isEmpty || product != "all" || accountFilter != "all"
@@ -57,11 +72,12 @@ import SwiftUI
   var inboxPresentationStatus: InboxPresentationStatus {
     if accounts.isEmpty { return isInitialInboxLoading ? .loading : .welcome }
     if !visibleNotifications.isEmpty { return .ready }
-    if accounts.contains(where: { !$0.error.isEmpty }) { return .error }
+    if !operations.error.isEmpty || accounts.contains(where: { !$0.error.isEmpty }) { return .error }
     if unreadAccounts.contains(where: { !$0.unreadError.isEmpty }) || (!online && !unreadAccounts.isEmpty) {
       return .error
     }
-    return isInitialInboxLoading || !unreadAccounts.isEmpty ? .loading : .empty
+    if isInitialInboxLoading { return .loading }
+    return unreadAccounts.isEmpty ? .empty : .checking
   }
   var emptyStateTitle: String {
     hasInboxFilters ? "일치하는 알림이 없어요" : "모두 확인했어요"
@@ -81,15 +97,28 @@ import SwiftUI
   }
   var unreadAccounts: [ConnectedAccount] {
     guard unreadOnly && !isDemo else { return [] }
-    return accounts.filter { !$0.unreadComplete && matchesInboxFilters($0) }
+    return accounts.filter { (!$0.unreadComplete || (!hasSynced($0) && $0.error.isEmpty)) && matchesInboxFilters($0) }
   }
   func unreadStatusMessage(_ account: ConnectedAccount) -> String {
     if !account.unreadError.isEmpty { return "\(account.serviceName) 미읽음 확인을 완료하지 못했어요." }
     if !online { return "\(account.serviceName) 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요." }
     return "\(account.serviceName) 미읽음 알림 확인 중…"
   }
+  func unreadStatusDetail(_ account: ConnectedAccount) -> String {
+    if !online { return "연결되면 자동으로 다시 확인해요." }
+    if account.unreadFailedComments > 0 {
+      return "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요. 이 중 \(account.unreadFailedComments)개는 다시 확인해야 해요."
+    }
+    if account.unreadPendingComments > 0 {
+      return "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요. 확인한 알림부터 표시해요."
+    }
+    if !account.unreadScanComplete {
+      return "아직 확인하지 않은 알림이 있을 수 있어요. 확인한 알림부터 표시해요."
+    }
+    return "미읽음 확인이 아직 끝나지 않았어요. 잠시 후 다시 확인해 주세요."
+  }
   func canRetryUnread(_ account: ConnectedAccount) -> Bool {
-    online && !account.loadingUnread && !account.syncing && !operations.busy.contains("retry-" + account.id)
+    online && !account.syncing && !operations.busy.contains("retry-" + account.id)
   }
   private func matchesInboxFilters(_ account: ConnectedAccount) -> Bool {
     func supports(_ product: String) -> Bool {
@@ -123,6 +152,33 @@ import SwiftUI
       return
     }
     guard !items.isEmpty else { return }
+    dismissFailedRead()
+    await enqueueRead(items, read: read)
+  }
+  var canRetryFailedRead: Bool { online && !isReading && !isRetryingFailedRead }
+  func dismissFailedRead() {
+    if let recovery = failedReadRecovery, operations.error == recovery.message { operations.error = "" }
+    failedReadRecovery = nil
+  }
+  func retryFailedRead() async {
+    guard canRetryFailedRead, let recovery = failedReadRecovery else { return }
+    guard recovery.accountGeneration == session.accountGeneration, recovery.sequence == readSequence else {
+      dismissFailedRead()
+      return
+    }
+    let failedIDs = Set(recovery.items.map(\.id))
+    let currentItems = session.snapshot["notifications"].array.map(InboxNotification.init).filter {
+      failedIDs.contains($0.id) && $0.isRead != recovery.isRead
+    }
+    guard !currentItems.isEmpty else { dismissFailedRead(); return }
+    failedReadRecovery = FailedReadRecovery(sequence: recovery.sequence, accountGeneration: recovery.accountGeneration,
+      items: currentItems, isRead: recovery.isRead, message: recovery.message)
+    isRetryingFailedRead = true
+    defer { isRetryingFailedRead = false }
+    // Retain the original notice while its existing read transaction is in flight.
+    await enqueueRead(currentItems, read: recovery.isRead)
+  }
+  private func enqueueRead(_ items: [InboxNotification], read: Bool) async {
     let generation = session.accountGeneration
     readSequence += 1
     let sequence = readSequence
@@ -160,10 +216,28 @@ import SwiftUI
             ])
           guard generation == self.session.accountGeneration else { return }
           self.completeReadIntent(keys, sequence: sequence, succeeded: true)
+          if let recovery = self.failedReadRecovery, recovery.sequence <= sequence {
+            let completed = Set(keys)
+            let remaining = recovery.items.filter { !completed.contains($0.id) }
+            if remaining.isEmpty { self.dismissFailedRead() }
+            else {
+              self.failedReadRecovery = FailedReadRecovery(sequence: sequence, accountGeneration: generation,
+                items: remaining, isRead: read, message: recovery.message)
+            }
+          }
         } catch {
           guard generation == self.session.accountGeneration else { return }
           self.completeReadIntent(keys, sequence: sequence, succeeded: false)
           self.operations.error = error.localizedDescription
+          if sequence == self.readSequence {
+            let prior = self.failedReadRecovery
+            let failedKeys = Set(keys)
+            let previousFailures = prior?.sequence == sequence
+              ? (prior?.items ?? []).filter { !failedKeys.contains($0.id) } : []
+            let failed = previousFailures + batch
+            self.failedReadRecovery = FailedReadRecovery(sequence: sequence, accountGeneration: generation,
+              items: failed, isRead: read, message: error.localizedDescription)
+          }
         }
       }
     }
@@ -249,6 +323,7 @@ import SwiftUI
 
   func snapshotChanged(previous: JSONValue, accountsChanged: Bool) {
     if accountsChanged {
+      dismissFailedRead()
       markAllSequence += 1
       isMarkingAllRead = false
       pendingReads = [:]
