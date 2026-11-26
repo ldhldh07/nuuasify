@@ -1422,7 +1422,6 @@ impl NativeService {
             let entry = state.notifications.get_mut(id).unwrap();
             entry.feed.items = changed;
             if !entry.unread.complete || entry.unread.loading {
-                entry.unread.complete = false;
                 entry.unread.continuation = Value::Null;
                 entry.unread.seen.clear();
             }
