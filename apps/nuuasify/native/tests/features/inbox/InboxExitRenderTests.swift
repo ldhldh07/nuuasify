@@ -237,6 +237,10 @@ import SwiftUI
         return object.perform(selector)?.takeUnretainedValue() as? String == identifier
       }
     }
+    expect(descendants(host).contains { accessibilityText($0) == "Atlassian 미읽음 확인 대기 중" }
+      && control(identifier: "inbox-unread-retry-account").map(isEnabled) == true,
+      "an idle legacy backlog renders waiting and keeps recovery enabled")
+    capture(host, name: "unread-status-waiting")
     capture(host, name: "unread-checking")
     do {
       let badgeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
@@ -251,9 +255,9 @@ import SwiftUI
       expect(!descendants(host).contains { accessibilityText($0) == "알림을 가져오고 있어요." },
         "a loaded comment backlog has no initial inbox skeleton")
       expect(descendants(host).contains { accessibilityText($0).contains("댓글 4개") },
-        "actual checking status explains the remaining policy checks without an invented percentage")
-      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 중, 현재 불러온 알림 0개" },
-        "an incomplete zero count is announced as checking instead of exact unread zero")
+        "the incomplete status explains remaining policy checks without an invented percentage")
+      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 대기 중, 현재 불러온 알림 0개" },
+        "an incomplete idle zero count is announced as waiting instead of exact unread zero")
       store.operations.error = "Atlassian 서비스에 일시적인 오류가 발생했어요."
       pump(0.1)
       capture(badgeHost, name: "unread-service-error")
@@ -271,8 +275,21 @@ import SwiftUI
       expect(retries.calls.count == 1
         && control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
         "two actual recovery presses dispatch one keyed request and expose disabled busy semantics")
+      expect(control(identifier: "inbox-unread-retry-account").map(label) == "확인 중",
+        "unread retry progress uses checking semantics in its accessible button name")
       retries.finish()
       pump(0.1)
+      expect(descendants(host).contains { accessibilityText($0) == "Atlassian 미읽음 확인 대기 중" },
+        "finishing the keyed retry returns the incomplete card to waiting")
+      catchupAccount["checkingUnread"] = .bool(true)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.1)
+      expect(descendants(host).contains { accessibilityText($0) == "Atlassian 미읽음 알림 확인 중…" }
+        && control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) && label($0) == "확인 중" } == true,
+        "explicit backend activity renders checking and disables the actual recovery button")
+      capture(host, name: "unread-status-checking")
+      catchupAccount["checkingUnread"] = .bool(false)
       catchupAccount["syncing"] = .bool(true)
       catchup["accounts"] = .array([.object(catchupAccount)])
       store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
@@ -285,7 +302,7 @@ import SwiftUI
       store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
       pump(0.2)
       capture(badgeHost, name: "unread-checking-partial")
-      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 중, 현재 불러온 알림 1개" }
+      expect(descendants(badgeHost).contains { accessibilityText($0) == "미읽음 확인 대기 중, 현재 불러온 알림 1개" }
         && descendants(host).contains { accessibilityText($0).contains("합성 알림 1") },
         "verified partial rows render immediately with an incomplete loaded count")
       catchup["notifications"] = .array([])
@@ -313,6 +330,23 @@ import SwiftUI
       pump(0.2)
       let unreadRetry = control(identifier: "inbox-unread-retry-account")
       capture(host, name: "unread-failed")
+      capture(host, name: "unread-status-failed")
+      expect(descendants(host).contains { accessibilityText($0) == "Atlassian 미읽음 확인을 완료하지 못했어요." },
+        "idle known failure renders its failure title")
+      catchup["online"] = .bool(false)
+      catchupAccount["checkingUnread"] = .bool(true)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.1)
+      expect(descendants(host).contains { accessibilityText($0) == "Atlassian 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요." }
+        && control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) && label($0) == "미읽음 다시 확인" } == true,
+        "offline overrides failure and checking without advertising an active progress button")
+      capture(host, name: "unread-status-offline")
+      catchup["online"] = .bool(true)
+      catchupAccount["checkingUnread"] = .bool(false)
+      catchup["accounts"] = .array([.object(catchupAccount)])
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+      pump(0.1)
       expect(unreadRetry != nil && isEnabled(unreadRetry!),
         "actual failed incomplete unread exposes an enabled retry")
       catchupAccount["loadingUnread"] = .bool(true)
@@ -322,6 +356,20 @@ import SwiftUI
       pump(0.1)
       expect(control(identifier: "inbox-unread-retry-account").map { !isEnabled($0) } == true,
         "an active account retry exposes disabled semantics")
+      do {
+        let connectionWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 80),
+          styleMask: [.borderless], backing: .buffered, defer: false)
+        connectionWindow.isReleasedWhenClosed = false
+        let connectionHost = NSHostingView(rootView:
+          ConnectionRetryButton(isRetrying: true, isEnabled: false, action: {}).frame(width: 200, height: 80))
+        connectionWindow.contentView = connectionHost
+        connectionWindow.orderBack(nil)
+        defer { connectionWindow.contentView = nil; connectionWindow.close() }
+        pump(0.1)
+        expect(descendants(connectionHost).contains { label($0) == "연결 중" && !isEnabled($0) },
+          "ordinary account retry keeps its default connection-progress accessible name")
+      }
+      print("unread status render regressions: ok")
       print("unread loading render regressions: ok")
       retries.calls.removeAll()
     }

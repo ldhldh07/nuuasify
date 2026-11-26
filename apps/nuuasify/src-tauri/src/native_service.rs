@@ -121,6 +121,7 @@ struct State {
     work_polled_at: u64,
     scheduled_notifications: HashSet<String>,
     scheduled_comments: HashSet<String>,
+    comment_checks: HashMap<(String, u64), usize>,
     scheduled_work: bool,
     contexts: HashMap<String, ContextEntry>,
     context_flights: HashMap<String, Arc<Flight>>,
@@ -144,6 +145,7 @@ impl Default for State {
             work_polled_at: 0,
             scheduled_notifications: HashSet::new(),
             scheduled_comments: HashSet::new(),
+            comment_checks: HashMap::new(),
             scheduled_work: false,
             contexts: HashMap::new(),
             context_flights: HashMap::new(),
@@ -163,6 +165,35 @@ impl Drop for ScheduledCommentLease<'_> {
             .unwrap()
             .scheduled_comments
             .remove(self.account_id);
+    }
+}
+
+// Detail hydration also runs outside the background backlog scheduler. Track
+// each invocation so a coalesced pass cannot clear another pass's activity.
+struct CommentCheckLease<'a> {
+    service: &'a NativeService,
+    account_id: &'a str,
+    generation: u64,
+}
+impl Drop for CommentCheckLease<'_> {
+    fn drop(&mut self) {
+        let current = {
+            let mut state = self.service.state.lock().unwrap();
+            let key = (self.account_id.to_owned(), self.generation);
+            if let Some(owners) = state.comment_checks.get_mut(&key) {
+                *owners -= 1;
+                if *owners == 0 {
+                    state.comment_checks.remove(&key);
+                }
+            }
+            *state.generations.get(self.account_id).unwrap_or(&0) == self.generation
+        };
+        // A no-op, failed or cancelled pass may not merge any body. Its terminal
+        // activity state still needs publication, after releasing the state lock.
+        // Account replacement/removal already published its own terminal state.
+        if current {
+            self.service.publish();
+        }
     }
 }
 
@@ -323,6 +354,16 @@ impl NativeService {
             value["unreadUnavailableComments"] = json!(unavailable_comments.len());
             value["unreadComplete"] =
                 json!(cached.is_some_and(|e| e.unread.complete) && !has_pending_comments);
+            let generation = *state.generations.get(id).unwrap_or(&0);
+            value["checkingUnread"] = json!(
+                state.online
+                    && !self.stopped.load(Ordering::SeqCst)
+                    && (state.notification_flights.contains_key(id)
+                        || cached.is_some_and(|entry| entry.unread.loading)
+                        || state
+                            .comment_checks
+                            .contains_key(&(id.to_owned(), generation)))
+            );
             value["loadingUnread"] = json!(
                 cached.is_some_and(|e| e.unread.loading)
                     || (has_pending_comments && !has_failed_comments)
@@ -607,6 +648,9 @@ impl NativeService {
         *state.generations.entry(id.to_owned()).or_default() += 1;
         state.notifications.remove(id);
         state.notification_requests.remove(id);
+        state
+            .comment_checks
+            .retain(|(account_id, _), _| account_id != id);
         state.refresh_after_mutation.remove(id);
         state.work.remove(id);
         state.work_requests.remove(id);
@@ -914,6 +958,32 @@ impl NativeService {
                 .get(id)
                 .is_none_or(|request| !request.server_wait_active((self.now)()))
     }
+    fn begin_comment_check<'a>(
+        &'a self,
+        id: &'a str,
+        generation: u64,
+    ) -> Option<CommentCheckLease<'a>> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.online
+                || self.stopped.load(Ordering::SeqCst)
+                || *state.generations.get(id).unwrap_or(&0) != generation
+            {
+                return None;
+            }
+            *state
+                .comment_checks
+                .entry((id.to_owned(), generation))
+                .or_default() += 1;
+        }
+        let lease = CommentCheckLease {
+            service: self,
+            account_id: id,
+            generation,
+        };
+        self.publish();
+        Some(lease)
+    }
     fn hydrate_comment_details(&self, id: &str, generation: u64, mut notified: bool) {
         if !self.comment_details_active(id, generation) {
             return;
@@ -949,6 +1019,20 @@ impl NativeService {
         };
         let Some((items, urgent_ids)) = input() else {
             return;
+        };
+        // Settled/history-only revalidation keeps its existing request policy,
+        // but does not add unread lifecycle snapshots to every normal poll.
+        let _check = if items.iter().any(|item| {
+            item["read"] != true
+                && !is_unavailable_comment(item, &account)
+                && comment_body_pending(item, &account, true)
+        }) {
+            let Some(lease) = self.begin_comment_check(id, generation) else {
+                return;
+            };
+            Some(lease)
+        } else {
+            None
         };
         let mut queued = HashSet::new();
         let mut activity_prompt_available = true;
@@ -2987,6 +3071,259 @@ mod tests {
             );
             assert!(!f.service.state.lock().unwrap().mutations.contains(&id));
         }
+    }
+
+    #[test]
+    fn unread_check_activity_reports_active_work_without_backlog_inference() {
+        let f = Fixture::new(|request| default_response(&request));
+        let id = f.account("atlassian");
+        let pending = comment_item(&json!({"account":{"id":id}}), "pending", 1, false);
+        {
+            let mut state = f.service.state.lock().unwrap();
+            state.notifications.insert(
+                id.clone(),
+                NotificationEntry {
+                    feed: NotificationFeed {
+                        items: vec![pending],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            state.scheduled_comments.insert(id.clone());
+            state
+                .notification_requests
+                .entry(id.clone())
+                .or_default()
+                .fail(
+                    1000,
+                    &ProviderError {
+                        message: "wait".into(),
+                        status: Some(429),
+                        retry_after_ms: Some(90_000),
+                    },
+                );
+        }
+        let account = &f.service.snapshot()["accounts"][0];
+        assert_eq!(
+            account["loadingUnread"], true,
+            "legacy backlog meaning remains"
+        );
+        assert_eq!(
+            account["checkingUnread"], false,
+            "pending work is not an executing owner"
+        );
+        {
+            let mut state = f.service.state.lock().unwrap();
+            state.notifications.get_mut(&id).unwrap().feed.items[0]["commentTextUnavailable"] =
+                json!(true);
+        }
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+        {
+            let mut state = f.service.state.lock().unwrap();
+            state
+                .notification_flights
+                .insert(id.clone(), Arc::new(Flight::default()));
+        }
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], true);
+        f.service.set_online(false, false);
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+        f.service.set_online(true, false);
+        {
+            let mut state = f.service.state.lock().unwrap();
+            state.notification_flights.remove(&id);
+            state.notifications.get_mut(&id).unwrap().unread.loading = true;
+        }
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], true);
+        f.service.stop();
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+    }
+
+    #[test]
+    fn unread_check_activity_publishes_scope_exit_and_preserves_other_owners() {
+        for fail in [false, true] {
+            let gate = Arc::new(Gate::default());
+            let incoming = gate.clone();
+            let f = Fixture::new(move |request| {
+                if request["method"] == "enrichNotificationComments" {
+                    incoming.enter();
+                    return if fail {
+                        error("synthetic failure", Some(503), None)
+                    } else {
+                        ok(request["items"].clone())
+                    };
+                }
+                default_response(&request)
+            });
+            let _release = BacklogGateRelease(gate.clone());
+            let id = f.account("atlassian");
+            f.service.state.lock().unwrap().notifications.insert(
+                id.clone(),
+                NotificationEntry {
+                    feed: NotificationFeed {
+                        items: vec![comment_item(
+                            &json!({"account":{"id":id}}),
+                            "pending",
+                            1,
+                            false,
+                        )],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            let service = f.service.clone();
+            let account_id = id.clone();
+            let generation = f.service.generation(&id);
+            let task = thread::spawn(move || {
+                service.hydrate_comment_details(&account_id, generation, false)
+            });
+            gate.wait(1);
+            assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], true);
+            // This second pass coalesces at the provider lease. Its completion
+            // must not clear the first pass that is still waiting for a body.
+            f.service.hydrate_comment_details(&id, generation, false);
+            assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], true);
+            gate.release();
+            task.join().unwrap();
+            assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+            let events = f.events.lock().unwrap();
+            let changed = events
+                .iter()
+                .filter(|(name, _)| name == "changed")
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>();
+            assert!(changed
+                .iter()
+                .any(|value| value["accounts"][0]["checkingUnread"] == true));
+            assert_eq!(
+                changed.last().unwrap()["accounts"][0]["checkingUnread"],
+                false,
+                "no-op/error scope exit must publish"
+            );
+        }
+    }
+
+    #[test]
+    fn unread_check_activity_ignores_stale_generations_and_clears_cancelled_scopes() {
+        let gate = Arc::new(Gate::default());
+        let incoming = gate.clone();
+        let f = Fixture::new(move |request| {
+            if request["method"] == "enrichNotificationComments" {
+                incoming.enter();
+            }
+            default_response(&request)
+        });
+        let _release = BacklogGateRelease(gate.clone());
+        let id = f.account("atlassian");
+        f.service.state.lock().unwrap().notifications.insert(
+            id.clone(),
+            NotificationEntry {
+                feed: NotificationFeed {
+                    items: vec![comment_item(
+                        &json!({"account":{"id":id}}),
+                        "pending",
+                        1,
+                        false,
+                    )],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let generation = f.service.generation(&id);
+        let service = f.service.clone();
+        let account_id = id.clone();
+        let task =
+            thread::spawn(move || service.hydrate_comment_details(&account_id, generation, false));
+        gate.wait(1);
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], true);
+        *f.service
+            .state
+            .lock()
+            .unwrap()
+            .generations
+            .entry(id.clone())
+            .or_default() += 1;
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["checkingUnread"],
+            false,
+            "old worker is no longer current"
+        );
+        let current_generation = f.service.generation(&id);
+        let current = f
+            .service
+            .begin_comment_check(&id, current_generation)
+            .unwrap();
+        gate.release();
+        task.join().unwrap();
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["checkingUnread"],
+            true,
+            "old generation's cleanup must preserve the current owner"
+        );
+        drop(current);
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+        assert!(f.service.begin_comment_check(&id, generation).is_none());
+        let cancelled = f
+            .service
+            .begin_comment_check(&id, current_generation)
+            .unwrap();
+        f.service.set_online(false, false);
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+        drop(cancelled);
+        assert!(f.service.state.lock().unwrap().comment_checks.is_empty());
+        assert!(f
+            .service
+            .begin_comment_check(&id, current_generation)
+            .is_none());
+        f.service.set_online(true, false);
+        let removed = f
+            .service
+            .begin_comment_check(&id, current_generation)
+            .unwrap();
+        f.service.remove_account(&id).unwrap();
+        drop(removed);
+        assert!(f.service.state.lock().unwrap().comment_checks.is_empty());
+        assert_eq!(f.service.snapshot()["accounts"], json!([]));
+        assert!(f
+            .service
+            .begin_comment_check(&id, current_generation)
+            .is_none());
+        let stopped_id = f.account("atlassian");
+        let stopped = f
+            .service
+            .begin_comment_check(&stopped_id, f.service.generation(&stopped_id))
+            .unwrap();
+        f.service.stop();
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
+        drop(stopped);
+        assert!(f.service.state.lock().unwrap().comment_checks.is_empty());
+    }
+
+    #[test]
+    fn settled_comment_hydration_does_not_publish_unread_activity() {
+        let f = Fixture::new(|request| default_response(&request));
+        let id = f.account("atlassian");
+        let mut settled = comment_item(&json!({"account":{"id":id}}), "settled", 1, false);
+        settled["commentText"] = json!("known synthetic body");
+        f.service.state.lock().unwrap().notifications.insert(
+            id.clone(),
+            NotificationEntry {
+                feed: NotificationFeed {
+                    items: vec![settled],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        f.service
+            .hydrate_comment_details(&id, f.service.generation(&id), false);
+        assert!(
+            f.events.lock().unwrap().is_empty(),
+            "a settled cache pass adds no lifecycle snapshots"
+        );
+        assert_eq!(f.service.snapshot()["accounts"][0]["checkingUnread"], false);
     }
 
     #[test]

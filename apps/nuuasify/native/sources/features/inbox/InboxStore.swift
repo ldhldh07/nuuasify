@@ -58,8 +58,12 @@ import SwiftUI
   }
   var unreadCountAccessibilityLabel: String {
     guard !isUnreadCountComplete else { return "읽지 않은 알림 \(unreadCount)개" }
-    let status = !online || !operations.error.isEmpty
-      || accounts.contains { !$0.error.isEmpty || !$0.unreadError.isEmpty } ? "미읽음 확인 미완료" : "미읽음 확인 중"
+    let phases = accounts.filter { !hasSynced($0) || !$0.unreadComplete }.map { unreadStatus($0).phase }
+    let status: String
+    if !online { status = "미읽음 확인 미완료" }
+    else if phases.contains(.checking) { status = "미읽음 확인 중" }
+    else if !operations.error.isEmpty || phases.contains(.failed) { status = "미읽음 확인 미완료" }
+    else { status = "미읽음 확인 대기 중" }
     return "\(status), 현재 불러온 알림 \(unreadCount)개"
   }
   var isInitialInboxLoading: Bool {
@@ -99,27 +103,13 @@ import SwiftUI
     guard unreadOnly && !isDemo else { return [] }
     return accounts.filter { (!$0.unreadComplete || (!hasSynced($0) && $0.error.isEmpty)) && matchesInboxFilters($0) }
   }
-  func unreadStatusMessage(_ account: ConnectedAccount) -> String {
-    if !account.unreadError.isEmpty { return "\(account.serviceName) 미읽음 확인을 완료하지 못했어요." }
-    if !online { return "\(account.serviceName) 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요." }
-    return "\(account.serviceName) 미읽음 알림 확인 중…"
+  func unreadStatus(_ account: ConnectedAccount) -> UnreadStatusPresentation {
+    unreadStatusPresentation(account: account, online: online,
+      isRetrying: operations.busy.contains("retry-" + account.id))
   }
-  func unreadStatusDetail(_ account: ConnectedAccount) -> String {
-    if !online { return "연결되면 자동으로 다시 확인해요." }
-    if account.unreadFailedComments > 0 {
-      return "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요. 이 중 \(account.unreadFailedComments)개는 다시 확인해야 해요."
-    }
-    if account.unreadPendingComments > 0 {
-      return "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요. 확인한 알림부터 표시해요."
-    }
-    if !account.unreadScanComplete {
-      return "아직 확인하지 않은 알림이 있을 수 있어요. 확인한 알림부터 표시해요."
-    }
-    return "미읽음 확인이 아직 끝나지 않았어요. 잠시 후 다시 확인해 주세요."
-  }
-  func canRetryUnread(_ account: ConnectedAccount) -> Bool {
-    online && !account.syncing && !operations.busy.contains("retry-" + account.id)
-  }
+  func unreadStatusMessage(_ account: ConnectedAccount) -> String { unreadStatus(account).title }
+  func unreadStatusDetail(_ account: ConnectedAccount) -> String { unreadStatus(account).detail }
+  func canRetryUnread(_ account: ConnectedAccount) -> Bool { online && !unreadStatus(account).isChecking }
   private func matchesInboxFilters(_ account: ConnectedAccount) -> Bool {
     func supports(_ product: String) -> Bool {
       account.provider == "gitlab" ? product == "gitlab" : product == "jira" || product == "confluence"

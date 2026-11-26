@@ -107,36 +107,13 @@ struct InboxView: View {
             }, footer: {
               if store.inbox.unreadOnly {
                 ForEach(store.inbox.unreadAccounts) { account in
-                  VStack(spacing: 5) {
-                    if !account.unreadError.isEmpty {
-                      ConnectionNoticeView(title: store.inbox.unreadStatusMessage(account),
-                        message: store.inbox.unreadStatusDetail(account), detail: account.unreadError) {
-                        ConnectionRetryButton(title: "미읽음 다시 확인",
-                          isRetrying: store.isRetrying(account),
-                          isEnabled: store.inbox.canRetryUnread(account)) {
-                          Task { await store.retryAccount(account) }
-                        }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
-                      }
-                    } else {
-                      HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "text.bubble").font(.system(size: 15, weight: .medium))
-                          .foregroundColor(AppTheme.muted).frame(width: 32, height: 32)
-                          .background(AppTheme.brandSoft).cornerRadius(8).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 8) {
-                          Text(store.inbox.unreadStatusMessage(account))
-                            .font(.system(size: 12, weight: .semibold)).foregroundColor(AppTheme.text)
-                          Text(store.inbox.unreadStatusDetail(account))
-                            .font(.system(size: 10)).foregroundColor(AppTheme.muted).lineSpacing(3)
-                          ConnectionRetryButton(title: "미읽음 다시 확인",
-                            isRetrying: store.isRetrying(account),
-                            isEnabled: store.inbox.canRetryUnread(account)) {
-                            Task { await store.retryAccount(account) }
-                          }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                      }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppTheme.surfaceLight).cornerRadius(8)
-                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(AppTheme.line, lineWidth: 1))
-                    }
+                  let status = store.inbox.unreadStatus(account)
+                  ConnectionNoticeView(title: status.title, message: status.detail,
+                    icon: status.icon, detail: status.errorDetail, isWarning: status.isWarning) {
+                    ConnectionRetryButton(title: "미읽음 다시 확인", progressTitle: "확인 중",
+                      isRetrying: status.isChecking, isEnabled: store.inbox.canRetryUnread(account)) {
+                      Task { await store.retryAccount(account) }
+                    }.accessibilityIdentifier("inbox-unread-retry-\(account.id)")
                   }.frame(maxWidth: .infinity).padding(12)
                 }
               } else {
