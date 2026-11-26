@@ -1,6 +1,56 @@
 import Foundation
 
 enum InboxPresentationStatus { case loading, checking, welcome, ready, error, empty }
+enum UnreadStatusPhase { case offline, checking, failed, waiting }
+struct UnreadStatusPresentation {
+  let phase: UnreadStatusPhase
+  let title: String
+  let detail: String
+  let errorDetail: String
+  var isChecking: Bool { phase == .checking }
+  var isWarning: Bool { phase == .offline || phase == .failed }
+  var icon: String {
+    switch phase {
+    case .offline: return "wifi.slash"
+    case .failed: return "exclamationmark.bubble"
+    case .checking, .waiting: return "text.bubble"
+    }
+  }
+}
+func unreadStatusPresentation(account: ConnectedAccount, online: Bool, isRetrying: Bool) -> UnreadStatusPresentation {
+  let phase: UnreadStatusPhase
+  if !online { phase = .offline }
+  else if account.checkingUnread || account.syncing || isRetrying { phase = .checking }
+  else if !account.unreadError.isEmpty || !account.error.isEmpty { phase = .failed }
+  else { phase = .waiting }
+
+  let title: String
+  let guidance: String
+  switch phase {
+  case .offline:
+    title = "\(account.serviceName) 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요."
+    guidance = "연결되면 자동으로 다시 확인해요."
+  case .checking:
+    title = "\(account.serviceName) 미읽음 알림 확인 중…"
+    guidance = "확인한 알림부터 표시해요."
+  case .failed:
+    title = "\(account.serviceName) 미읽음 확인을 완료하지 못했어요."
+    guidance = "미읽음 다시 확인을 눌러 다시 확인해 주세요."
+  case .waiting:
+    title = "\(account.serviceName) 미읽음 확인 대기 중"
+    guidance = "미읽음 다시 확인을 눌러 남은 알림을 확인해 주세요."
+  }
+  let remaining: String
+  if account.unreadFailedComments > 0 {
+    remaining = "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요. 이 중 \(account.unreadFailedComments)개는 다시 확인해야 해요."
+  } else if account.unreadPendingComments > 0 {
+    remaining = "댓글 \(account.unreadPendingComments)개 확인이 남아 있어요."
+  } else if !account.unreadScanComplete {
+    remaining = "아직 확인하지 않은 알림이 있을 수 있어요."
+  } else { remaining = "미읽음 확인이 아직 끝나지 않았어요." }
+  return UnreadStatusPresentation(phase: phase, title: title, detail: remaining + " " + guidance,
+    errorDetail: phase == .failed ? (account.unreadError.isEmpty ? account.error : account.unreadError) : "")
+}
 struct InboxNotification: Identifiable {
   let raw: JSONValue
   var id: String { accountID + ":" + raw["id"].string }

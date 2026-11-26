@@ -14,6 +14,7 @@ struct ConnectedAccount: Identifiable {
   var unreadScanComplete: Bool { raw["unreadScanComplete"].isNull ? unreadComplete : raw["unreadScanComplete"].bool }
   var unreadPendingComments: Int { max(0, Int(raw["unreadPendingComments"].string) ?? 0) }
   var unreadFailedComments: Int { max(0, Int(raw["unreadFailedComments"].string) ?? 0) }
+  var checkingUnread: Bool { raw["checkingUnread"].bool }
   var loadingUnread: Bool { raw["loadingUnread"].bool }
   var unreadError: String { raw["unreadError"].string }
   var unreadUnavailableComments: Int { max(0, Int(raw["unreadUnavailableComments"].string) ?? 0) }

@@ -5,16 +5,17 @@ struct ConnectionNoticeView<Actions: View>: View {
   let message: String
   var icon = "wifi.exclamationmark"
   var detail = ""
+  var isWarning = true
   @ViewBuilder let actions: Actions
 
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: icon).font(.system(size: 15, weight: .medium))
-        .foregroundColor(AppTheme.warningLabel)
-        .frame(width: 32, height: 32).background(AppTheme.warningSoft).cornerRadius(8)
+        .foregroundColor(isWarning ? AppTheme.warningLabel : AppTheme.muted)
+        .frame(width: 32, height: 32).background(isWarning ? AppTheme.warningSoft : AppTheme.brandSoft).cornerRadius(8)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 8) {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: isWarning ? 5 : 8) {
           Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(AppTheme.text)
           Text(message).font(.system(size: 10)).foregroundColor(AppTheme.muted).lineSpacing(3)
         }.fixedSize(horizontal: false, vertical: true)
@@ -35,6 +36,7 @@ struct ConnectionNoticeView<Actions: View>: View {
 
 struct ConnectionRetryButton: View {
   var title = "다시 연결"
+  var progressTitle = "연결 중"
   let isRetrying: Bool
   let isEnabled: Bool
   let action: () -> Void
@@ -42,10 +44,10 @@ struct ConnectionRetryButton: View {
     Button(action: action) {
       HStack(spacing: 6) {
         RefreshIcon(isRefreshing: isRetrying, size: 13)
-        Text(isRetrying ? "연결 중…" : title)
+        Text(isRetrying ? progressTitle + "…" : title)
       }.frame(minWidth: 78)
     }.buttonStyle(AppButtonStyle(.primary)).disabled(!isEnabled)
-      .accessibilityLabel(isRetrying ? "연결 중" : title)
+      .accessibilityLabel(isRetrying ? progressTitle : title)
       .accessibilityValue(isRetrying ? "진행 중" : "")
   }
 }

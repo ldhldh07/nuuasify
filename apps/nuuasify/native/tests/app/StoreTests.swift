@@ -253,7 +253,7 @@ private actor ControlledReads {
       "a diagnostic unavailable count alone does not change the completed empty state")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadUnavailableComments":1}]"#)
     expect(String(describing: presentation.inbox.inboxPresentationStatus) == "checking"
-      && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 알림 확인 중…"
+      && presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인 대기 중"
       && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
       "backlog loading does not hide recovery while completion remains unknown")
     showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"unreadUnavailableComments":1,"unreadError":"합성 권한 오류"}]"#)
@@ -309,6 +309,53 @@ private actor ControlledReads {
     expect(!presentation.inbox.isInitialInboxLoading && presentation.inbox.inboxPresentationStatus == .empty
       && presentation.inbox.connectionDotStatus == .neutral,
       "demo has no network loading or connected indicator regardless of real hydration")
+    presentation.session.demo = nil
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"loadingUnread":true,"unreadPendingComments":4,"unreadFailedComments":2}]"#)
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인 대기 중"
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0])
+      && presentation.inbox.unreadCountAccessibilityLabel == "미읽음 확인 대기 중, 현재 불러온 알림 0개",
+      "idle legacy backlog shows waiting with recovery and an honest partial count announcement")
+    expect(presentation.inbox.unreadStatusDetail(presentation.session.accounts[0]).contains("댓글 4개")
+      && presentation.inbox.unreadStatusDetail(presentation.session.accounts[0]).contains("2개"),
+      "waiting retains pending and failed comment counts")
+    expect(!presentation.inbox.unreadStatus(presentation.session.accounts[0]).isWarning
+      && !presentation.inbox.unreadStatus(presentation.session.accounts[0]).isChecking,
+      "waiting is a neutral non-progress status")
+    presentation.operations.busy.insert("retry-first")
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 알림 확인 중…"
+      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "keyed retry ownership projects active checking and blocks duplicate dispatch")
+    presentation.operations.busy.remove("retry-first")
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인 대기 중",
+      "completed keyed retry returns incomplete idle work to waiting")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"checkingUnread":true,"unreadError":"합성 오류"}]"#)
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 알림 확인 중…"
+      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "explicit backend ownership outranks an old account error and disables duplicate retry")
+    expect(!presentation.inbox.unreadStatus(presentation.session.accounts[0]).isWarning
+      && presentation.inbox.unreadStatus(presentation.session.accounts[0]).isChecking,
+      "an active check is neutral even while the previous error remains in its snapshot")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"checkingUnread":false,"error":"합성 오류"}]"#)
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인을 완료하지 못했어요."
+      && presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "an idle account error is a failed recoverable lookup")
+    expect(presentation.inbox.unreadStatus(presentation.session.accounts[0]).isWarning,
+      "an idle account failure uses a warning status")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false,"checkingUnread":true,"unreadError":"합성 오류"}]"#, online: false)
+    expect(presentation.inbox.unreadStatusMessage(presentation.session.accounts[0]) == "Atlassian 미읽음 확인이 중단됐어요. 연결되면 다시 확인해요."
+      && !presentation.inbox.canRetryUnread(presentation.session.accounts[0]),
+      "offline overrides both an active owner and an old failure")
+    expect(presentation.inbox.unreadStatus(presentation.session.accounts[0]).isWarning
+      && !presentation.inbox.unreadStatus(presentation.session.accounts[0]).isChecking,
+      "offline is a warning without an active progress indicator")
+    expect(!ConnectedAccount(raw: value(#"{"id":"legacy"}"#)).checkingUnread,
+      "a missing additive owner field never implies activity")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":true}]"#)
+    expect(presentation.inbox.unreadAccounts.isEmpty, "completion removes the status card without a local timer")
+    showInbox(accounts: #"[{"id":"first","provider":"atlassian","lastSyncAt":1,"unreadComplete":false},{"id":"complete","provider":"gitlab","lastSyncAt":1,"unreadComplete":true,"syncing":true}]"#)
+    expect(presentation.inbox.unreadCountAccessibilityLabel == "미읽음 확인 대기 중, 현재 불러온 알림 0개",
+      "an unrelated completed account sync does not announce the unfinished account as active")
+    print("unread status store regressions: ok")
     print("unread loading store regressions: ok")
     let requests = Requests()
     let store = AppStore(request: { try await requests.request($0, $1) }, openURL: { _, _ in })
