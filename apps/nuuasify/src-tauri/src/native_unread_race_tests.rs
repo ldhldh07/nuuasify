@@ -189,3 +189,214 @@ fn unread_inflight_page_cannot_restore_removed_or_offline_account_state() {
             .any(|(event, _)| event == "new-notifications"));
     }
 }
+
+fn assert_completed_rescan_keeps_read_coverage(fail_read: bool) {
+    let pending = Arc::new(Mutex::new(vec!["a", "b", "c", "d"]));
+    let server_pending = pending.clone();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let server_requests = requests.clone();
+    let writes = Arc::new(AtomicU64::new(0));
+    let server_writes = writes.clone();
+    let mut f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => ok(json!({
+            "items":[item(&request,"recent",true)],"continuation":{"after":"history"}
+        })),
+        "unreadNotifications" => {
+            server_requests
+                .lock()
+                .unwrap()
+                .push(request["continuation"].clone());
+            let page = request["continuation"]["after"]
+                .as_str()
+                .unwrap_or("1")
+                .parse::<usize>()
+                .unwrap();
+            let pending = server_pending.lock().unwrap();
+            let start = ((page - 1) * 2).min(pending.len());
+            let end = (start + 2).min(pending.len());
+            let items = pending[start..end]
+                .iter()
+                .map(|id| item(&request, id, false))
+                .collect::<Vec<_>>();
+            ok(
+                json!({"items":items,"continuation":if end < pending.len() { json!({"after":(page+1).to_string()}) } else { Value::Null }}),
+            )
+        }
+        "markRead" => {
+            server_writes.fetch_add(1, Ordering::SeqCst);
+            if fail_read {
+                return error("synthetic read server failure", Some(500), None);
+            }
+            let ids = request["ids"].as_array().unwrap();
+            server_pending
+                .lock()
+                .unwrap()
+                .retain(|id| !ids.iter().any(|value| value.as_str() == Some(*id)));
+            ok(Value::Null)
+        }
+        _ => default_response(&request),
+    });
+    let published_page = Arc::new(Gate::default());
+    let hold_page = published_page.clone();
+    let page_requests = requests.clone();
+    let events = f.events.clone();
+    let clock = f.clock.clone();
+    let hold_once = AtomicBool::new(true);
+    f.service = NativeService::with_backends(
+        f.store.clone(),
+        f.service.providers.clone(),
+        Arc::new(move |event, value| {
+            let hold = event == "changed"
+                && page_requests.lock().unwrap().len() == 3
+                && value["accounts"][0]["loadingUnread"] == true
+                && value["accounts"][0]["syncing"] == false
+                && hold_once.swap(false, Ordering::SeqCst);
+            events.lock().unwrap().push((event.into(), value));
+            if hold {
+                hold_page.enter();
+            }
+        }),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let waits = f.capture_read_retry_waits();
+    let id = f.account("atlassian");
+    f.service.refresh(0);
+    assert_eq!(
+        f.service.snapshot()["accounts"][0]["unreadScanComplete"],
+        true
+    );
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    pending.lock().unwrap().push("new");
+    f.events.lock().unwrap().clear();
+    let _release_page = UnreadRaceGateRelease(published_page.clone());
+    let service = f.service.clone();
+    let refresh = thread::spawn(move || service.refresh(0));
+    published_page.wait(1);
+    assert_eq!(
+        f.service.snapshot()["accounts"][0]["unreadScanComplete"],
+        true,
+        "a rescan retains prior complete coverage"
+    );
+    let service = f.service.clone();
+    let read_id = id.clone();
+    let read = thread::spawn(move || {
+        service.mark_read(&json!({"accountId":read_id,"ids":["a"],"read":true}))
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !f.service.state.lock().unwrap().mutations.contains(&id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "read did not enter its mutation"
+        );
+        thread::yield_now();
+    }
+    let during_mutation = f.service.snapshot();
+    published_page.release();
+    let read_result = read.join().unwrap();
+    refresh.join().unwrap();
+    assert_eq!(
+        during_mutation["accounts"][0]["unreadScanComplete"], true,
+        "read activity must not invalidate previously complete coverage"
+    );
+    assert_eq!(during_mutation["accounts"][0]["unreadComplete"], true);
+    assert!(
+        requests.lock().unwrap()[3].is_null(),
+        "read-shifted offsets must restart from page one"
+    );
+    let snapshot = f.service.snapshot();
+    let unread = snapshot["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["read"] == false)
+        .map(|item| text(item, "id"))
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        unread,
+        if fail_read {
+            HashSet::from(["a", "b", "c", "d", "new"])
+        } else {
+            HashSet::from(["b", "c", "d", "new"])
+        }
+    );
+    assert_eq!(snapshot["accounts"][0]["unreadScanComplete"], true);
+    assert_eq!(snapshot["accounts"][0]["unreadError"], Value::Null);
+    assert_eq!(snapshot["accounts"][0]["checkingUnread"], false);
+    assert_eq!(writes.load(Ordering::SeqCst), if fail_read { 2 } else { 1 });
+    assert_eq!(
+        *waits.lock().unwrap(),
+        if fail_read {
+            vec![Duration::from_secs(1)]
+        } else {
+            vec![]
+        }
+    );
+    if fail_read {
+        assert_eq!(read_result.unwrap_err(), "synthetic read server failure");
+    } else {
+        assert!(read_result.is_ok());
+    }
+    assert!(f
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name == "changed")
+        .all(|(_, value)| value["accounts"][0]["unreadScanComplete"] == true));
+    assert!(arrivals(&f).is_empty());
+}
+
+#[test]
+fn completed_unread_rescan_keeps_coverage_during_successful_read() {
+    assert_completed_rescan_keeps_read_coverage(false);
+}
+
+#[test]
+fn completed_unread_rescan_keeps_coverage_after_failed_read() {
+    assert_completed_rescan_keeps_read_coverage(true);
+}
+
+#[test]
+fn completed_unread_rescan_error_invalidates_previous_coverage() {
+    let scans = Arc::new(AtomicU64::new(0));
+    let server_scans = scans.clone();
+    let f = Fixture::new(move |request| match text(&request, "method") {
+        "notifications" => {
+            ok(json!({"items":[item(&request,"recent",true)],"continuation":{"after":"history"}}))
+        }
+        "unreadNotifications" => {
+            if server_scans.fetch_add(1, Ordering::SeqCst) == 0 {
+                ok(json!({"items":[item(&request,"old",false)]}))
+            } else {
+                error("synthetic unread server failure", Some(500), None)
+            }
+        }
+        _ => default_response(&request),
+    });
+    f.account("atlassian");
+    f.service.refresh(0);
+    assert_eq!(
+        f.service.snapshot()["accounts"][0]["unreadScanComplete"],
+        true
+    );
+    f.service.refresh(0);
+    let snapshot = f.service.snapshot();
+    assert_eq!(snapshot["accounts"][0]["unreadScanComplete"], false);
+    assert_eq!(snapshot["accounts"][0]["unreadComplete"], false);
+    assert_eq!(snapshot["accounts"][0]["checkingUnread"], false);
+    assert_eq!(
+        snapshot["accounts"][0]["unreadError"],
+        "synthetic unread server failure"
+    );
+    assert!(snapshot["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["id"] == "old" && item["read"] == false));
+    f.service.refresh(0);
+    assert_eq!(
+        scans.load(Ordering::SeqCst),
+        2,
+        "ordinary retries keep the scan error backoff"
+    );
+}
