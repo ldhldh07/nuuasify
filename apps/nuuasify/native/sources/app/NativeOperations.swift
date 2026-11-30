@@ -8,7 +8,10 @@ public typealias NativeRequest = @Sendable (String, [JSONValue]) async throws ->
   let request: NativeRequest
   let openURL: (String, Bool) -> Void
   @Published var busy: Set<String> = []
-  @Published var error = ""
+  private(set) var errorRevision = 0
+  @Published var error = "" {
+    didSet { errorRevision += 1 }
+  }
   @Published var message = "" {
     didSet { scheduleMessageDismissal() }
   }
@@ -19,7 +22,8 @@ public typealias NativeRequest = @Sendable (String, [JSONValue]) async throws ->
     self.openURL = openURL
   }
 
-  @discardableResult func perform(_ method: String, _ input: JSONValue? = nil, key: String? = nil)
+  @discardableResult func perform(_ method: String, _ input: JSONValue? = nil, key: String? = nil,
+    shouldReportError: () -> Bool = { true })
     async -> JSONValue?
   {
     let operation = key ?? method
@@ -27,7 +31,10 @@ public typealias NativeRequest = @Sendable (String, [JSONValue]) async throws ->
     busy.insert(operation)
     defer { busy.remove(operation) }
     do { return try await request(method, input.map { [$0] } ?? []) }
-    catch { self.error = error.localizedDescription; return nil }
+    catch {
+      if shouldReportError() { self.error = error.localizedDescription }
+      return nil
+    }
   }
 
   func hideWindow() async { _ = await perform("hide") }

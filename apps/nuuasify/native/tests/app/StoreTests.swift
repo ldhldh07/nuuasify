@@ -83,6 +83,27 @@ private actor ControlledReads {
       domain: "synthetic", code: 4, userInfo: [NSLocalizedDescriptionKey: "합성 읽음 거절"]))
   }
 }
+private actor ControlledNotificationReloads {
+  private var replies: [CheckedContinuation<JSONValue, Error>] = []
+  var calls: [(String, [JSONValue])] = []
+  var waiting: Bool { !replies.isEmpty }
+  func request(_ method: String, _ args: [JSONValue]) async throws -> JSONValue {
+    calls.append((method, args))
+    if method == "refresh" {
+      return try await withCheckedThrowingContinuation { replies.append($0) }
+    }
+    if method == "read" {
+      throw NSError(domain: "synthetic", code: 500,
+        userInfo: [NSLocalizedDescriptionKey: "합성 읽음 실패"])
+    }
+    return .null
+  }
+  func finish() { replies.removeFirst().resume(returning: .null) }
+  func fail() {
+    replies.removeFirst().resume(throwing: NSError(domain: "synthetic", code: 500,
+      userInfo: [NSLocalizedDescriptionKey: "합성 알림 조회 실패"]))
+  }
+}
 @main struct StoreTests {
   @MainActor static func main() async {
     var checked = 0
@@ -742,6 +763,12 @@ private actor ControlledReads {
     expect(
       !store.operations.busy.contains("read") && store.operations.error == "합성 읽음 실패",
       "failure is visible and busy recovers")
+    let staleReadsBeforeReload = await requests.calls.filter { $0.0 == "read" }.count
+    expect(store.inbox.failedReadRecovery == nil, "an older failed read has no replayable recovery after the newer intent")
+    await store.reloadNotificationsAfterError()
+    let staleReadsAfterReload = await requests.calls.filter { $0.0 == "read" }.count
+    expect(staleReadsBeforeReload == staleReadsAfterReload,
+      "generic recovery after a stale read failure never replays the previous read intent")
     let readsBeforeOpen = await requests.calls.filter { $0.0 == "read" }.count
     await requests.setOpenFailure(true)
     await store.inbox.open(item, background: true)
@@ -1559,6 +1586,138 @@ private actor ControlledReads {
     expect(repeatedStore.inbox.failedReadRecovery?.items.count == 1,
       "retry success then failure retains one failed target without duplicate recovery entries")
     print("manual read retry store regressions: ok")
+    let reloadRequests = ControlledNotificationReloads()
+    let reloadStore = AppStore(request: { try await reloadRequests.request($0, $1) }, openURL: { _, _ in })
+    reloadStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    reloadStore.receive(frame: .object(["event": .string("runtime-error"), "value": .string("합성 조회 오류")]))
+    let firstErrorRevision = reloadStore.operations.errorRevision
+    reloadStore.operations.error = "합성 조회 오류"
+    expect(reloadStore.operations.errorRevision > firstErrorRevision,
+      "every generic error assignment advances ownership even when its message is unchanged")
+    reloadStore.navigation.page = .work
+    let reloading = Task { await reloadStore.reloadNotificationsAfterError() }
+    while !(await reloadRequests.waiting) { await Task.yield() }
+    expect(reloadStore.isReloadingNotificationsAfterError && !reloadStore.canReloadNotificationsAfterError,
+      "a pending notification reload exposes busy state and blocks duplicate requests")
+    await reloadStore.reloadNotificationsAfterError()
+    let pendingReloadCalls = await reloadRequests.calls
+    expect(pendingReloadCalls.count == 1 && pendingReloadCalls[0].0 == "refresh"
+      && pendingReloadCalls[0].1.isEmpty,
+      "generic recovery reloads notifications without read arguments or work-tab routing")
+    await reloadRequests.finish(); await reloading.value
+    expect(reloadStore.operations.error.isEmpty && !reloadStore.isReloadingNotificationsAfterError,
+      "successful current-owner notification reload clears its generic error and busy state")
+    for _ in 0..<2 {
+      reloadStore.operations.error = "합성 조회 오류"
+      let failingReload = Task { await reloadStore.reloadNotificationsAfterError() }
+      while !(await reloadRequests.waiting) { await Task.yield() }
+      await reloadRequests.fail(); await failingReload.value
+      expect(reloadStore.operations.error == "합성 알림 조회 실패"
+        && reloadStore.canReloadNotificationsAfterError && !reloadStore.isReloadingNotificationsAfterError,
+        "repeated notification reload failure preserves an actionable error and releases busy state")
+    }
+    for fails in [false, true] {
+      reloadStore.operations.error = "같은 새 오류"
+      let guardedReload = Task { await reloadStore.reloadNotificationsAfterError() }
+      while !(await reloadRequests.waiting) { await Task.yield() }
+      reloadStore.operations.error = "같은 새 오류"
+      let newerRevision = reloadStore.operations.errorRevision
+      if fails { await reloadRequests.fail() } else { await reloadRequests.finish() }
+      await guardedReload.value
+      expect(reloadStore.operations.error == "같은 새 오류" && reloadStore.operations.errorRevision == newerRevision,
+        "a newer same-message error survives a late notification reload success or failure")
+    }
+    await reloadStore.inbox.markRead(reloadStore.inbox.notifications, read: true)
+    let preservedReadRecovery = reloadStore.inbox.failedReadRecovery!
+    reloadStore.operations.error = "합성 조회 오류"
+    let recoveryReload = Task { await reloadStore.reloadNotificationsAfterError() }
+    while !(await reloadRequests.waiting) { await Task.yield() }
+    await reloadRequests.finish(); await recoveryReload.value
+    expect(reloadStore.inbox.failedReadRecovery?.sequence == preservedReadRecovery.sequence
+      && reloadStore.inbox.failedReadRecovery?.items.map(\.id) == preservedReadRecovery.items.map(\.id)
+      && reloadStore.inbox.failedReadRecovery?.isRead == preservedReadRecovery.isRead
+      && reloadStore.inbox.failedReadRecovery?.message == preservedReadRecovery.message,
+      "notification reload never clears or modifies the separately owned failed read recovery")
+    let readReplayCount = await reloadRequests.calls.filter { $0.0 == "read" }.count
+    expect(readReplayCount == 1, "generic notification reload never replays a stored failed read mutation")
+    for busyKey in ["refresh", "work", "read"] {
+      reloadStore.operations.error = "합성 조회 오류"
+      reloadStore.operations.busy.insert(busyKey)
+      expect(!reloadStore.canReloadNotificationsAfterError, "existing refresh/work/read ownership blocks duplicate reload")
+      let beforeBlockedReload = await reloadRequests.calls.count
+      await reloadStore.reloadNotificationsAfterError()
+      let afterBlockedReload = await reloadRequests.calls.count
+      expect(beforeBlockedReload == afterBlockedReload, "blocked reload issues no request")
+      reloadStore.operations.busy.remove(busyKey)
+    }
+    for context in ["offline", "demo", "no-account"] {
+      let invalidRequests = ControlledNotificationReloads()
+      let invalidStore = AppStore(request: { try await invalidRequests.request($0, $1) }, openURL: { _, _ in })
+      var invalidSnapshot = fixture.object
+      if context == "offline" { invalidSnapshot["online"] = .bool(false) }
+      if context == "no-account" { invalidSnapshot["accounts"] = .array([]) }
+      invalidStore.receive(frame: .object(["event": .string("changed"), "value": .object(invalidSnapshot)]))
+      if context == "demo" { invalidStore.session.demo = NativeDemoContent(snapshot: fixture, boards: [:]) }
+      invalidStore.operations.error = "보존할 오류"
+      expect(!invalidStore.canReloadNotificationsAfterError, "invalid offline/demo/account context disables generic reload")
+      await invalidStore.reloadNotificationsAfterError()
+      let invalidCalls = await invalidRequests.calls.count
+      expect(invalidCalls == 0 && invalidStore.operations.error == "보존할 오류", "invalid context is a side-effect-free no-op")
+    }
+    for fails in [false, true] {
+      let changedRequests = ControlledNotificationReloads()
+      let changedStore = AppStore(request: { try await changedRequests.request($0, $1) }, openURL: { _, _ in })
+      changedStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      changedStore.operations.error = "이전 계정의 오류"
+      let changedReload = Task { await changedStore.reloadNotificationsAfterError() }
+      while !(await changedRequests.waiting) { await Task.yield() }
+      var removedSnapshot = fixture.object
+      removedSnapshot["accounts"] = .array([])
+      removedSnapshot["notifications"] = .array([])
+      changedStore.receive(frame: .object(["event": .string("changed"), "value": .object(removedSnapshot)]))
+      let changedRevision = changedStore.operations.errorRevision
+      if fails { await changedRequests.fail() } else { await changedRequests.finish() }
+      await changedReload.value
+      expect(changedStore.operations.error == "이전 계정의 오류" && changedStore.operations.errorRevision == changedRevision
+        && !changedStore.isReloadingNotificationsAfterError,
+        "a late reload response from a replaced account generation cannot mutate current error ownership")
+    }
+    for context in ["offline", "demo"] {
+      for fails in [false, true] {
+        let contextRequests = ControlledNotificationReloads()
+        let contextStore = AppStore(request: { try await contextRequests.request($0, $1) }, openURL: { _, _ in })
+        contextStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+        contextStore.operations.error = "현재 문맥 오류"
+        let contextReload = Task { await contextStore.reloadNotificationsAfterError() }
+        while !(await contextRequests.waiting) { await Task.yield() }
+        if context == "offline" {
+          var disconnected = fixture.object
+          disconnected["online"] = .bool(false)
+          contextStore.receive(frame: .object(["event": .string("changed"), "value": .object(disconnected)]))
+        } else { contextStore.session.demo = NativeDemoContent(snapshot: fixture, boards: [:]) }
+        let contextRevision = contextStore.operations.errorRevision
+        if fails { await contextRequests.fail() } else { await contextRequests.finish() }
+        await contextReload.value
+        expect(contextStore.operations.error == "현재 문맥 오류" && contextStore.operations.errorRevision == contextRevision
+          && !contextStore.isReloadingNotificationsAfterError,
+          "entering offline or demo while awaiting prevents late reload feedback from changing current context")
+      }
+    }
+    let accountErrorRequests = ControlledNotificationReloads()
+    let accountErrorStore = AppStore(request: { try await accountErrorRequests.request($0, $1) }, openURL: { _, _ in })
+    accountErrorStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    accountErrorStore.operations.error = "이전 조회 오류"
+    let accountErrorReload = Task { await accountErrorStore.reloadNotificationsAfterError() }
+    while !(await accountErrorRequests.waiting) { await Task.yield() }
+    var failedAccountSnapshot = fixture.object
+    var accountWithQueryError = fixture["accounts"].array[0].object
+    accountWithQueryError["error"] = .string("합성 계정 조회 오류")
+    failedAccountSnapshot["accounts"] = .array([.object(accountWithQueryError)])
+    accountErrorStore.receive(frame: .object(["event": .string("changed"), "value": .object(failedAccountSnapshot)]))
+    await accountErrorRequests.finish(); await accountErrorReload.value
+    expect(accountErrorStore.operations.error.isEmpty && accountErrorStore.session.connectedAccounts[0].error == "합성 계정 조회 오류",
+      "refresh completion clears only its generic error while preserving the newly published account error snapshot")
+    print("generic notification reload store regressions: ok")
     let roundtrip = try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(fixture))
     expect(
       roundtrip == fixture && (try! JSONValue(any: fixture.foundationValue)) == fixture,

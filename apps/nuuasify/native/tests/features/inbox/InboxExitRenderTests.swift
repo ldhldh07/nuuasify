@@ -66,6 +66,8 @@ import SwiftUI
 }
 @MainActor private final class Reads {
   var calls: [JSONValue] = []
+  var methods: [String] = []
+  func record(_ method: String) { methods.append(method) }
   var opens: [[JSONValue]] = []
   var completions: [CheckedContinuation<JSONValue, Error>] = []
   func request(_ arguments: [JSONValue]) async throws -> JSONValue {
@@ -103,6 +105,68 @@ import SwiftUI
         "name": .string("합성 계정"), "lastSyncAt": .string("2026-11-03T01:00:00Z")])]),
       "notifications": .array(notifications), "settings": .object([:]), "online": .bool(true),
     ])
+    do {
+      let reloads = Reads()
+      let reloadStore = AppStore(request: { method, arguments in
+        await reloads.record(method)
+        if method == "refresh" { return try await reloads.request(arguments) }
+        return .null
+      }, openURL: { _, _ in })
+      reloadStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      let errorMessage = "Atlassian 서비스에 일시적인 오류가 발생했어요. 잠시 후 다시 시도해 주세요."
+      reloadStore.operations.error = errorMessage
+      let reloadWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 500),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      reloadWindow.isReleasedWhenClosed = false
+      let reloadHost = NSHostingView(rootView: RootView(store: reloadStore).frame(width: 500, height: 500))
+      reloadWindow.contentView = reloadHost
+      reloadWindow.orderBack(nil)
+      defer { reloadWindow.contentView = nil; reloadWindow.close() }
+      func reloadButton() -> NSObject? {
+        descendants(reloadHost).first { object in
+          let selector = NSSelectorFromString("accessibilityIdentifier")
+          return object.responds(to: selector)
+            && object.perform(selector)?.takeUnretainedValue() as? String == "inbox-error-reload"
+        }
+      }
+      pump(0.2)
+      capture(reloadHost, name: "generic-error-reload")
+      expect(reloadButton().map(isEnabled) == true
+        && reloadButton().map(label) == "알림 다시 불러오기",
+        "a generic inbox error exposes a clearly named notification reload button")
+      _ = press(reloadButton()!)
+      _ = press(reloadButton()!)
+      pump(0.1)
+      expect(reloads.methods == ["refresh"] && reloads.calls == [.null],
+        "two actual recovery presses send one read-only refresh without replaying a read")
+      expect(reloadButton().map { !isEnabled($0) } == true
+        && reloadButton().map(label) == "불러오는 중",
+        "the actual recovery button exposes disabled loading semantics")
+      capture(reloadHost, name: "generic-error-reloading")
+      reloads.fail()
+      pump(0.2)
+      expect(reloadButton().map(isEnabled) == true && !reloadStore.operations.error.isEmpty,
+        "a failed reload keeps the error and restores its manual action")
+      _ = press(reloadButton()!)
+      pump(0.1)
+      reloads.finish()
+      pump(0.2)
+      expect(reloadButton() == nil && reloadStore.operations.error.isEmpty
+        && reloads.methods == ["refresh", "refresh"] && reloadStore.inbox.notifications.allSatisfy { !$0.isRead },
+        "a successful reload clears its banner while preserving notification read state")
+      reloadStore.operations.error = errorMessage
+      var offlineFixture = fixture.object
+      offlineFixture["online"] = .bool(false)
+      reloadStore.receive(frame: .object(["event": .string("changed"), "value": .object(offlineFixture)]))
+      pump(0.2)
+      expect(reloadButton().map { !isEnabled($0) } == true,
+        "offline recovery remains visible but disabled")
+      reloadStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      reloadStore.selectPage(.settings)
+      pump(0.2)
+      expect(reloadButton() == nil, "non-inbox errors do not advertise notification reload")
+      print("generic notification reload render regressions: ok")
+    }
     do {
       let manualReads = Reads()
       let manualStore = AppStore(request: { method, arguments in

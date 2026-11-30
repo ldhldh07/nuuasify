@@ -35,6 +35,19 @@ public struct RootView: View {
                 Button { store.operations.error = "" } label: { AppIcon(name: "close", size: 12) }
                   .buttonStyle(AppButtonStyle(.icon)).accessibilityLabel("오류 안내 닫기")
               }
+              if store.page == .inbox && !store.session.isDemo && !store.session.connectedAccounts.isEmpty {
+                Button { Task { await store.reloadNotificationsAfterError() } } label: {
+                  HStack(spacing: 5) {
+                    RefreshIcon(isRefreshing: store.isReloadingNotificationsAfterError)
+                    Text(store.isReloadingNotificationsAfterError ? "불러오는 중…" : "알림 다시 불러오기")
+                  }
+                }.buttonStyle(AppButtonStyle(.secondary))
+                  .disabled(!store.canReloadNotificationsAfterError)
+                  .accessibilityIdentifier("inbox-error-reload")
+                  .accessibilityLabel(store.isReloadingNotificationsAfterError ? "불러오는 중" : "알림 다시 불러오기")
+                  .accessibilityValue(store.isReloadingNotificationsAfterError ? "진행 중" : "")
+                  .padding(.horizontal, 8).padding(.bottom, 5)
+              }
               if store.operations.error.contains("Atlassian") && store.session.online {
                 AccountRecoveryLinks(tokenPage: AccountRecovery.needsCredentialReview(error: store.operations.error)
                   ? AccountRecovery.tokenPage(provider: "atlassian", baseURL: "") : nil,
