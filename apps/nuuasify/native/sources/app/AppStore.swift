@@ -155,6 +155,27 @@ extension Notification.Name {
     _ = await operations.perform("refresh")
   }
 
+  var isReloadingNotificationsAfterError: Bool { operations.busy.contains("refresh") }
+  var canReloadNotificationsAfterError: Bool {
+    session.online && !session.isDemo && !session.connectedAccounts.isEmpty
+      && !operations.error.isEmpty && !isRefreshing && !inbox.isReading
+  }
+  func reloadNotificationsAfterError() async {
+    guard canReloadNotificationsAfterError else { return }
+    let generation = session.accountGeneration
+    let errorRevision = operations.errorRevision
+    // This is a fresh notification query, never a replay of the failed command.
+    let result = await operations.perform("refresh", shouldReportError: { [weak self] in
+      self?.isCurrentNotificationReload(generation: generation, errorRevision: errorRevision) == true
+    })
+    guard result != nil, isCurrentNotificationReload(generation: generation, errorRevision: errorRevision) else { return }
+    operations.error = ""
+  }
+  private func isCurrentNotificationReload(generation: Int, errorRevision: Int) -> Bool {
+    generation == session.accountGeneration && errorRevision == operations.errorRevision
+      && session.online && !session.isDemo && !session.connectedAccounts.isEmpty
+  }
+
   func retryAccount(_ account: ConnectedAccount) async {
     _ = await operations.perform("account-retry", .string(account.id), key: "retry-" + account.id)
   }
