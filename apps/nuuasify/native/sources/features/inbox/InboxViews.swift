@@ -78,6 +78,8 @@ struct InboxView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ScrollViewReader { reader in
+          // Rebuild the viewport when switching between All and Unread. A reused
+          // lazy scroll view can leave the shorter document outside the viewport.
           NativeScrollView(position: scrollPosition) {
             InboxExitRows(input: exitInput, position: scrollPosition, presentation: exits, header: { hasNoRows in
               if store.session.isDemo {
@@ -131,7 +133,8 @@ struct InboxView: View {
                 }
               }
             })
-          }.onChange(of: store.inbox.focusedNotificationID) { id in if let id = id { reader.scrollTo(id) } }
+          }.id(store.inbox.unreadOnly)
+            .onChange(of: store.inbox.focusedNotificationID) { id in if let id = id { reader.scrollTo(id) } }
             .onChange(of: store.inbox.inboxNavigationRevision) { _ in
               DispatchQueue.main.async { if let id = store.inbox.focusedNotificationID { reader.scrollTo(id) } }
             }
