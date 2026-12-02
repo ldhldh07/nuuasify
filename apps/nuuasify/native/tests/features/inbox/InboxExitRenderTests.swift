@@ -248,6 +248,41 @@ import SwiftUI
     }
     host.layoutSubtreeIfNeeded()
     pump(0.4)
+    do {
+      var history = fixture.object
+      history["notifications"] = .array(notifications.map { notification in
+        var item = notification.object
+        item["read"] = .bool(true)
+        return .object(item)
+      })
+      let allMode = descendants(host).first { label($0) == "전체" }
+      expect(allMode.map(press) == true, "the actual All tab can be selected")
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(history)]))
+      pump(0.2)
+      store.inbox.toggleProduct("jira")
+      pump(0.2)
+      guard let scroll = scrollView(host), let document = scroll.documentView else {
+        fatalError("the All tab scroll view must mount")
+      }
+      let bottom = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      pump(0.1)
+      expect(position.offset > 100, "the All tab is scrolled away from its beginning")
+      history["notifications"] = .array([notifications[0]] + history["notifications"]!.array.dropFirst())
+      store.receive(frame: .object(["event": .string("changed"), "value": .object(history)]))
+      pump(0.2)
+      let unreadMode = descendants(host).first { label($0) == "미읽음" }
+      expect(unreadMode.map(press) == true, "the actual Unread tab can be selected after an arrival")
+      pump(0.4)
+      capture(host, name: "single-unread-from-all")
+      expect(store.inbox.unreadOnly && store.inbox.unreadCount == 1
+        && descendants(host).filter { label($0) == "읽음으로 표시" }.count == 1 && position.offset < 1,
+        "Unread displays the one new row after switching from scrolled All history")
+      store.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+      pump(0.2)
+      print("single unread after All tab regression: ok")
+    }
     var pending = fixture.object
     pending["notifications"] = .array([])
     var pendingAccount = fixture["accounts"].array[0].object
