@@ -151,10 +151,6 @@ struct InboxView: View {
   }
 }
 struct InboxProductHeader: View {
-  private static let rowHeight: CGFloat = 33
-  private static let sectionGap: CGFloat = 6
-  static func height(isFirst: Bool) -> CGFloat { rowHeight + (isFirst ? 0 : sectionGap) }
-
   @ObservedObject var store: AppStore
   let product: String
   let count: Int
@@ -170,9 +166,9 @@ struct InboxProductHeader: View {
         Text("\(count)").font(.system(size: 9, weight: .medium)).foregroundColor(AppTheme.muted)
           .padding(.horizontal, 4).padding(.vertical, 1).background(AppTheme.line).cornerRadius(3)
         Spacer(); AppIcon(name: "chevron", size: 12).rotationEffect(.degrees(expanded ? 90 : 0))
-      }.padding(.horizontal, 12).frame(height: Self.rowHeight).background(AppTheme.surfaceLight)
+      }.padding(.horizontal, 12).frame(height: InboxProductHeaderLayout.rowHeight).background(AppTheme.surfaceLight)
         .overlay(AppTheme.line.frame(height: 1), alignment: .bottom).contentShape(Rectangle())
-    }.buttonStyle(.plain).padding(.top, isFirst ? 0 : Self.sectionGap)
+    }.buttonStyle(.plain).padding(.top, isFirst ? 0 : InboxProductHeaderLayout.sectionGap)
       .background(AppTheme.canvas)
       .accessibilityLabel("\(productName(product)) 알림 \(count)개").accessibilityValue(expanded ? "펼쳐짐" : "접힘")
   }

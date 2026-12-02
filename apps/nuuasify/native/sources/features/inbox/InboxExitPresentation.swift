@@ -225,6 +225,12 @@ private struct InboxRowFrames: PreferenceKey {
   }
 }
 
+enum InboxProductHeaderLayout {
+  static let rowHeight: CGFloat = 33
+  static let sectionGap: CGFloat = 6
+  static func height(isFirst: Bool) -> CGFloat { rowHeight + (isFirst ? 0 : sectionGap) }
+}
+
 // Rendering consumes a visual projection; it does not start or delay reads.
 struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
   let input: InboxExitInput
@@ -245,8 +251,8 @@ struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
       let (start, end) = bounds
       return (id: rows[start].id, index: index, headerIndex: start, rows: rows[(start + 1)..<end])
     }
-    let firstHeaderHeight = InboxProductHeader.height(isFirst: productStarts.first == 0)
-    let followingHeaderHeight = InboxProductHeader.height(isFirst: false)
+    let firstHeaderHeight = InboxProductHeaderLayout.height(isFirst: productStarts.first == 0)
+    let followingHeaderHeight = InboxProductHeaderLayout.height(isFirst: false)
     let currentIDs = Set(input.rows.map(\.id))
     let currentBundleIDs = Set(input.rows.compactMap { row -> String? in
       if case .bundleHeader(let bundle) = row { return bundle.id }; return nil
@@ -266,7 +272,7 @@ struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
           let naturalTop = geometry.frame(in: .named(position.coordinateSpaceID)).minY
           content(section.headerIndex, rows[section.headerIndex], nil)
             .offset(y: max(0, stickyTop - naturalTop))
-        }.frame(height: InboxProductHeader.height(isFirst: section.headerIndex == 0)).zIndex(1)
+        }.frame(height: InboxProductHeaderLayout.height(isFirst: section.headerIndex == 0)).zIndex(1)
         LazyVStack(alignment: .leading, spacing: 0) {
           renderRows(section.rows, currentIDs: currentIDs, bundlePositions: currentBundlePositions)
         }
