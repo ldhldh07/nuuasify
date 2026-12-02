@@ -193,16 +193,27 @@ impl AccountStore {
         Ok(id)
     }
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
-        if self.session.remove(id).is_some() {
-            return Ok(());
-        }
-        let old = self.data["accounts"].clone();
+        let session = self.session.remove(id);
+        let old = self.data.clone();
         self.data["accounts"]
             .as_array_mut()
             .unwrap()
             .retain(|a| a["id"] != id);
+        if let Some(entries) = self
+            .data
+            .get_mut("readOutbox")
+            .and_then(Value::as_array_mut)
+        {
+            entries.retain(|entry| entry["accountId"] != id);
+        }
+        if session.is_some() && old == self.data {
+            return Ok(());
+        }
         if let Err(e) = self.save() {
-            self.data["accounts"] = old;
+            self.data = old;
+            if let Some(session) = session {
+                self.session.insert(id.into(), session);
+            }
             return Err(e);
         }
         Ok(())
@@ -262,6 +273,26 @@ impl AccountStore {
             return Err(e);
         }
         Ok(self.settings())
+    }
+    pub(crate) fn read_outbox(&self) -> Value {
+        self.data
+            .get("readOutbox")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+    }
+    pub(crate) fn save_read_outbox(&mut self, value: Value) -> Result<(), String> {
+        let previous = self.data.get("readOutbox").cloned();
+        self.data["readOutbox"] = value;
+        if let Err(error) = self.save() {
+            match previous {
+                Some(value) => self.data["readOutbox"] = value,
+                None => {
+                    self.data.as_object_mut().unwrap().remove("readOutbox");
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
     }
     fn save(&self) -> Result<(), String> {
         private_directory(&self.directory)?;
