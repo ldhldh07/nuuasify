@@ -106,6 +106,61 @@ import SwiftUI
       "notifications": .array(notifications), "settings": .object([:]), "online": .bool(true),
     ])
     do {
+      var groupedFixture = fixture.object
+      groupedFixture["accounts"] = .array(fixture["accounts"].array + [.object([
+        "id": .string("gitlab-account"), "provider": .string("gitlab"), "name": .string("합성 GitLab 계정"),
+      ])])
+      groupedFixture["notifications"] = .array(notifications + notifications.map { notification in
+        var item = notification.object
+        item["id"] = .string("gitlab-" + notification["id"].string)
+        item["accountId"] = .string("gitlab-account")
+        item["product"] = .string("gitlab")
+        return .object(item)
+      })
+      let groupedStore = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
+      groupedStore.receive(frame: .object(["event": .string("changed"), "value": .object(groupedFixture)]))
+      groupedStore.inbox.toggleProduct("jira")
+      let groupedPosition = NativeScrollPosition()
+      let groupedWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 454, height: 500),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      groupedWindow.isReleasedWhenClosed = false
+      let groupedHost = NSHostingView(rootView: VStack(spacing: 0) {
+        InboxToolbar(store: groupedStore)
+        InboxView(store: groupedStore, scrollPosition: groupedPosition, connect: {})
+      }.frame(width: 454, height: 500).background(AppTheme.canvas))
+      groupedWindow.contentView = groupedHost
+      groupedWindow.orderBack(nil)
+      defer { groupedWindow.contentView = nil; groupedWindow.close() }
+      pump(0.25)
+      guard let scroll = scrollView(groupedHost), let document = scroll.documentView else {
+        fatalError("the grouped inbox must mount")
+      }
+      func productButton(_ product: String) -> NSObject? {
+        descendants(groupedHost).first {
+          label($0).hasPrefix("\(product) 알림 ") && ["펼쳐짐", "접힘"].contains(accessibilityValue($0))
+        }
+      }
+      let offset: CGFloat = 410
+      let origin = document.isFlipped ? document.bounds.minY + offset
+        : document.bounds.maxY - scroll.contentView.bounds.height - offset
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: origin))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      pump(0.25)
+      capture(groupedHost, name: "stacked-product-headers")
+      let viewport = groupedWindow.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+      let headerFrames = ["Jira", "GitLab"].compactMap {
+        (productButton($0)?.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
+      }
+      expect(groupedPosition.offset > 400 && headerFrames.count == 2
+        && abs(viewport.maxY - headerFrames[0].maxY) < 2
+        && headerFrames[0].minY >= headerFrames[1].maxY - 1 && viewport.maxY - headerFrames[1].minY < 80,
+        "Jira and GitLab buttons stack in order at the top of a scrolled GitLab section")
+      expect(productButton("GitLab").map(press) == true, "the stacked GitLab button can be pressed")
+      pump(0.25)
+      expect(groupedStore.inbox.collapsedProducts == ["jira", "gitlab"], "the pressed GitLab section collapses independently")
+      print("stacked product headers regression: ok")
+    }
+    do {
       let reloads = Reads()
       let reloadStore = AppStore(request: { method, arguments in
         await reloads.record(method)
