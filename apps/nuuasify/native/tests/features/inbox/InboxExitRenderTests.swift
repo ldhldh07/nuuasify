@@ -249,6 +249,34 @@ import SwiftUI
     host.layoutSubtreeIfNeeded()
     pump(0.4)
     do {
+      func jiraHeader() -> NSObject? {
+        descendants(host).first { label($0).hasPrefix("Jira 알림 ") }
+      }
+      func headerFrame() -> NSRect? {
+        guard let header = jiraHeader(), header.responds(to: NSSelectorFromString("accessibilityFrame")) else { return nil }
+        return (header.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue
+      }
+      guard let scroll = scrollView(host), let document = scroll.documentView,
+        let initialFrame = headerFrame() else { fatalError("the Jira section must mount") }
+      let offset: CGFloat = 240
+      let origin = document.isFlipped ? document.bounds.minY + offset
+        : document.bounds.maxY - scroll.contentView.bounds.height - offset
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: origin))
+      scroll.reflectScrolledClipView(scroll.contentView)
+      pump(0.25)
+      capture(host, name: "pinned-product-header")
+      expect(position.offset > 100 && headerFrame().map { abs($0.minY - initialFrame.minY) < 2 } == true,
+        "the Jira header stays at the viewport top while its rows scroll")
+      expect(jiraHeader().map(press) == true, "the pinned Jira header can be pressed")
+      pump(0.25)
+      expect(store.inbox.collapsedProducts.contains("jira") && jiraHeader().map(accessibilityValue) == "접힘",
+        "pressing the pinned header collapses its section")
+      capture(host, name: "collapsed-pinned-product-header")
+      expect(jiraHeader().map(press) == true, "the collapsed header can reopen its section")
+      pump(0.25)
+      print("pinned product header regression: ok")
+    }
+    do {
       var history = fixture.object
       history["notifications"] = .array(notifications.map { notification in
         var item = notification.object

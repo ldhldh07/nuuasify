@@ -169,6 +169,7 @@ struct InboxProductHeader: View {
       }.padding(.horizontal, 12).padding(.vertical, 9).background(AppTheme.surfaceLight)
         .overlay(AppTheme.line.frame(height: 1), alignment: .bottom).contentShape(Rectangle())
     }.buttonStyle(.plain).padding(.top, isFirst ? 0 : 6)
+      .background(AppTheme.canvas)
       .accessibilityLabel("\(productName(product)) 알림 \(count)개").accessibilityValue(expanded ? "펼쳐짐" : "접힘")
   }
 }

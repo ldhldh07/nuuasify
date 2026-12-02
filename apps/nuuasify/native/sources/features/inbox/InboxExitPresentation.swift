@@ -237,33 +237,55 @@ struct InboxExitRows<RowContent: View, Header: View, Footer: View>: View {
 
   var body: some View {
     let rows = presentation.renderedRows(for: input, reduceMotion: reduceMotion)
+    let productStarts = rows.indices.filter { index in
+      if case .productHeader = rows[index] { return true }
+      return false
+    }
+    let sections = zip(productStarts, productStarts.dropFirst() + [rows.endIndex]).map { start, end in
+      (id: rows[start].id, headerIndex: start, rows: rows[(start + 1)..<end])
+    }
     let currentIDs = Set(input.rows.map(\.id))
     let currentBundleIDs = Set(input.rows.compactMap { row -> String? in
       if case .bundleHeader(let bundle) = row { return bundle.id }; return nil
     })
     let currentBundlePositions = inboxBundleChildren(input.rows, expandedIDs: currentBundleIDs)
     VStack(alignment: .leading, spacing: 0) {
-      LazyVStack(alignment: .leading, spacing: 0) {
+      LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
         header(rows.isEmpty)
-        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-          let isExiting = !currentIDs.contains(row.id) && presentation.exitingIDs.contains(row.id)
-          let isFading = isExiting && presentation.fadingIDs.contains(row.id)
-          content(index, row, currentIDs.contains(row.id)
-            ? currentBundlePositions[row.id] : presentation.bundlePosition(for: row.id))
-            .background(GeometryReader { geometry in
-              Color.clear.preference(key: InboxRowFrames.self,
-                value: [row.id: geometry.frame(in: .named(position.coordinateSpaceID))])
-            })
-            .offset(x: isFading ? InboxExitPresentation.exitDistance : 0)
-            .opacity(isFading ? 0 : 1)
-            .disabled(isExiting)
-            .allowsHitTesting(!isExiting)
-            .accessibilityHidden(isExiting)
-            .transition(.identity)
+        renderRows(rows.prefix(upTo: productStarts.first ?? rows.endIndex),
+          currentIDs: currentIDs, bundlePositions: currentBundlePositions)
+        ForEach(sections, id: \.id) { section in
+          Section {
+            renderRows(section.rows, currentIDs: currentIDs, bundlePositions: currentBundlePositions)
+          } header: {
+            content(section.headerIndex, rows[section.headerIndex], nil)
+          }
         }
       }
       footer()
     }
     .onPreferenceChange(InboxRowFrames.self) { presentation.record(frames: $0) }
+  }
+
+  private func renderRows(
+    _ rows: ArraySlice<InboxRow>, currentIDs: Set<String>, bundlePositions: [String: BundleChildPosition]
+  ) -> some View {
+    ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+      let isCurrent = currentIDs.contains(row.id)
+      let isExiting = !isCurrent && presentation.exitingIDs.contains(row.id)
+      let isFading = isExiting && presentation.fadingIDs.contains(row.id)
+      content(rows.startIndex + offset, row,
+        isCurrent ? bundlePositions[row.id] : presentation.bundlePosition(for: row.id))
+        .background(GeometryReader { geometry in
+          Color.clear.preference(key: InboxRowFrames.self,
+            value: [row.id: geometry.frame(in: .named(position.coordinateSpaceID))])
+        })
+        .offset(x: isFading ? InboxExitPresentation.exitDistance : 0)
+        .opacity(isFading ? 0 : 1)
+        .disabled(isExiting)
+        .allowsHitTesting(!isExiting)
+        .accessibilityHidden(isExiting)
+        .transition(.identity)
+    }
   }
 }
