@@ -258,7 +258,6 @@ fn assert_completed_rescan_keeps_read_coverage(fail_read: bool) {
         }),
         Arc::new(move || clock.load(Ordering::SeqCst)),
     );
-    let waits = f.capture_read_retry_waits();
     let id = f.account("atlassian");
     f.service.refresh(0);
     assert_eq!(
@@ -313,29 +312,14 @@ fn assert_completed_rescan_keeps_read_coverage(fail_read: bool) {
         .collect::<HashSet<_>>();
     assert_eq!(
         unread,
-        if fail_read {
-            HashSet::from(["a", "b", "c", "d", "new"])
-        } else {
-            HashSet::from(["b", "c", "d", "new"])
-        }
+        HashSet::from(["b", "c", "d", "new"])
     );
     assert_eq!(snapshot["accounts"][0]["unreadScanComplete"], true);
     assert_eq!(snapshot["accounts"][0]["unreadError"], Value::Null);
     assert_eq!(snapshot["accounts"][0]["checkingUnread"], false);
-    assert_eq!(writes.load(Ordering::SeqCst), if fail_read { 2 } else { 1 });
-    assert_eq!(
-        *waits.lock().unwrap(),
-        if fail_read {
-            vec![Duration::from_secs(1)]
-        } else {
-            vec![]
-        }
-    );
-    if fail_read {
-        assert_eq!(read_result.unwrap_err(), "synthetic read server failure");
-    } else {
-        assert!(read_result.is_ok());
-    }
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+    assert!(read_result.is_ok(), "the durable intention remains accepted on transient failure");
+    assert_eq!(snapshot["accounts"][0]["pendingReadCount"], if fail_read { 1 } else { 0 });
     assert!(f
         .events
         .lock()

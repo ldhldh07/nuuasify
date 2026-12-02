@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod read_outbox;
+use read_outbox::ReadOutbox;
 mod reconciliation;
 mod unread;
 use reconciliation::{merge_feed_items, merge_older_items, preserve_comment_bodies};
@@ -27,14 +29,6 @@ const COMMENT_FIELDS: [&str; 4] = [
 ];
 type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
-#[cfg(test)]
-type ReadRetryWait = Arc<dyn Fn(Duration) + Send + Sync>;
-
-fn transient_read_retry_delay(cause: &ProviderError) -> Option<Duration> {
-    (matches!(cause.status, Some(500 | 502 | 503 | 504))
-        && cause.retry_after_ms.is_none_or(|delay| delay == 0))
-    .then_some(Duration::from_secs(1))
-}
 
 #[derive(Default, Clone)]
 struct RequestState {
@@ -204,14 +198,13 @@ pub struct NativeService {
     emit: Emit,
     now: Clock,
     state: Mutex<State>,
+    read_outbox: Mutex<ReadOutbox>,
     publication: Mutex<()>,
     persistence: Mutex<()>,
     running: AtomicBool,
     stopped: AtomicBool,
     poll_generation: AtomicU64,
     wake: (Mutex<()>, Condvar),
-    #[cfg(test)]
-    read_retry_wait: Mutex<Option<ReadRetryWait>>,
 }
 
 impl NativeService {
@@ -238,21 +231,34 @@ impl NativeService {
         emit: Emit,
         now: Clock,
     ) -> Arc<Self> {
+        let read_outbox = ReadOutbox::load(store.lock().unwrap().read_outbox());
+        let mut state = State::default();
+        for entry in read_outbox
+            .entries
+            .iter()
+            .filter(|e| !e.sent && e.server_until > now())
+        {
+            let retry = state
+                .notification_requests
+                .entry(entry.account_id.clone())
+                .or_default();
+            retry.next_retry_at = retry.next_retry_at.max(entry.server_until);
+            retry.retry_after_until = retry.retry_after_until.max(entry.server_until);
+        }
         Arc::new(Self {
+            read_outbox: Mutex::new(read_outbox),
             store,
             providers,
             notification_rules: rules::RuleFormatter::default(),
             emit,
             now,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(state),
             publication: Mutex::new(()),
             persistence: Mutex::new(()),
             running: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             poll_generation: AtomicU64::new(0),
             wake: (Mutex::new(()), Condvar::new()),
-            #[cfg(test)]
-            read_retry_wait: Mutex::new(None),
         })
     }
     pub(crate) fn store_accounts(&self) -> Vec<Value> {
@@ -302,6 +308,7 @@ impl NativeService {
         let accounts = self.store_accounts();
         let settings = self.store_settings();
         let include_comments = comment_rules_enabled(&settings);
+        let outbox = self.read_outbox.lock().unwrap().clone();
         let state = self.state.lock().unwrap();
         let mut public_accounts = Vec::new();
         let mut items = Vec::new();
@@ -309,6 +316,16 @@ impl NativeService {
             let id = text(account, "id");
             let cached = state.notifications.get(id);
             let mut value = account.clone();
+            let queued: Vec<_> = outbox
+                .entries
+                .iter()
+                .filter(|e| e.account_id == id && !e.sent)
+                .collect();
+            value["pendingReadCount"] = json!(queued.len());
+            value["readSyncError"] = json!(outbox.load_error.as_ref().or_else(|| queued
+                .iter()
+                .find(|e| e.blocked)
+                .and_then(|e| e.error.as_ref())));
             value["syncing"] = json!(state.notification_flights.contains_key(id));
             value["lastSyncAt"] = json!(cached.and_then(|e| e.last_sync_at));
             value["error"] = json!(cached.and_then(|e| e.error.as_ref()));
@@ -321,7 +338,11 @@ impl NativeService {
             let mut pending_comments = HashSet::new();
             let mut failed_comments = HashSet::new();
             let mut unavailable_comments = HashSet::new();
-            for item in cached.into_iter().flat_map(|entry| &entry.feed.items) {
+            let mut displayed_items = cached
+                .map(|entry| entry.feed.items.clone())
+                .unwrap_or_default();
+            outbox.overlay(id, &mut displayed_items);
+            for item in &displayed_items {
                 if item["read"] == true || is_hidden_own_activity(item, account, &settings) {
                     continue;
                 }
@@ -383,9 +404,7 @@ impl NativeService {
                     .map_or(0, |s| s.next_retry_at),
             );
             public_accounts.push(value);
-            if let Some(cached) = cached {
-                items.extend(cached.feed.items.clone());
-            }
+            items.extend(displayed_items);
         }
         let online = state.online;
         drop(state);
@@ -451,9 +470,27 @@ impl NativeService {
         }
     }
     pub fn set_online(&self, online: bool, refresh: bool) {
-        self.state.lock().unwrap().online = online;
+        let was_online = {
+            let mut state = self.state.lock().unwrap();
+            let previous = state.online;
+            state.online = online;
+            previous
+        };
+        if online && !was_online {
+            let _ = self.update_read_outbox(|queue| {
+                for entry in &mut queue.entries {
+                    if !entry.blocked {
+                        entry.retry_at = entry.server_until;
+                    }
+                }
+                Ok(())
+            });
+        }
         self.publish();
         if online && refresh {
+            for account in self.store_accounts() {
+                self.flush_read_outbox(text(&account, "id"));
+            }
             self.refresh(0);
         }
     }
@@ -512,6 +549,7 @@ impl NativeService {
             let service = self.clone();
             std::thread::spawn(move || {
                 if service.running.load(Ordering::SeqCst) {
+                    service.flush_read_outbox(&id);
                     service.sync_account(&id, 0);
                 }
                 service
@@ -644,6 +682,11 @@ impl NativeService {
     }
     fn remove_account(&self, id: &str) -> Result<Value, String> {
         self.store_remove(id)?;
+        self.read_outbox
+            .lock()
+            .unwrap()
+            .entries
+            .retain(|entry| entry.account_id != id);
         let mut state = self.state.lock().unwrap();
         *state.generations.entry(id.to_owned()).or_default() += 1;
         state.notifications.remove(id);
@@ -682,6 +725,16 @@ impl NativeService {
         }
         drop(state);
         self.providers.retry_failed_comments(id);
+        self.update_read_outbox(|queue| {
+            for entry in &mut queue.entries {
+                if entry.account_id == id && !entry.sent {
+                    entry.blocked = false;
+                    entry.retry_at = entry.server_until;
+                }
+            }
+            Ok(())
+        })?;
+        self.flush_read_outbox(id);
         self.sync_account(id, 0);
         Ok(self.snapshot())
     }
@@ -689,7 +742,10 @@ impl NativeService {
         let accounts = self.store_accounts();
         std::thread::scope(|scope| {
             for account in &accounts {
-                scope.spawn(move || self.sync_account(text(account, "id"), min_age_ms));
+                scope.spawn(move || {
+                    self.flush_read_outbox(text(account, "id"));
+                    self.sync_account(text(account, "id"), min_age_ms);
+                });
             }
         });
     }
@@ -698,13 +754,19 @@ impl NativeService {
         account: &Value,
         continuation: &Value,
         previous: &[Value],
-    ) -> Result<NotificationFeed, ProviderError> {
+    ) -> Result<(NotificationFeed, Vec<Value>), ProviderError> {
         let settings = self.store_settings();
         let include_comments = comment_rules_enabled(&settings);
         let enrich = account["provider"] == "atlassian" && include_comments;
         let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
         let mut result: NotificationFeed = serde_json::from_value(result)
             .map_err(|_| ProviderError::new("알림 응답 형식이 예상과 달라요."))?;
+        // Preserve an actual server receipt before cached/retained rows are merged.
+        let received = result
+            .items
+            .iter()
+            .map(|item| json!({"id":item["id"],"read":item["read"]}))
+            .collect();
         let mut items = result.items;
         // A continuation preserves local reads for duplicates; new poll items get budget first.
         merge_feed_items(&mut items, previous, has_value(continuation));
@@ -714,7 +776,7 @@ impl NativeService {
                 .enrich_notification_comments(account, items)?;
         }
         result.items = items;
-        Ok(result)
+        Ok((result, received))
     }
     fn sync_account(&self, id: &str, min_age_ms: u64) {
         let (flight, previous, generation) = {
@@ -765,7 +827,8 @@ impl NativeService {
                 .filter(|p| p.history_loaded || p.unread.required)
                 .map(|p| p.feed.items.clone())
                 .unwrap_or_default();
-            let mut result = self.read_notifications(&account, &Value::Null, &retained)?;
+            let (mut result, received) =
+                self.read_notifications(&account, &Value::Null, &retained)?;
             let unread_required = if account["provider"] == "gitlab" {
                 result.continuation["pending"]
                     .as_u64()
@@ -791,6 +854,8 @@ impl NativeService {
             if *state.generations.get(id).unwrap_or(&0) != generation {
                 return Ok(None);
             }
+            let outbox = self.read_outbox.lock().unwrap().clone();
+            outbox.overlay(id, &mut result.items);
             // A detail worker may finish while the full feed is in flight.
             // Merge from current state, never its older pre-network snapshot.
             let current = state.notifications.get(id);
@@ -891,6 +956,14 @@ impl NativeService {
                 .entry(id.into())
                 .or_default()
                 .reset();
+            drop(state);
+            // Commit the displayed feed first: a later profile/enrichment failure
+            // must never remove an override while the old cache is still unread.
+            self.update_read_outbox(|queue| {
+                queue.observed(id, &received);
+                Ok(())
+            })
+            .map_err(provider_error)?;
             Ok(Some(fresh))
         })();
         let succeeded = matches!(result, Ok(Some(_)));
@@ -931,7 +1004,9 @@ impl NativeService {
             self.providers.forget_comment_schedule(id);
         }
         flight.finish(Ok(Value::Null));
-        let arrivals = crate::notification_activity::annotate(&arrivals);
+        let mut arrivals = crate::notification_activity::annotate(&arrivals);
+        self.read_outbox.lock().unwrap().overlay(id, &mut arrivals);
+        arrivals.retain(|item| item["read"] != true);
         let notified = !arrivals.is_empty()
             && self.online()
             && self.active(id, generation)
@@ -1177,7 +1252,9 @@ impl NativeService {
             &visible_activities(candidates, &self.store_accounts(), &settings),
             &settings["notificationRules"],
         );
-        let arrivals = crate::notification_activity::annotate(&arrivals);
+        let mut arrivals = crate::notification_activity::annotate(&arrivals);
+        self.read_outbox.lock().unwrap().overlay(id, &mut arrivals);
+        arrivals.retain(|item| item["read"] != true);
         if arrivals.is_empty() || !self.comment_details_active(id, generation) {
             return false;
         }
@@ -1298,13 +1375,15 @@ impl NativeService {
             .map_err(provider_error)
             .and_then(|account| {
                 self.read_notifications(&account, &previous.feed.continuation, &previous.feed.items)
-                    .map(|feed| (account, feed))
+                    .map(|(feed, received)| (account, feed, received))
             });
+        let mut received = Vec::new();
         if self.active(id, generation) {
             let mut state = self.state.lock().unwrap();
             if *state.generations.get(id).unwrap_or(&0) == generation {
                 match result {
-                    Ok((account, mut result)) => {
+                    Ok((account, mut result, receipt)) => {
+                        received = receipt;
                         let entry = state.notifications.get_mut(id).unwrap();
                         merge_older_items(
                             &account,
@@ -1338,6 +1417,16 @@ impl NativeService {
                 }
             }
         }
+        if !received.is_empty() && self.active(id, generation) {
+            if let Err(error) = self.update_read_outbox(|queue| {
+                queue.observed(id, &received);
+                Ok(())
+            }) {
+                if let Some(entry) = self.state.lock().unwrap().notifications.get_mut(id) {
+                    entry.older_error = Some(error);
+                }
+            }
+        }
         self.state.lock().unwrap().notification_flights.remove(id);
         if !self.account_exists(id) {
             self.providers.forget_comment_schedule(id);
@@ -1350,21 +1439,31 @@ impl NativeService {
         drop(guard);
         self.snapshot()
     }
-    fn wait_before_read_retry(&self, delay: Duration) {
-        #[cfg(test)]
-        {
-            let wait = self.read_retry_wait.lock().unwrap().clone();
-            if let Some(wait) = wait {
-                wait(delay);
-                return;
+    fn update_read_outbox<T>(
+        &self,
+        update: impl FnOnce(&mut ReadOutbox) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_store_write(|| {
+            let mut queue = self.read_outbox.lock().unwrap();
+            if let Some(error) = &queue.load_error {
+                return Err(error.clone());
             }
-        }
-        let guard = self.wake.0.lock().unwrap();
-        let _ = self
-            .wake
-            .1
-            .wait_timeout_while(guard, delay, |_| !self.stopped.load(Ordering::SeqCst))
-            .unwrap();
+            let before = queue.clone();
+            let result = match update(&mut queue) {
+                Ok(value) => value,
+                Err(error) => {
+                    *queue = before;
+                    return Err(error);
+                }
+            };
+            if queue.value() != before.value() {
+                if let Err(error) = self.store.lock().unwrap().save_read_outbox(queue.value()) {
+                    *queue = before;
+                    return Err(error);
+                }
+            }
+            Ok(result)
+        })
     }
     fn mark_read(&self, input: &Value) -> Result<Value, String> {
         if !input.is_object() {
@@ -1379,148 +1478,158 @@ impl NativeService {
             Some(value) => value.as_bool().ok_or("올바르지 않은 읽음 요청이에요.")?,
         };
         let id = text(input, "accountId");
-        let account = self.store_credentials(id)?;
-        let selection: HashSet<ValueKey> = ids.iter().map(|v| ValueKey(v.to_string())).collect();
-        let (before, generation) = loop {
-            let mut state = self.state.lock().unwrap();
-            if let Some(flight) = state.notification_flights.get(id).cloned() {
-                drop(state);
-                let _ = flight.wait();
-                continue;
-            }
-            if state
-                .notification_requests
-                .get(id)
-                .is_some_and(|request| request.server_wait_active((self.now)()))
-            {
-                return Err(
-                    "서버 요청 제한으로 기다리는 중이에요. 잠시 후 다시 시도해 주세요.".into(),
-                );
-            }
-            if state.mutations.contains(id) {
-                return Err("이전 읽음 처리가 끝난 뒤 다시 시도해 주세요.".into());
-            }
-            let before = state
-                .notifications
-                .get(id)
-                .map(|e| e.feed.items.clone())
-                .unwrap_or_default();
-            if before
+        if !self.account_exists(id) {
+            return Err("계정을 찾을 수 없어요.".into());
+        }
+        let unique = ids.iter().cloned().collect::<HashSetValue>().0;
+        let server_until = {
+            let state = self.state.lock().unwrap();
+            let items = state.notifications.get(id).map(|e| &e.feed.items);
+            if unique
                 .iter()
-                .filter(|i| selection.contains(&ValueKey(i["id"].to_string())))
-                .count()
-                != selection.len()
+                .any(|id| !items.is_some_and(|items| items.iter().any(|item| item["id"] == *id)))
             {
                 return Err("현재 목록에서 알림을 찾을 수 없어요. 새로고침해 주세요.".into());
             }
-            let mut changed = before.clone();
-            for item in &mut changed {
-                if selection.contains(&ValueKey(item["id"].to_string())) {
-                    item["read"] = json!(read);
+            state.notification_requests.get(id).map_or(0, |r| {
+                if r.rate_limited {
+                    r.next_retry_at
+                } else {
+                    r.retry_after_until
+                }
+            })
+        };
+        // Commit before publishing the optimistic projection or touching the network.
+        self.update_read_outbox(|queue| {
+            if !self.account_exists(id) {
+                return Err("계정을 찾을 수 없어요.".into());
+            }
+            queue.enqueue(id, &unique, read)?;
+            for entry in &mut queue.entries {
+                if entry.account_id == id && unique.contains(&entry.id) {
+                    entry.server_until = entry.server_until.max(server_until);
                 }
             }
-            let entry = state.notifications.get_mut(id).unwrap();
-            entry.feed.items = changed;
-            if !entry.unread.complete || entry.unread.loading {
-                entry.unread.continuation = Value::Null;
-                entry.unread.seen.clear();
-            }
-            if entry.unread.loading {
-                state.refresh_after_mutation.insert(id.into());
-            }
-            state.mutations.insert(id.into());
-            break (before, *state.generations.get(id).unwrap_or(&0));
-        };
-        self.publish();
-        let unique: Vec<Value> = ids
-            .iter()
-            .filter(|id| selection.contains(&ValueKey(id.to_string())))
-            .cloned()
-            .collect::<HashSetValue>()
-            .0;
-        let mut result = self.providers.mark_read(&account, &unique, read);
-        let retry_delay = result
-            .as_ref()
-            .err()
-            .filter(|_| account["provider"] == "atlassian")
-            .and_then(transient_read_retry_delay);
-        if let Some(delay) = retry_delay {
-            // Keep this mutation's optimistic state and ownership while the
-            // provider recovers, rather than making the user click it again.
-            self.wait_before_read_retry(delay);
-            let retry_active = !self.stopped.load(Ordering::SeqCst)
-                && self.online()
-                && self.active(id, generation)
-                && self
-                    .state
-                    .lock()
-                    .unwrap()
+            Ok(())
+        })?;
+        if !self.flush_read_outbox(id) {
+            self.publish();
+        }
+        Ok(self.snapshot())
+    }
+    fn flush_read_outbox(&self, id: &str) -> bool {
+        if self.stopped.load(Ordering::SeqCst) || !self.online() || !self.account_exists(id) {
+            return false;
+        }
+        let batch = self.read_outbox.lock().unwrap().due(id, (self.now)());
+        if batch.is_empty() {
+            return false;
+        }
+        let generation = {
+            let mut state = self.state.lock().unwrap();
+            if state.notification_flights.contains_key(id)
+                || state.mutations.contains(id)
+                || state
                     .notification_requests
                     .get(id)
-                    .is_none_or(|request| !request.server_wait_active((self.now)()));
-            if retry_active {
-                result = self.providers.mark_read(&account, &unique, read);
+                    .is_some_and(|r| r.server_wait_active((self.now)()))
+            {
+                return false;
             }
-        }
-        let server_wait = result.as_ref().err().is_some_and(|cause| {
-            cause.status == Some(429) || cause.retry_after_ms.is_some_and(|delay| delay > 0)
-        });
-        let active = self.active(id, generation);
-        let refresh = {
-            let mut state = self.state.lock().unwrap();
-            if active && *state.generations.get(id).unwrap_or(&0) == generation {
-                if let Err(cause) = &result {
-                    if let Some(entry) = state.notifications.get_mut(id) {
-                        entry.feed.items = before;
-                        if server_wait {
-                            entry.error = Some(cause.message.clone());
-                        }
-                    }
-                    if server_wait {
-                        state
-                            .notification_requests
-                            .entry(id.into())
-                            .or_default()
-                            .fail((self.now)(), cause);
-                    }
-                } else if account["provider"] == "gitlab" {
-                    if let Some(entry) = state.notifications.get_mut(id) {
-                        if has_value(&entry.feed.continuation) {
-                            entry.feed.continuation = json!({"pending":1,"done":1});
-                        }
-                    }
+            if let Some(entry) = state.notifications.get_mut(id) {
+                if !entry.unread.complete || entry.unread.loading {
+                    entry.unread.continuation = Value::Null;
+                    entry.unread.seen.clear();
+                }
+                if entry.unread.loading {
+                    state.refresh_after_mutation.insert(id.into());
                 }
             }
+            state.mutations.insert(id.into());
+            *state.generations.get(id).unwrap_or(&0)
+        };
+        self.publish();
+        // Each state-setting write is idempotent. Split opposite intentions, keeping
+        // their revisions so a late reply cannot acknowledge a newer user choice.
+        for read in [true, false] {
+            let selected: Vec<_> = batch.iter().filter(|e| e.read == read).cloned().collect();
+            if selected.is_empty() {
+                continue;
+            }
+            if self.stopped.load(Ordering::SeqCst) || !self.online() || !self.active(id, generation)
+            {
+                break;
+            }
+            let ids: Vec<_> = selected.iter().map(|e| e.id.clone()).collect();
+            let (result, credentials_blocked) = match self.store_credentials(id) {
+                Ok(account) => (self.providers.mark_read(&account, &ids, read), false),
+                Err(message) => (Err(provider_error(message)), true),
+            };
+            if !self.active(id, generation) {
+                break;
+            }
+            let mut bytes = [0_u8; 8];
+            let _ = getrandom::getrandom(&mut bytes);
+            let random = u64::from_ne_bytes(bytes);
+            let outcome = result.as_ref().map(|_| ()).map_err(|e| {
+                let transient = !credentials_blocked
+                    && e.status
+                        .is_none_or(|status| matches!(status, 408 | 429 | 500 | 502 | 503 | 504));
+                (
+                    e.message.clone(),
+                    !transient,
+                    e.retry_after_ms
+                        .unwrap_or(if e.status == Some(429) { 60_000 } else { 0 }),
+                )
+            });
+            if let Err(error) = self.update_read_outbox(|queue| {
+                queue.finish(&selected, outcome, (self.now)(), random);
+                Ok(())
+            }) {
+                // Keep the saved intention if acknowledgement persistence fails.
+                // Never silently lose it or roll back a user's read state.
+                if let Some(entry) = self.state.lock().unwrap().notifications.get_mut(id) {
+                    entry.error = Some(error);
+                }
+            }
+            let mut state = self.state.lock().unwrap();
+            if let Err(cause) = &result {
+                if cause.status == Some(429) || cause.retry_after_ms.is_some_and(|ms| ms > 0) {
+                    state
+                        .notification_requests
+                        .entry(id.into())
+                        .or_default()
+                        .fail((self.now)(), cause);
+                }
+            } else if let Some(entry) = state.notifications.get_mut(id) {
+                for item in &mut entry.feed.items {
+                    if ids.contains(&item["id"]) {
+                        item["read"] = json!(read);
+                    }
+                }
+                if has_value(&entry.feed.continuation)
+                    && self
+                        .store_accounts()
+                        .iter()
+                        .any(|a| a["id"] == id && a["provider"] == "gitlab")
+                {
+                    entry.feed.continuation = json!({"pending":1,"done":1});
+                }
+            }
+            if result.is_err() {
+                break;
+            }
+        }
+        let refresh = {
+            let mut state = self.state.lock().unwrap();
             state.mutations.remove(id);
             state.refresh_after_mutation.remove(id)
         };
         self.publish();
-        if let Err(cause) = result {
-            if server_wait
-                || self.stopped.load(Ordering::SeqCst)
-                || !self.online()
-                || !self.active(id, generation)
-            {
-                return Err(cause.message);
-            }
-            self.sync_account(id, 0);
-            let state = self.state.lock().unwrap();
-            let pending = state
-                .notifications
-                .get(id)
-                .map(|e| {
-                    e.feed.items.iter().any(|i| {
-                        selection.contains(&ValueKey(i["id"].to_string())) && i["read"] != read
-                    })
-                })
-                .unwrap_or(false);
-            if pending {
-                return Err(cause.message);
-            }
-        } else if refresh {
+        if refresh {
             self.sync_account(id, 0);
         }
-        Ok(self.snapshot())
+        true
     }
 }
 
@@ -2331,14 +2440,6 @@ mod tests {
         fn advance(&self, ms: u64) {
             self.clock.fetch_add(ms, Ordering::SeqCst);
         }
-        fn capture_read_retry_waits(&self) -> Arc<Mutex<Vec<Duration>>> {
-            let waits = Arc::new(Mutex::new(Vec::new()));
-            let captured = waits.clone();
-            *self.service.read_retry_wait.lock().unwrap() = Some(Arc::new(move |delay| {
-                captured.lock().unwrap().push(delay);
-            }));
-            waits
-        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -2851,226 +2952,25 @@ mod tests {
         });
         let f = Fixture::with_provider(|request| default_response(&request), Some(providers));
         let id = f.account("atlassian");
-        let waits = f.capture_read_retry_waits();
         f.service.refresh(0);
-        let error = f
+        let accepted = f
             .service
             .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-            .unwrap_err();
+            .unwrap();
         assert_eq!(writes.load(Ordering::SeqCst), 1);
-        assert!(waits.lock().unwrap().is_empty());
         assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
-        assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
         assert!(f.service.retry_account(&id).is_err());
-        assert!(!error.contains("private"));
+        assert!(!accepted.to_string().contains("private-server-token"));
         f.clock.store(90_999, Ordering::SeqCst);
         assert!(f
             .service
             .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-            .is_err());
+            .is_ok());
         assert_eq!(writes.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn transient_read_failure_recovers_without_publishing_a_rollback() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let writes = calls.clone();
-        let f = Fixture::new(move |request| {
-            if request["method"] == "markRead" {
-                let mut writes = writes.lock().unwrap();
-                writes.push(json!({"ids":request["ids"],"read":request["read"]}));
-                if writes.len() == 1 {
-                    return error("temporary server error", Some(500), None);
-                }
-            }
-            default_response(&request)
-        });
-        let id = f.account("atlassian");
-        let waits = f.capture_read_retry_waits();
-        f.service.refresh(0);
-        f.events.lock().unwrap().clear();
-        f.service
-            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-            .unwrap();
-        assert_eq!(
-            *calls.lock().unwrap(),
-            vec![
-                json!({"ids":["one"],"read":true}),
-                json!({"ids":["one"],"read":true}),
-            ]
-        );
-        assert_eq!(*waits.lock().unwrap(), vec![Duration::from_secs(1)]);
-        assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
-        assert!(f
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(name, _)| name == "changed")
-            .all(|(_, snapshot)| snapshot["notifications"][0]["read"] == true));
-    }
-
-    #[test]
-    fn transient_read_failure_retries_once_then_rolls_back() {
-        for status in [500, 502, 503, 504] {
-            let writes = Arc::new(AtomicU64::new(0));
-            let calls = writes.clone();
-            let f = Fixture::new(move |request| {
-                if request["method"] == "markRead" {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    return error("temporary server error", Some(status), None);
-                }
-                default_response(&request)
-            });
-            let id = f.account("atlassian");
-            let waits = f.capture_read_retry_waits();
-            f.service.refresh(0);
-            let result = f
-                .service
-                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}));
-            assert_eq!(result.unwrap_err(), "temporary server error");
-            assert_eq!(writes.load(Ordering::SeqCst), 2, "{status}");
-            assert_eq!(*waits.lock().unwrap(), vec![Duration::from_secs(1)]);
-            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
-            assert!(!f.service.state.lock().unwrap().mutations.contains(&id));
-        }
-    }
-
-    #[test]
-    fn read_retry_excludes_non_transient_and_server_directed_failures() {
-        for (status, retry_after) in [
-            (Some(400), None),
-            (Some(401), None),
-            (Some(403), None),
-            (Some(429), None),
-            (Some(501), None),
-            (None, None),
-            (Some(500), Some(90_000)),
-            (Some(503), Some(90_000)),
-        ] {
-            let writes = Arc::new(AtomicU64::new(0));
-            let calls = writes.clone();
-            let f = Fixture::new(move |request| {
-                if request["method"] == "markRead" {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    return error("request rejected", status, retry_after);
-                }
-                default_response(&request)
-            });
-            let id = f.account("atlassian");
-            let waits = f.capture_read_retry_waits();
-            f.service.refresh(0);
-            assert!(f
-                .service
-                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-                .is_err());
-            assert_eq!(
-                writes.load(Ordering::SeqCst),
-                1,
-                "{status:?} {retry_after:?}"
-            );
-            assert!(waits.lock().unwrap().is_empty());
-            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
-            if status == Some(429) || retry_after.is_some() {
-                assert!(f.service.retry_account(&id).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn gitlab_read_failure_does_not_use_the_atlassian_retry_policy() {
-        let writes = Arc::new(AtomicU64::new(0));
-        let calls = writes.clone();
-        let f = Fixture::new(move |request| {
-            if request["method"] == "markRead" {
-                calls.fetch_add(1, Ordering::SeqCst);
-                return error("partial todo update failed", Some(500), None);
-            }
-            default_response(&request)
-        });
-        let id = f.account("gitlab");
-        let waits = f.capture_read_retry_waits();
-        f.service.refresh(0);
-        assert!(f
-            .service
-            .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-            .is_err());
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
-        assert!(waits.lock().unwrap().is_empty());
-        assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
-    }
-
-    #[test]
-    fn read_retry_wait_retains_mutation_ownership_and_respects_invalidation() {
-        for invalidation in ["none", "stop", "offline", "removed", "server-wait"] {
-            let writes = Arc::new(AtomicU64::new(0));
-            let calls = writes.clone();
-            let f = Fixture::new(move |request| {
-                if request["method"] == "markRead" && calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    return error("temporary server error", Some(500), None);
-                }
-                default_response(&request)
-            });
-            let id = f.account("atlassian");
-            f.service.refresh(0);
-            let gate = Arc::new(Gate::default());
-            let incoming = gate.clone();
-            let _release = BacklogGateRelease(gate.clone());
-            *f.service.read_retry_wait.lock().unwrap() = Some(Arc::new(move |delay| {
-                assert_eq!(delay, Duration::from_secs(1));
-                incoming.enter();
-            }));
-            let service = f.service.clone();
-            let read_id = id.clone();
-            let task = thread::spawn(move || {
-                service.mark_read(&json!({"accountId":read_id,"ids":["one"],"read":true}))
-            });
-            gate.wait(1);
-            assert!(f.service.state.lock().unwrap().mutations.contains(&id));
-            assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
-            assert!(f
-                .service
-                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-                .is_err());
-            match invalidation {
-                "stop" => f.service.stop(),
-                "offline" => f.service.set_online(false, false),
-                "removed" => {
-                    f.service.remove_account(&id).unwrap();
-                }
-                "server-wait" => {
-                    f.service
-                        .state
-                        .lock()
-                        .unwrap()
-                        .notification_requests
-                        .entry(id.clone())
-                        .or_default()
-                        .fail(
-                            (f.service.now)(),
-                            &ProviderError {
-                                message: "server wait".into(),
-                                status: Some(429),
-                                retry_after_ms: Some(90_000),
-                            },
-                        );
-                }
-                _ => {}
-            }
-            gate.release();
-            assert_eq!(
-                task.join().unwrap().is_ok(),
-                invalidation == "none",
-                "{invalidation}"
-            );
-            assert_eq!(
-                writes.load(Ordering::SeqCst),
-                if invalidation == "none" { 2 } else { 1 },
-                "{invalidation}"
-            );
-            assert!(!f.service.state.lock().unwrap().mutations.contains(&id));
-        }
-    }
+    include!("native_service/read_outbox_tests.rs");
 
     #[test]
     fn unread_check_activity_reports_active_work_without_backlog_inference() {
@@ -3485,7 +3385,7 @@ mod tests {
         assert_eq!(f.service.snapshot()["accounts"][0]["error"], Value::Null);
     }
     #[test]
-    fn read_failures_with_explicit_server_wait_preserve_rollback_and_request_deadlines() {
+    fn read_failures_with_explicit_server_wait_preserve_local_intent_and_request_deadlines() {
         for status in [Some(503), Some(403), None] {
             let writes = Arc::new(AtomicU64::new(0));
             let write_count = writes.clone();
@@ -3505,15 +3405,15 @@ mod tests {
             let id = f.account("gitlab");
             f.service.refresh(0);
             let input = json!({"accountId":id,"ids":["one"],"read":true});
-            assert!(f.service.mark_read(&input).is_err(), "{status:?}");
-            assert_eq!(f.service.snapshot()["notifications"][0]["read"], false);
+            assert!(f.service.mark_read(&input).is_ok(), "{status:?}");
+            assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
             assert_eq!(feeds.load(Ordering::SeqCst), 1, "{status:?}");
             assert_eq!(f.service.snapshot()["accounts"][0]["nextRetryAt"], 91_000);
-            assert!(f.service.mark_read(&input).is_err());
+            assert!(f.service.mark_read(&input).is_ok());
             assert_eq!(writes.load(Ordering::SeqCst), 1);
             f.advance(89_999);
             f.service.refresh(0);
-            assert!(f.service.mark_read(&input).is_err());
+            assert!(f.service.mark_read(&input).is_ok());
             assert_eq!(feeds.load(Ordering::SeqCst), 1);
             assert_eq!(writes.load(Ordering::SeqCst), 1);
             f.advance(1);
@@ -3543,10 +3443,7 @@ mod tests {
             f.service.refresh(0);
             f.service.refresh(0);
             let input = json!({"accountId":id,"ids":["one"],"read":true});
-            assert_eq!(
-                f.service.mark_read(&input).is_ok(),
-                explicit_delay.is_none()
-            );
+            assert!(f.service.mark_read(&input).is_ok());
             assert_eq!(
                 writes.load(Ordering::SeqCst),
                 u64::from(explicit_delay.is_none())
@@ -3599,7 +3496,7 @@ mod tests {
                 ]),
             ),
         ] {
-            let merged = f
+            let (merged, _) = f
                 .service
                 .read_notifications(&account, &continuation, previous.as_array().unwrap())
                 .unwrap();
@@ -3641,54 +3538,6 @@ mod tests {
         let current = vec![comment("same", 2, Some("late body"))];
         merge_older_items(&account, &previous, &current, &mut older);
         assert_eq!(older[0]["commentText"], "late body");
-    }
-    #[test]
-    fn failed_reads_roll_back_and_reconcile_server_state_but_429_never_refetches() {
-        for (status, server_read, success) in
-            [(403, false, false), (403, true, true), (429, false, false)]
-        {
-            let writes = Arc::new(AtomicU64::new(0));
-            let attempts = writes.clone();
-            let requests = Arc::new(AtomicU64::new(0));
-            let reads = requests.clone();
-            let f = Fixture::new(move |request| match text(&request, "method") {
-                "markRead" => {
-                    attempts.fetch_add(1, Ordering::SeqCst);
-                    error(
-                        "write denied",
-                        Some(status),
-                        (status == 429).then_some(120_000),
-                    )
-                }
-                "notifications" => {
-                    let n = reads.fetch_add(1, Ordering::SeqCst);
-                    ok(json!({"items":[item(&request,"one",n>0 && server_read)]}))
-                }
-                _ => default_response(&request),
-            });
-            let id = f.account("gitlab");
-            f.service.refresh(0);
-            let result = f
-                .service
-                .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}));
-            assert_eq!(result.is_ok(), success);
-            assert_eq!(
-                f.service.snapshot()["notifications"][0]["read"],
-                server_read
-            );
-            assert_eq!(
-                requests.load(Ordering::SeqCst),
-                if status == 429 { 1 } else { 2 }
-            );
-            if status == 429 {
-                assert!(f
-                    .service
-                    .mark_read(&json!({"accountId":id,"ids":["one"],"read":true}))
-                    .unwrap_err()
-                    .contains("서버 요청 제한"));
-                assert_eq!(writes.load(Ordering::SeqCst), 1);
-            }
-        }
     }
     #[test]
     fn older_pages_preserve_local_reads_and_survive_fresh_polls() {
@@ -5125,8 +4974,8 @@ mod tests {
     }
 
     #[test]
-    fn read_and_older_requests_reacquire_after_a_new_poll_wins_the_wait_boundary() {
-        for older in [false, true] {
+    fn older_requests_reacquire_after_a_new_poll_wins_the_wait_boundary() {
+        for older in [true] {
             let pages = Arc::new(AtomicU64::new(0));
             let page_calls = pages.clone();
             let f = Fixture::new(move |request| {
