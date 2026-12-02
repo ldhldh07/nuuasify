@@ -166,9 +166,9 @@ struct InboxProductHeader: View {
         Text("\(count)").font(.system(size: 9, weight: .medium)).foregroundColor(AppTheme.muted)
           .padding(.horizontal, 4).padding(.vertical, 1).background(AppTheme.line).cornerRadius(3)
         Spacer(); AppIcon(name: "chevron", size: 12).rotationEffect(.degrees(expanded ? 90 : 0))
-      }.padding(.horizontal, 12).padding(.vertical, 9).background(AppTheme.surfaceLight)
+      }.padding(.horizontal, 12).frame(height: InboxProductHeaderLayout.rowHeight).background(AppTheme.surfaceLight)
         .overlay(AppTheme.line.frame(height: 1), alignment: .bottom).contentShape(Rectangle())
-    }.buttonStyle(.plain).padding(.top, isFirst ? 0 : 6)
+    }.buttonStyle(.plain).padding(.top, isFirst ? 0 : InboxProductHeaderLayout.sectionGap)
       .background(AppTheme.canvas)
       .accessibilityLabel("\(productName(product)) 알림 \(count)개").accessibilityValue(expanded ? "펼쳐짐" : "접힘")
   }
