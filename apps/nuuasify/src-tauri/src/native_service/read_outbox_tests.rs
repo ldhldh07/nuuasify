@@ -25,6 +25,7 @@ fn outbox_transient_failure_stays_read_until_the_server_acknowledges() {
     let pending = f.service.snapshot();
     assert_eq!(pending["notifications"][0]["read"], true);
     assert_eq!(pending["accounts"][0]["pendingReadCount"], 1);
+    assert_eq!(pending["accounts"][0]["readSyncNeedsAttention"], true);
     f.service.refresh(0); // A stale server response must not resurrect the row.
     assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -38,6 +39,37 @@ fn outbox_transient_failure_stays_read_until_the_server_acknowledges() {
     println!("OUTBOX_OBSERVATION {}", json!({"id":"READ-RECOVERY","actual":actual}));
     assert_eq!(actual, json!({"pendingRead":true,"pendingCount":1,"read":true,"pendingAfter":0,"noRollback":true,"writes":2}));
     assert!(f.service.read_outbox.lock().unwrap().entries.is_empty());
+    assert_eq!(result["accounts"][0]["readSyncNeedsAttention"], false);
+}
+
+#[test]
+fn outbox_notice_hides_ordinary_inflight_writes_but_shows_offline_changes() {
+    let gate = Arc::new(Gate::default());
+    let incoming = gate.clone();
+    let f = Fixture::new(move |request| {
+        if request["method"] == "markRead" { incoming.enter(); }
+        default_response(&request)
+    });
+    let _release = BacklogGateRelease(gate.clone());
+    let id = f.account("atlassian");
+    f.service.refresh(0);
+    assert_eq!(f.service.snapshot()["accounts"][0]["readSyncNeedsAttention"], false);
+    let service = f.service.clone(); let account_id = id.clone();
+    let write = thread::spawn(move || service.mark_read(&json!({"accountId":account_id,"ids":["one"],"read":true})).unwrap());
+    gate.wait(1);
+    let inflight = f.service.snapshot();
+    assert_eq!(inflight["accounts"][0]["pendingReadCount"], 1);
+    assert_eq!(inflight["accounts"][0]["readSyncNeedsAttention"], false);
+    assert_eq!(inflight["notifications"][0]["read"], true);
+    gate.release(); write.join().unwrap();
+    assert_eq!(f.service.snapshot()["accounts"][0]["readSyncNeedsAttention"], false);
+    assert!(f.events.lock().unwrap().iter().filter(|(name,_)| name == "changed")
+        .all(|(_,s)| s["accounts"][0]["readSyncNeedsAttention"] == false));
+    f.service.set_online(false, false);
+    f.service.mark_read(&json!({"accountId":id,"ids":["one"],"read":false})).unwrap();
+    assert_eq!(f.service.snapshot()["accounts"][0]["readSyncNeedsAttention"], true);
+    f.service.set_online(true, false);
+    assert_eq!(f.service.snapshot()["accounts"][0]["readSyncNeedsAttention"], false);
 }
 
 #[test]
