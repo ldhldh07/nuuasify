@@ -323,8 +323,9 @@ impl NativeService {
                 .collect();
             value["pendingReadCount"] = json!(queued.len());
             // An ordinary in-flight write is not a recovery problem.
-            value["readSyncNeedsAttention"] =
-                json!(!queued.is_empty() && (!state.online || queued.iter().any(|e| e.attempts > 0)));
+            value["readSyncNeedsAttention"] = json!(
+                !queued.is_empty() && (!state.online || queued.iter().any(|e| e.attempts > 0))
+            );
             value["readSyncError"] = json!(outbox.load_error.as_ref().or_else(|| queued
                 .iter()
                 .find(|e| e.blocked)
