@@ -141,21 +141,28 @@ struct AppSegmentedControl: View {
 struct ProductIcon: View {
   let product: String
   var size: CGFloat = 15
-  private var appearance: (letter: String, color: UInt32) {
-    switch product {
-    case "gitlab": return ("G", 0xd94f00)
-    case "confluence": return ("C", 0x2684ff)
-    case "figma": return ("F", 0x7c3aed)
-    default: return ("J", 0x0c66e4)
+
+  private static let logos: [String: NSImage] = {
+    let products = ["jira", "gitlab", "confluence", "figma", "bitbucket"]
+    let bundledLogos = products.compactMap { product -> (String, NSImage)? in
+      guard let url = Bundle.main.url(forResource: product, withExtension: "png", subdirectory: "product-icons"),
+        let image = NSImage(contentsOf: url)
+      else { return nil }
+      return (product, image)
     }
-  }
+    return Dictionary(uniqueKeysWithValues: bundledLogos)
+  }()
+
   var body: some View {
-    let (letter, color) = appearance
-    Text(letter)
-      .font(.system(size: 9, weight: .bold)).foregroundColor(.white)
-      .frame(width: size, height: size)
-      .background(AppTheme.color(color))
-      .cornerRadius(4).accessibilityHidden(true)
+    Group {
+      if let logo = Self.logos[product] {
+        Image(nsImage: logo).resizable().interpolation(.high).scaledToFit()
+      } else {
+        Image(systemName: "bell").resizable().scaledToFit().foregroundColor(AppTheme.muted)
+      }
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 }
 

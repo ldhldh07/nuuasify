@@ -71,6 +71,7 @@ export async function packNative() {
     ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"], ["scripts/install-cli.sh", "install-cli.sh"],
   ]) await fs.copyFile(path.join(root, source), path.join(contents, "Resources", destination));
   await fs.cp(path.join(root, "assets/tray-badges"), path.join(contents, "Resources/tray-badges"), { recursive: true });
+  await fs.cp(path.join(root, "assets/product-icons"), path.join(contents, "Resources/product-icons"), { recursive: true });
   const createdAt = Date.now();
   const snapshot = demoSnapshot({});
   const boards = Object.fromEntries(["mine", "reviews", "tickets"].map(mode =>
