@@ -129,13 +129,17 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
             let items = list(&runtime.service.snapshot()["notifications"]);
             let selected = groups::resolve(&items, &p["id"], &p["accountId"])?;
             let item = groups::open_target(&items, selected, p["group"] == true);
-            if text(&item, "url").is_empty() {
+            let direct = text(&item, "url");
+            let target = if direct.is_empty() && item["product"] == "confluence" {
+                text(&item, "searchUrl")
+            } else {
+                direct
+            };
+            if target.is_empty() {
                 return Err("이 알림에는 열 수 있는 링크가 없어요.".into());
             }
-            runtime.open_external(text(&item, "url"))?;
-            Ok(
-                json!({"opened":true,"id":item["id"],"accountId":item["accountId"],"url":item["url"]}),
-            )
+            runtime.open_external(target)?;
+            Ok(json!({"opened":true,"id":item["id"],"accountId":item["accountId"],"url":target}))
         }
         "read" | "unread" => {
             let account = p["accountId"]

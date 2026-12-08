@@ -68,15 +68,159 @@ pub(crate) fn plain_text(value: &Value) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
 }
-pub(crate) fn normalize_atlassian(account_id: &str, item: &Value) -> Option<Value> {
+fn is_first_page_view(event_type: &str, message: &str) -> bool {
+    static FIRST_VIEW_TYPE: OnceLock<Regex> = OnceLock::new();
+    FIRST_VIEW_TYPE
+        .get_or_init(|| {
+            regex(r"(?i)(?:^|[-_:])(?:page[-_:]first[-_:]view(?:ed)?|first[-_:]page[-_:]view(?:ed)?)(?:$|[-_:])")
+        })
+        .is_match(event_type)
+        || matches!(
+            message.trim().trim_end_matches(['🎉', '.', ' ']).to_ascii_lowercase().as_str(),
+            "페이지가 처음으로 조회되었습니다"
+                | "page was viewed for the first time"
+                | "your page was viewed for the first time"
+        )
+}
+
+fn same_tenant_url(value: &str, hostname: &str) -> Option<Url> {
+    let url = if value.starts_with("/wiki/") {
+        Url::parse(&format!("https://{hostname}{value}")).ok()?
+    } else {
+        Url::parse(value).ok()?
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some(hostname)
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn is_confluence_page_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn confluence_page_url(value: &Value, hostname: &str) -> Option<(Url, String)> {
+    let mut url = same_tenant_url(value.as_str()?.trim(), hostname)?;
+    let is_view_page = url.path() == "/wiki/pages/viewpage.action";
+    let page_id = if is_view_page {
+        let mut ids = url.query_pairs().filter(|(name, _)| name == "pageId");
+        let id = ids.next()?.1.into_owned();
+        if ids.next().is_some() {
+            return None;
+        }
+        id
+    } else {
+        let mut parts = url.path_segments()?;
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("wiki"), Some("spaces"), Some(space), Some("pages")) if !space.is_empty() => {
+                parts.next()?.to_owned()
+            }
+            _ => return None,
+        }
+    };
+    if !is_confluence_page_id(&page_id) {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    if is_view_page {
+        url.query_pairs_mut().append_pair("pageId", &page_id);
+    }
+    Some((url, page_id))
+}
+
+fn first_page_view_entity_url(model: &Value, hostname: &str, cloud_id: &str) -> Option<Url> {
+    if cloud_id.is_empty() || model["cloudId"].as_str() != Some(cloud_id) {
+        return None;
+    }
+    let (ari_cloud_id, resource) = model["objectId"]
+        .as_str()?
+        .strip_prefix("ari:cloud:confluence:")?
+        .split_once(':')?;
+    let (kind, page_id) = resource.split_once('/')?;
+    if ari_cloud_id != cloud_id
+        || !matches!(kind, "page" | "content")
+        || !is_confluence_page_id(page_id)
+    {
+        return None;
+    }
+    let mut url = same_tenant_url("/wiki/pages/viewpage.action", hostname)?;
+    url.query_pairs_mut().append_pair("pageId", page_id);
+    Some(url)
+}
+
+fn first_page_view_url(item: &Value, hostname: &str, cloud_id: &str, subject: &str) -> Option<Url> {
+    let content = &item["content"];
+    if let Some(url) = confluence_page_url(&content["entity"]["url"], hostname)
+        .map(|(url, _)| url)
+        .or_else(|| first_page_view_entity_url(&item["entityModel"], hostname, cloud_id))
+        .or_else(|| confluence_page_url(&content["url"], hostname).map(|(url, _)| url))
+    {
+        return Some(url);
+    }
+    // A breadcrumb usually points at the containing space or parent page.
+    let matching_breadcrumb = content["path"]
+        .as_array()
+        .and_then(|path| path.last())
+        .filter(|entry| !subject.is_empty() && plain_text(&entry["title"]) == subject);
+    let mut candidates = content["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(matching_breadcrumb)
+        .filter_map(|entry| confluence_page_url(&entry["url"], hostname));
+    let (url, page_id) = candidates.next()?;
+    if candidates.any(|(_, other_page_id)| other_page_id != page_id) {
+        return None;
+    }
+    Some(url)
+}
+
+fn confluence_search_url(hostname: &str, subject: &str) -> Option<Url> {
+    if subject.trim().is_empty() {
+        return None;
+    }
+    let mut url = same_tenant_url("/wiki/search", hostname)?;
+    url.query_pairs_mut().append_pair("text", subject);
+    Some(url)
+}
+
+pub(crate) fn normalize_atlassian(
+    account_id: &str,
+    item: &Value,
+    hostname: &str,
+    cloud_id: &str,
+) -> Option<Value> {
     if !truthy(&item["notificationId"]) {
         return None;
     }
     let content = &item["content"];
-    let url = or(&content["entity"]["url"], &content["url"]);
-    let url = string(url);
-    let source = format!("{} {}", string(&content["type"]), url).to_lowercase();
-    let product = if source.contains("confluence") || source.contains("wiki") {
+    let mut title = plain_text(or(
+        &content["message"],
+        or(&content["entity"]["title"], &json!("새 알림")),
+    ));
+    let event_type = string(&content["type"]);
+    let message = if truthy(&content["message"]) {
+        &title
+    } else {
+        ""
+    };
+    let first_page_view = is_first_page_view(&event_type, message);
+    let subject = plain_text(&content["entity"]["title"]);
+    let url = if first_page_view {
+        first_page_view_url(item, hostname, cloud_id, &subject)
+            .map(String::from)
+            .unwrap_or_default()
+    } else {
+        string(or(&content["entity"]["url"], &content["url"]))
+    };
+    let source = format!("{event_type} {url}").to_lowercase();
+    let product = if first_page_view || source.contains("confluence") || source.contains("wiki") {
         "confluence"
     } else if source.contains("bitbucket") {
         "bitbucket"
@@ -84,10 +228,6 @@ pub(crate) fn normalize_atlassian(account_id: &str, item: &Value) -> Option<Valu
         "jira"
     };
     let actor_name = plain_text(&content["actor"]["displayName"]);
-    let mut title = plain_text(or(
-        &content["message"],
-        or(&content["entity"]["title"], &json!("새 알림")),
-    ));
     if truthy(&content["message"]) && !actor_name.is_empty() && title.starts_with(&actor_name) {
         let suffix = &title[actor_name.len()..];
         let trimmed = suffix.trim_start_matches([' ', '\t']);
@@ -110,10 +250,15 @@ pub(crate) fn normalize_atlassian(account_id: &str, item: &Value) -> Option<Valu
     .collect::<Vec<_>>()
     .join(", ");
     let mut output = json!({"id":text(&item["notificationId"]),"accountId":account_id,"product":product,"actorName":actor_name,"actorId":actor_id,
-        "eventType":string(&content["type"]),"category":string(&item["category"]),"subjectTitle":plain_text(&content["entity"]["title"]),
+        "eventType":event_type,"category":string(&item["category"]),"subjectTitle":subject,
         "title":title,"description":plain_text(&json!(description)),"url":url,"read":string(&item["readState"]).to_lowercase()=="read"});
     if let Some(timestamp) = item.get("timestamp") {
         output["timestamp"] = timestamp.clone();
+    }
+    if first_page_view && url.is_empty() {
+        if let Some(search_url) = confluence_search_url(hostname, &subject) {
+            output["searchUrl"] = json!(search_url.as_str());
+        }
     }
     Some(output)
 }
@@ -650,7 +795,8 @@ mod tests {
                 .unwrap();
         for case in fixture["atlassian"].as_array().unwrap() {
             assert_eq!(
-                normalize_atlassian("fixture", &case["input"]).unwrap_or(Value::Null),
+                normalize_atlassian("fixture", &case["input"], "team.example", "cloud")
+                    .unwrap_or(Value::Null),
                 case["expected"]
             );
         }
@@ -682,13 +828,114 @@ mod tests {
     #[test]
     fn normalizes_transport_without_modifying_subject_or_leaking_extra_fields() {
         let row = json!({"notificationId":"1","readState":"READ","timestamp":"2026-10-30T00:00:00Z","token":"secret","content":{"type":"jira-issue-comment","actor":{"displayName":"Writer","ari":"ari:cloud:identity::user/u"},"message":"<b>Writer</b>  님이 댓글을 추가했습니다","entity":{"title":"Writer 님의 &amp; Ticket","url":"https://team.example/browse/DEMO-1"}}});
-        let result = normalize_atlassian("a", &row).unwrap();
+        let result = normalize_atlassian("a", &row, "team.example", "cloud").unwrap();
         assert_eq!(result["title"], "Writer님이 댓글을 추가했습니다");
         assert_eq!(result["subjectTitle"], "Writer 님의 & Ticket");
         assert_eq!(result["actorId"], "u");
         assert_eq!(result["read"], true);
         assert!(result.get("token").is_none());
-        assert!(normalize_atlassian("a", &json!({})).is_none());
+        assert!(result.get("searchUrl").is_none());
+        assert!(normalize_atlassian("a", &json!({}), "team.example", "cloud").is_none());
+    }
+
+    #[test]
+    fn first_page_view_ignores_an_unrelated_breadcrumb_and_uses_the_page_action() {
+        let item = json!({
+            "notificationId":"first-view",
+            "content":{
+                "message":"페이지가 처음으로 조회되었습니다 🎉",
+                "entity":{"title":"합성 페이지","url":null},
+                "path":[{"title":"상위 페이지","url":"/wiki/spaces/DEMO/pages/11/Parent"}],
+                "actions":[{"url":"/wiki/spaces/DEMO/pages/22/Page#section"}]
+            }
+        });
+        let result = normalize_atlassian("account", &item, "team.atlassian.net", "cloud").unwrap();
+        assert_eq!(result["product"], "confluence");
+        assert_eq!(
+            result["url"],
+            "https://team.atlassian.net/wiki/spaces/DEMO/pages/22/Page"
+        );
+        assert!(result.get("searchUrl").is_none());
+    }
+
+    #[test]
+    fn first_page_view_can_use_a_confirming_breadcrumb_or_a_standalone_page_id_link() {
+        let item = |content| json!({"notificationId":"first-view","content":content});
+        let urls = [
+            item(json!({
+                "type":"confluence:page-first-viewed",
+                "entity":{"title":"합성 페이지"},
+                "path":[{"title":"합성 페이지","url":"/wiki/spaces/DEMO/pages/22/Page"}]
+            })),
+            item(json!({
+                "message":"Your page was viewed for the first time.",
+                "url":"https://team.atlassian.net/wiki/pages/viewpage.action?pageId=22&src=notification"
+            })),
+        ];
+        let expected = [
+            "https://team.atlassian.net/wiki/spaces/DEMO/pages/22/Page",
+            "https://team.atlassian.net/wiki/pages/viewpage.action?pageId=22",
+        ];
+        for (item, expected) in urls.iter().zip(expected) {
+            assert_eq!(
+                normalize_atlassian("account", item, "team.atlassian.net", "cloud").unwrap()["url"],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn first_page_view_never_guesses_an_untrusted_or_ambiguous_destination() {
+        let mut item = json!({
+            "notificationId":"first-view",
+            "content":{
+                "message":"페이지가 처음으로 조회되었습니다 🎉",
+                "entity":{"title":"합성 페이지","url":"https://other.atlassian.net/wiki/spaces/DEMO/pages/22"},
+                "url":"https://team.atlassian.net/wiki/pages/viewpage.action?pageId=22&pageId=23",
+                "path":[{"title":"상위 페이지","url":"/wiki/spaces/DEMO/pages/11"}],
+                "actions":[{"url":"/wiki/spaces/DEMO/pages/22"},{"url":"/wiki/spaces/DEMO/pages/23"}]
+            }
+        });
+        let result = normalize_atlassian("account", &item, "team.atlassian.net", "cloud").unwrap();
+        assert_eq!(result["product"], "confluence");
+        assert_eq!(result["url"], "");
+
+        item["content"]["actions"] =
+            json!([{"url":"https://team.atlassian.net:8443/wiki/spaces/DEMO/pages/22"}]);
+        assert_eq!(
+            normalize_atlassian("account", &item, "team.atlassian.net", "cloud").unwrap()["url"],
+            ""
+        );
+    }
+
+    #[test]
+    fn first_page_view_without_a_same_tenant_page_id_offers_search_by_full_subject() {
+        let mut item = json!({
+            "notificationId":"first-view",
+            "entityModel":{"cloudId":"cloud","objectId":"ari:cloud:confluence:other:content/22"},
+            "content":{
+                "type":"viewed",
+                "message":"페이지가 처음으로 조회되었습니다 🎉",
+                "entity":{"title":"합성 &amp; 페이지 + 업데이트 #3"}
+            }
+        });
+        let result = normalize_atlassian("account", &item, "team.atlassian.net", "cloud").unwrap();
+        assert_eq!(result["product"], "confluence");
+        assert_eq!(result["url"], "");
+        let search = Url::parse(result["searchUrl"].as_str().unwrap()).unwrap();
+        assert_eq!(search.host_str(), Some("team.atlassian.net"));
+        assert_eq!(search.path(), "/wiki/search");
+        assert_eq!(
+            search.query_pairs().collect::<Vec<_>>(),
+            [("text".into(), "합성 & 페이지 + 업데이트 #3".into())]
+        );
+
+        item["entityModel"] =
+            json!({"cloudId":"cloud","objectId":"ari:cloud:confluence:cloud:content/22/23"});
+        item["content"]["entity"]["title"] = json!(" ");
+        let result = normalize_atlassian("account", &item, "team.atlassian.net", "cloud").unwrap();
+        assert_eq!(result["url"], "");
+        assert!(result.get("searchUrl").is_none());
     }
     #[test]
     fn document_order_links_mentions_and_limits_match_adf_contract() {

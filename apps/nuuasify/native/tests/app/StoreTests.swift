@@ -1432,6 +1432,16 @@ private actor ControlledNotificationReloads {
         "{\"product\":\"confluence\",\"title\":\"댓글 mention\",\"url\":\"https://example.test/wiki/spaces/TEAM/pages/123#comment\"}"
       ))
     expect(commented.destination == commented.url, "explicit comment target preserved")
+    let searchOnly = InboxNotification(raw: value(
+      #"{"product":"confluence","searchUrl":"https://example.test/wiki/search?text=Sample"}"#))
+    if case .open(let target) = notificationOpenDecision(searchOnly, original: false, isDemo: false) {
+      expect(target == searchOnly.searchURL, "a first-view alert with only a title opens its search link")
+    } else {
+      expect(false, "the Confluence search fallback is actionable")
+    }
+    if case .unavailable = notificationOpenDecision(searchOnly, original: true, isDemo: false) {} else {
+      expect(false, "a search result is never presented as the original document")
+    }
     let removedAccountSnapshot = value(
       "{\"accounts\":[],\"notifications\":[],\"settings\":{\"desktopNotifications\":false},\"online\":true}"
     )
