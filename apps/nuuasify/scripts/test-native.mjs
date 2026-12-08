@@ -86,6 +86,8 @@ try {
   await run(path.join(output, "inbox-exit-tests"), []);
   await run("/usr/bin/xcrun", [...compiler, "native/sources/platform/NativeWindowLifecycle.swift", "native/tests/platform/WindowLifecycleTests.swift", "-o", path.join(output, "window-lifecycle-tests")]);
   await run(path.join(output, "window-lifecycle-tests"), []);
+  await run("/usr/bin/xcrun", [...compiler, "native/sources/platform/NativeLinkRouting.swift", "native/tests/platform/NativeLinkRoutingTests.swift", "-o", path.join(output, "link-routing-tests")]);
+  await run(path.join(output, "link-routing-tests"), []);
   await run("/usr/bin/xcrun", ["clang", "-isysroot", sdk, "-target", target, "-std=c11", "-c", "native/tests/runtime/bridge-stub.c", "-o", path.join(output, "bridge-stub.o")]);
   await run("/usr/bin/xcrun", [...compiler, "-import-objc-header", "native/include/nuuasify_core.h", "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/tests/runtime/BridgeTests.swift", path.join(output, "bridge-stub.o"), "-o", path.join(output, "bridge-tests")]);
   await run(path.join(output, "bridge-tests"), []);
@@ -102,7 +104,7 @@ try {
     await run(path.join(output, "segment-tests"), []);
     await run("/usr/bin/xcrun", [...compiler,
       "-import-objc-header", "native/include/nuuasify_core.h",
-      "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/sources/platform/NativeSystem.swift",
+      "native/sources/runtime/JSONValue.swift", "native/sources/runtime/CoreBridge.swift", "native/sources/platform/NativeSystem.swift", "native/sources/platform/NativeLinkRouting.swift",
       "native/tests/platform/TerminationTests.swift", path.join(output, "bridge-stub.o"),
       "-o", path.join(output, "termination-tests"),
     ]);
