@@ -13,7 +13,7 @@ nuuasify status
 nuuasify doctor
 nuuasify mcp
 nuuasify start
-nuuasify list [--product jira|confluence|gitlab|bitbucket] [--unread]
+nuuasify list [--product jira|confluence|gitlab|bitbucket|figma] [--unread]
               [--query TEXT] [--account ID] [--limit 1..200] [--grouped]
 nuuasify refresh
 nuuasify retry --account ID

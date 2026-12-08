@@ -31,7 +31,7 @@ struct AccountView: View {
                 .padding(3).disabled(store.isRemoving(account))
                 .accessibilityLabel("\(account.name) 연결 해제")
             }
-            Text("\(account.provider == "atlassian" ? "Atlassian, Jira / Confluence" : "GitLab"), \(account.host)")
+            Text("\(account.provider == "atlassian" ? "Atlassian, Jira / Confluence" : account.serviceName), \(account.host)")
               .font(.system(size: 9)).foregroundColor(AppTheme.muted)
               .frame(minHeight: 14.4, alignment: .leading).padding(.top, 5)
             Text(account.raw["storage"].string == "session" ? "종료 시 연결 해제" : "이 Mac에 안전하게 저장됨")
@@ -72,7 +72,7 @@ struct AddAccountView: View {
   @StateObject private var connection: AccountConnectionStore
   @StateObject private var scrollPosition = NativeScrollPosition()
   @FocusState private var focusedField: Field?
-  private enum Field { case close, username, server, token }
+  private enum Field { case close, username, server, figmaFiles, token }
 
   init(store: AppStore, isPresented: Binding<Bool>, draft: Binding<AccountConnectionDraft>) {
     _isPresented = isPresented
@@ -99,32 +99,17 @@ struct AddAccountView: View {
         formLabel("서비스", topSpacing: 0)
         FormSelection(
           label: "서비스", selection: $draft.provider,
-          options: [("atlassian", "Atlassian, Jira / Confluence"), ("gitlab", "GitLab")])
-        if provider == "atlassian" {
-          formLabel("계정 이메일")
-          TextField("", text: $draft.username,
-            prompt: Text(verbatim: "you@company.com").foregroundColor(AppTheme.muted.opacity(0.6)))
-            .focused($focusedField, equals: .username)
-            .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
-            .accessibilityLabel("계정 이메일")
-        } else {
-          formLabel("서버 주소")
-          TextField("", text: $draft.baseURL,
-            prompt: Text(verbatim: "https://gitlab.nuua.net").foregroundColor(AppTheme.muted.opacity(0.6)))
-            .focused($focusedField, equals: .server)
-            .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
-            .accessibilityLabel("서버 주소")
-        }
+          options: [("atlassian", "Atlassian, Jira / Confluence"), ("gitlab", "GitLab"), ("figma", "Figma")])
+        providerFields
         formLabel("API 토큰")
         SecureField("", text: $connection.token).focused($focusedField, equals: .token)
           .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
           .accessibilityLabel("API 토큰")
-        Text(
-          provider == "atlassian"
-            ? "Atlassian 계정의 API 토큰을 입력해 주세요." : "GitLab API 접근 권한이 있는 개인 액세스 토큰을 입력해 주세요."
-        ).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.vertical, 7)
-        Button("토큰 발급 페이지 열기 ↗") { connection.openTokenPage(draft) }
-          .buttonStyle(AppButtonStyle(.text))
+        Text(tokenGuidance).font(.system(size: 9)).foregroundColor(AppTheme.muted)
+          .lineSpacing(3).padding(.vertical, 7)
+        Button(provider == "figma" ? "토큰 발급 방법 보기 ↗" : "토큰 발급 페이지 열기 ↗") {
+          connection.openTokenPage(draft)
+        }.buttonStyle(AppButtonStyle(.text))
         formLabel("토큰 보관")
         FormSelection(
           label: "토큰 보관", selection: $connection.storage,
@@ -154,8 +139,63 @@ struct AddAccountView: View {
         focusedField = .close
       }
       .onDisappear { connection.clearCredentials() }
-      .onChange(of: provider) { _ in focusedField = provider == "atlassian" ? .username : .server }
+      .onChange(of: provider) { _ in
+        connection.changeProvider()
+        focusedField = firstProviderField
+      }
       .onReceive(NotificationCenter.default.publisher(for: .nativeCancelDialog)) { _ in dismiss() }
+  }
+
+  @ViewBuilder private var providerFields: some View {
+    switch provider {
+    case "atlassian":
+      formLabel("계정 이메일")
+      TextField("", text: $draft.username,
+        prompt: Text(verbatim: "you@company.com").foregroundColor(AppTheme.muted.opacity(0.6)))
+        .focused($focusedField, equals: .username)
+        .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
+        .accessibilityLabel("계정 이메일")
+    case "figma":
+      formLabel("Figma 파일 링크")
+      Group {
+        if #available(macOS 13, *) {
+          TextEditor(text: $draft.figmaFiles).scrollContentBackground(.hidden)
+        } else {
+          TextEditor(text: $draft.figmaFiles)
+        }
+      }
+      .font(.system(size: 11)).padding(5).frame(height: 56)
+      .background(AppTheme.surface).cornerRadius(5)
+      .overlay(RoundedRectangle(cornerRadius: 5)
+        .stroke(focusedField == .figmaFiles ? AppTheme.brand : AppTheme.lineStrong, lineWidth: 1))
+      .focused($focusedField, equals: .figmaFiles)
+      .accessibilityLabel("Figma 파일 링크")
+      Text("쉼표나 줄바꿈으로 최대 5개까지 입력할 수 있어요. 연결 이후 내가 참여한 스레드의 새 답글을 가져와요.")
+        .font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.top, 5)
+    default:
+      formLabel("서버 주소")
+      TextField("", text: $draft.baseURL,
+        prompt: Text(verbatim: "https://gitlab.nuua.net").foregroundColor(AppTheme.muted.opacity(0.6)))
+        .focused($focusedField, equals: .server)
+        .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
+        .accessibilityLabel("서버 주소")
+    }
+  }
+
+  private var firstProviderField: Field {
+    switch provider {
+    case "atlassian": return .username
+    case "figma": return .figmaFiles
+    default: return .server
+    }
+  }
+
+  private var tokenGuidance: String {
+    switch provider {
+    case "atlassian": return "Atlassian 계정의 API 토큰을 입력해 주세요."
+    case "figma": return "file_comments:read, current_user:read 권한이 있는 Figma 개인 액세스 토큰을 입력해 주세요."
+    default: return "GitLab API 접근 권한이 있는 개인 액세스 토큰을 입력해 주세요."
+    }
   }
 
   private func formLabel(_ text: String, topSpacing: CGFloat = 10) -> some View {

@@ -141,11 +141,20 @@ struct AppSegmentedControl: View {
 struct ProductIcon: View {
   let product: String
   var size: CGFloat = 15
+  private var appearance: (letter: String, color: UInt32) {
+    switch product {
+    case "gitlab": return ("G", 0xd94f00)
+    case "confluence": return ("C", 0x2684ff)
+    case "figma": return ("F", 0x7c3aed)
+    default: return ("J", 0x0c66e4)
+    }
+  }
   var body: some View {
-    Text(product == "gitlab" ? "G" : product == "confluence" ? "C" : "J")
+    let (letter, color) = appearance
+    Text(letter)
       .font(.system(size: 9, weight: .bold)).foregroundColor(.white)
       .frame(width: size, height: size)
-      .background(AppTheme.color(product == "gitlab" ? 0xd94f00 : product == "confluence" ? 0x2684ff : 0x0c66e4))
+      .background(AppTheme.color(color))
       .cornerRadius(4).accessibilityHidden(true)
   }
 }

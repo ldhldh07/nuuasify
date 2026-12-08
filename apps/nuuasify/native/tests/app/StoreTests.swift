@@ -122,6 +122,34 @@ private actor ControlledNotificationReloads {
     expect(accountProjection.accounts.map(\.id) == ["sample"] && !accountProjection.online
       && accountProjection.connectedAccounts.map(\.id) == ["account"],
       "account and online projections use demo values while real connected accounts retain their source")
+    let figmaStore = AppStore(request: { _, _ in .null }, openURL: { _, _ in })
+    let inbox = figmaStore.inbox
+    expect(!inbox.availableProducts.contains("figma"), "Figma is absent until its account is connected")
+    figmaStore.receive(frame: value(#"""
+      {"event":"changed","value":{"accounts":[
+        {"id":"atlassian","provider":"atlassian","hasOlder":true,"lastSyncAt":1},
+        {"id":"figma","provider":"figma","lastSyncAt":1}
+      ],"notifications":[
+        {"id":"comment","accountId":"figma","product":"figma","title":"합성 Figma 댓글","url":"https://www.figma.com/design/test?comment-id=42"},
+        {"id":"jira","accountId":"atlassian","product":"jira","title":"합성 Jira 알림"}
+      ],"online":true}}
+      """#))
+    expect(inbox.availableProducts.contains("figma"),
+      "Figma is available as a notification filter after connecting its account")
+    inbox.product = "figma"
+    expect(inbox.rows.map(\.id) == ["product:figma", "figma:comment"]
+      && inbox.visibleNotifications.first?.destination == "https://www.figma.com/design/test?comment-id=42",
+      "the Figma product filter shows its row with the original comment destination")
+    inbox.setInboxMode(false)
+    expect(inbox.rows.map(\.id) == ["product:figma"] && inbox.olderAccounts.isEmpty,
+      "all mode collapses Figma and excludes other providers from Figma history")
+    inbox.toggleProduct("figma")
+    expect(inbox.rows.map(\.id) == ["product:figma", "figma:comment"],
+      "a Figma disclosure expands independently")
+    inbox.setProduct("figma", selected: true)
+    figmaStore.receive(frame: .object(["event": .string("changed"), "value": fixture]))
+    expect(inbox.product == "all" && inbox.selectedProducts.isEmpty && !inbox.availableProducts.contains("figma"),
+      "disconnecting the last Figma account removes its filter and selection")
     let disclosureRequests = Requests()
     let disclosureStore = AppStore(
       request: { try await disclosureRequests.request($0, $1) }, openURL: { _, _ in })
