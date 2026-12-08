@@ -76,17 +76,23 @@ import UserNotifications
       try file.write(contentsOf: line)
       return
     }
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.activates = !background
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      NSWorkspace.shared.open(url, configuration: configuration) { app, error in
-        if error != nil || app == nil {
-          continuation.resume(throwing: NativeError.message("링크를 열지 못했어요."))
+    let workspace = NSWorkspace.shared
+    try await NativeLinkRouting.open(url, background: background, runningFigmaApplication: {
+      NSRunningApplication.runningApplications(withBundleIdentifier: "com.figma.Desktop")
+        .first { !$0.isTerminated && $0.isFinishedLaunching }?.bundleURL
+    }, openURL: { destination, application in
+      let configuration = NSWorkspace.OpenConfiguration()
+      configuration.activates = !background
+      do {
+        if let application {
+          _ = try await workspace.open([destination], withApplicationAt: application, configuration: configuration)
         } else {
-          continuation.resume()
+          _ = try await workspace.open(destination, configuration: configuration)
         }
+      } catch {
+        throw NativeError.message("링크를 열지 못했어요.")
       }
-    }
+    })
   }
 
   func openNotificationSettings() throws {

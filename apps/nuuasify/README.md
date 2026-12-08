@@ -111,6 +111,8 @@ Tauri 비교본은 `npm run pack:local`로 `src-tauri/target/release/bundle/maco
 
 Figma는 [개인 액세스 토큰](https://developers.figma.com/docs/rest-api/personal-access-tokens/)의 `current_user:read`, `file_comments:read` 범위를 사용합니다. 연결 이후 내가 먼저 댓글을 달았거나 시작한 스레드의 새 답글을 기본 2분 간격으로 확인하며 최근 30일의 알림을 표시합니다. 읽음 상태는 이 Mac의 누아시파이에 저장합니다. 댓글 조회 API는 멘션 대상 ID를 제공하지 않아 멘션만 받은 댓글은 이 연결에서 지원하지 않습니다.
 
+Figma 답글 알림을 클릭하면 실행 중인 Figma 데스크톱 앱에서 스레드를 엽니다. 앱이 닫혀 있거나 macOS가 앱 열기 요청을 거절하면 웹 링크를 엽니다. ⌘클릭은 누아시파이 창을 유지하며 웹 링크를 백그라운드로 엽니다.
+
 현재 Atlassian 연결은 NUUA 사이트 컨텍스트를 자동으로 해석합니다. Jira REST는 저장된 cloud ID와 계정 ID를 사용하며, 단순 업무 조회 때문에 추가 `myself` 권한을 요구하지 않습니다. 사용 중인 토큰 범위와 사이트, 프로젝트 권한에 따라 조회 가능한 내용이 달라집니다.
 
 Atlassian의 `read:account`, `read:jira-work` 범위를 사용하는 구성을 지원합니다. 알림 조회, 읽음은 Atlassian GraphQL feed를 사용하므로 토큰 종류, 권한과 서비스 변경에 영향을 받을 수 있습니다. GitLab의 `read_api`는 조회용이고, 할 일 완료 같은 쓰기에는 해당 쓰기 권한을 제공하는 토큰이 필요합니다. [GitLab PAT 범위 안내](https://docs.gitlab.com/user/profile/personal_access_tokens/)를 참고하세요.
