@@ -1,6 +1,6 @@
 //! Stateful application services. Network work never runs while a state/store lock is held.
 use crate::account_store::AccountStore;
-use crate::providers::{CommentDetailPass, ProviderError, Providers};
+use crate::providers::{figma, CommentDetailPass, ProviderError, Providers};
 use crate::rules;
 use crate::service_models::{
     valid_ticket_key, AccountWork, ContextFreshness, NotificationFeed, TicketContextRequest,
@@ -20,6 +20,7 @@ use reconciliation::{merge_feed_items, merge_older_items, preserve_comment_bodie
 use unread::UnreadScan;
 
 const POLL_MS: u64 = 30_000;
+const FIGMA_POLL_MS: u64 = 120_000;
 const WORK_MS: u64 = 120_000;
 const COMMENT_FIELDS: [&str; 4] = [
     "commentText",
@@ -346,6 +347,12 @@ impl NativeService {
                 .map(|entry| entry.feed.items.clone())
                 .unwrap_or_default();
             outbox.overlay(id, &mut displayed_items);
+            if account["provider"] == "figma" {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .overlay_figma_reads(id, &mut displayed_items);
+            }
             for item in &displayed_items {
                 if item["read"] == true || is_hidden_own_activity(item, account, &settings) {
                     continue;
@@ -534,7 +541,12 @@ impl NativeService {
             for account in accounts {
                 let id = text(&account, "id").to_owned();
                 if state.scheduled_notifications.insert(id.clone()) {
-                    notifications.push(id);
+                    let min_age_ms = if account["provider"] == "figma" {
+                        FIGMA_POLL_MS
+                    } else {
+                        0
+                    };
+                    notifications.push((id, min_age_ms));
                 }
             }
             let now = (self.now)();
@@ -549,12 +561,12 @@ impl NativeService {
         };
         // Each account and work refresh has one owned worker. Slow IO cannot delay
         // another account's next fixed tick or accumulate waiting poll workers.
-        for id in notifications {
+        for (id, min_age_ms) in notifications {
             let service = self.clone();
             std::thread::spawn(move || {
                 if service.running.load(Ordering::SeqCst) {
                     service.flush_read_outbox(&id);
-                    service.sync_account(&id, 0);
+                    service.sync_account(&id, min_age_ms);
                 }
                 service
                     .state
@@ -674,7 +686,11 @@ impl NativeService {
     }
     fn add_account(&self, input: &Value) -> Result<Value, String> {
         let input = validate_account(input)?;
-        let profile = self.providers.profile(&input).map_err(|e| e.message)?;
+        let mut profile = self.providers.profile(&input).map_err(|e| e.message)?;
+        if input["provider"] == "figma" {
+            profile["figmaFiles"] = input["figmaFiles"].clone();
+            profile["figmaConnectedAt"] = json!((self.now)());
+        }
         let id = self.store_add(&input, &profile)?;
         {
             let mut state = self.state.lock().unwrap();
@@ -728,6 +744,14 @@ impl NativeService {
             }
         }
         drop(state);
+        if self
+            .store_accounts()
+            .iter()
+            .any(|account| account["id"] == id && account["provider"] == "figma")
+        {
+            self.sync_account(id, 0);
+            return Ok(self.snapshot());
+        }
         self.providers.retry_failed_comments(id);
         self.update_read_outbox(|queue| {
             for entry in &mut queue.entries {
@@ -748,6 +772,11 @@ impl NativeService {
             for account in &accounts {
                 scope.spawn(move || {
                     self.flush_read_outbox(text(account, "id"));
+                    let min_age_ms = if account["provider"] == "figma" && min_age_ms != 0 {
+                        min_age_ms.max(FIGMA_POLL_MS)
+                    } else {
+                        min_age_ms
+                    };
                     self.sync_account(text(account, "id"), min_age_ms);
                 });
             }
@@ -842,7 +871,7 @@ impl NativeService {
             } || previous.as_ref().is_some_and(|entry| {
                 !entry.unread.known.is_empty() || (entry.unread.required && !entry.unread.complete)
             });
-            let profile = if profile_due {
+            let profile = if profile_due && account["provider"] != "figma" {
                 Some(self.providers.profile(&account)?)
             } else {
                 None
@@ -1010,6 +1039,12 @@ impl NativeService {
         flight.finish(Ok(Value::Null));
         let mut arrivals = crate::notification_activity::annotate(&arrivals);
         self.read_outbox.lock().unwrap().overlay(id, &mut arrivals);
+        if arrivals.iter().any(|item| item["product"] == "figma") {
+            self.store
+                .lock()
+                .unwrap()
+                .overlay_figma_reads(id, &mut arrivals);
+        }
         arrivals.retain(|item| item["read"] != true);
         let notified = !arrivals.is_empty()
             && self.online()
@@ -1482,10 +1517,48 @@ impl NativeService {
             Some(value) => value.as_bool().ok_or("올바르지 않은 읽음 요청이에요.")?,
         };
         let id = text(input, "accountId");
-        if !self.account_exists(id) {
-            return Err("계정을 찾을 수 없어요.".into());
-        }
+        let account = self
+            .store_accounts()
+            .into_iter()
+            .find(|account| account["id"] == id)
+            .ok_or("계정을 찾을 수 없어요.")?;
         let unique = ids.iter().cloned().collect::<HashSetValue>().0;
+        if account["provider"] == "figma" {
+            let items = {
+                let state = self.state.lock().unwrap();
+                let feed = &state
+                    .notifications
+                    .get(id)
+                    .ok_or("현재 목록에서 알림을 찾을 수 없어요. 새로고침해 주세요.")?
+                    .feed
+                    .items;
+                unique
+                    .iter()
+                    .map(|item_id| {
+                        let item = feed
+                            .iter()
+                            .find(|item| item["id"] == *item_id)
+                            .ok_or("현재 목록에서 알림을 찾을 수 없어요. 새로고침해 주세요.")?;
+                        Ok((
+                            item_id
+                                .as_str()
+                                .ok_or("올바르지 않은 읽음 요청이에요.")?
+                                .to_owned(),
+                            timestamp(item),
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, &str>>()?
+            };
+            let oldest = ((self.now)() as i64).saturating_sub(figma::RETENTION_MS as i64);
+            self.with_store_write(|| {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .set_figma_reads(id, items, read, oldest)
+            })?;
+            self.publish();
+            return Ok(self.snapshot());
+        }
         let server_until = {
             let state = self.state.lock().unwrap();
             let items = state.notifications.get(id).map(|e| &e.feed.items);
@@ -1774,7 +1847,7 @@ fn unavailable_comment_notices(
 }
 
 pub fn validate_account(input: &Value) -> Result<Value, String> {
-    if !matches!(text(input, "provider"), "atlassian" | "gitlab") {
+    if !matches!(text(input, "provider"), "atlassian" | "gitlab" | "figma") {
         return Err("지원하지 않는 서비스예요.".into());
     }
     let token = input["token"]
@@ -1786,10 +1859,10 @@ pub fn validate_account(input: &Value) -> Result<Value, String> {
     if provider == "atlassian" && !username.contains('@') {
         return Err("Atlassian 계정 이메일을 입력해 주세요.".into());
     }
-    let base = if provider == "atlassian" {
-        "https://home.atlassian.com"
-    } else {
-        text(input, "baseUrl")
+    let base = match provider {
+        "atlassian" => "https://home.atlassian.com",
+        "figma" => figma::API,
+        _ => text(input, "baseUrl"),
     };
     let url = url::Url::parse(base).map_err(|_| "올바른 서버 주소를 입력해 주세요.")?;
     if url.scheme() != "https"
@@ -1814,9 +1887,50 @@ pub fn validate_account(input: &Value) -> Result<Value, String> {
     {
         return Err("토큰 저장 방식을 선택해 주세요.".into());
     }
-    Ok(
-        json!({"storage":storage,"provider":provider,"username":username.trim(),"baseUrl":url.origin().ascii_serialization(),"token":token.trim()}),
-    )
+    let mut validated = json!({"storage":storage,"provider":provider,"username":username.trim(),"baseUrl":url.origin().ascii_serialization(),"token":token.trim()});
+    if provider == "figma" {
+        let mut files = Vec::new();
+        let links = text(input, "figmaFiles");
+        if links.len() > 8192 {
+            return Err("Figma 파일 링크는 최대 5개까지 입력해 주세요.".into());
+        }
+        for link in links
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|link| !link.is_empty())
+        {
+            let key = figma_file_key(link).ok_or("올바른 Figma 파일 링크를 입력해 주세요.")?;
+            if !files.contains(&key) {
+                files.push(key);
+            }
+        }
+        if files.is_empty() || files.len() > figma::MAX_FILES {
+            return Err("Figma 파일 링크를 1개 이상, 최대 5개 입력해 주세요.".into());
+        }
+        validated["figmaFiles"] = json!(files);
+    }
+    Ok(validated)
+}
+
+fn figma_file_key(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    if url.scheme() != "https"
+        || !matches!(url.host_str(), Some("www.figma.com" | "figma.com"))
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let mut path = url.path_segments()?;
+    if !matches!(path.next(), Some("design" | "file" | "board")) {
+        return None;
+    }
+    path.next()
+        .filter(|key| {
+            (1..=figma::MAX_FILE_KEY_LEN).contains(&key.len())
+                && key.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .map(str::to_owned)
 }
 
 impl NativeService {
@@ -1832,6 +1946,7 @@ impl NativeService {
         let state = self.state.lock().unwrap();
         let accounts = accounts
             .into_iter()
+            .filter(|account| account["provider"] != "figma")
             .map(|account| {
                 let id = text(&account, "id");
                 let mut cached = state.work.get(id).cloned().unwrap_or_default();
@@ -2453,6 +2568,64 @@ mod tests {
     }
     fn ok(value: Value) -> Value {
         json!({"ok":true,"value":value})
+    }
+    #[test]
+    fn figma_account_uses_fixed_api_origin_and_unique_file_keys() {
+        let mut input = json!({
+            "provider":"figma","token":" test-only ","baseUrl":"https://untrusted.test",
+            "figmaFiles":"https://www.figma.com/design/ABC/sample?node-id=1-2, https://figma.com/file/ABC/sample\nhttps://figma.com/board/DEF/sample"
+        });
+        let account = validate_account(&input).unwrap();
+        assert_eq!(account["baseUrl"], "https://api.figma.com");
+        assert_eq!(account["figmaFiles"], json!(["ABC", "DEF"]));
+        for bad_url in [
+            "",
+            "https://figma.com.example/design/ABC",
+            "https://name@figma.com/design/ABC",
+            "https://figma.com/design/A%2fB",
+            "https://figma.com/assets/ABC",
+        ] {
+            input["figmaFiles"] = json!(bad_url);
+            assert!(validate_account(&input).is_err());
+        }
+    }
+    #[test]
+    fn figma_reads_are_local_and_survive_another_refresh() {
+        let f = Fixture::new(|request| match text(&request, "method") {
+            "profile" => ok(json!({"userId":"self","name":"합성"})),
+            "notifications" => ok(json!({"items":[{
+                "id":"figma:sample:1","product":"figma","read":false,"timestamp":"1970-01-01T00:00:02Z",
+                "accountId":request["account"]["id"]
+            }]})),
+            _ => panic!("unexpected provider operation"),
+        });
+        let connected = f
+            .service
+            .add_account(&json!({
+                "provider":"figma","storage":"session","token":"test-only",
+                "figmaFiles":"https://figma.com/design/sample/demo"
+            }))
+            .unwrap();
+        let account_id = connected["accounts"][0]["id"].as_str().unwrap();
+        assert_eq!(connected["accounts"][0]["figmaConnectedAt"], 1000);
+        assert_eq!(connected["accounts"][0]["figmaFiles"], json!(["sample"]));
+        assert_eq!(connected["notifications"][0]["read"], false);
+        let mut change = json!({"accountId":account_id,"ids":["figma:sample:1"],"read":true});
+        let marked = f.service.mark_read(&change).unwrap();
+        assert_eq!(marked["notifications"][0]["read"], true);
+        assert_eq!(marked["accounts"][0]["pendingReadCount"], 0);
+        assert!(marked["accounts"][0].get("figmaReadIds").is_none());
+        f.service.refresh(0);
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
+        change["read"] = json!(false);
+        assert_eq!(
+            f.service.mark_read(&change).unwrap()["notifications"][0]["read"],
+            false
+        );
+        assert!(f.service.work_snapshot()["accounts"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
     fn error(message: &str, status: Option<u16>, retry: Option<u64>) -> Value {
         json!({"ok":false,"error":{"message":message,"status":status,"retryAfterMs":retry}})

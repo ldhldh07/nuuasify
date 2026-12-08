@@ -125,6 +125,7 @@ impl AccountStore {
             if let Some(map) = a.as_object_mut() {
                 map.remove("encryptedToken");
                 map.remove("token");
+                map.remove("figmaReadIds");
                 map.insert("storage".into(), json!(storage));
             }
             a
@@ -245,6 +246,60 @@ impl AccountStore {
             }
         }
         Ok(())
+    }
+    fn figma_account(&self, id: &str) -> Option<&Value> {
+        self.session
+            .get(id)
+            .or_else(|| {
+                self.data["accounts"]
+                    .as_array()?
+                    .iter()
+                    .find(|account| account["id"] == id)
+            })
+            .filter(|account| account["provider"] == "figma")
+    }
+    pub(crate) fn overlay_figma_reads(&self, id: &str, items: &mut [Value]) {
+        let Some(read_ids) = self
+            .figma_account(id)
+            .and_then(|account| account["figmaReadIds"].as_object())
+        else {
+            return;
+        };
+        for item in items {
+            if item["id"]
+                .as_str()
+                .is_some_and(|id| read_ids.contains_key(id))
+            {
+                item["read"] = json!(true);
+            }
+        }
+    }
+    pub(crate) fn set_figma_reads(
+        &mut self,
+        id: &str,
+        items: Vec<(String, i64)>,
+        read: bool,
+        oldest: i64,
+    ) -> Result<(), String> {
+        let account = self
+            .figma_account(id)
+            .ok_or("Figma 계정을 찾을 수 없어요.")?;
+        let mut read_ids = account["figmaReadIds"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        read_ids.retain(|_, timestamp| timestamp.as_i64().is_some_and(|at| at >= oldest));
+        for (item_id, timestamp) in items {
+            if read {
+                read_ids.insert(item_id, json!(timestamp));
+            } else {
+                read_ids.remove(&item_id);
+            }
+        }
+        if read_ids.len() > 20_000 {
+            return Err("저장할 수 있는 Figma 읽음 기록 수를 초과했어요.".into());
+        }
+        self.update_profile(id, &json!({"figmaReadIds": read_ids}))
     }
     pub fn settings(&self) -> Value {
         self.data["settings"].clone()
@@ -414,6 +469,37 @@ mod tests {
             1
         );
         reopened.lock().unwrap().remove(&sid).unwrap();
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn figma_read_ids_are_private_and_restore_after_reopening_the_store() {
+        let d = directory();
+        let store = Arc::new(Mutex::new(
+            AccountStore::with_cipher(d.clone(), cipher()).unwrap(),
+        ));
+        let id = add(
+            &store,
+            &json!({"provider":"figma","baseUrl":"https://api.figma.com","token":"synthetic-private-token"}),
+            &json!({"userId":"1"}),
+        )
+        .unwrap();
+        store
+            .lock()
+            .unwrap()
+            .set_figma_reads(&id, vec![("comment-1".into(), 1000)], true, 0)
+            .unwrap();
+        let mut reopened = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let unread = json!({"id":"comment-1","read":false});
+        let mut feed = [unread.clone()];
+        reopened.overlay_figma_reads(&id, &mut feed);
+        assert_eq!(feed[0]["read"], true);
+        assert!(reopened.accounts()[0].get("figmaReadIds").is_none());
+        reopened
+            .set_figma_reads(&id, vec![("comment-1".into(), 1000)], false, 0)
+            .unwrap();
+        let mut feed = [unread];
+        reopened.overlay_figma_reads(&id, &mut feed);
+        assert_eq!(feed[0]["read"], false);
         fs::remove_dir_all(d).unwrap();
     }
     #[test]

@@ -23,7 +23,7 @@ pub(super) fn tools() -> Vec<Value> {
     vec![
         tool("get_status", "Read app connection, account sync and unread counts. Never returns credentials.", json!({}), &[]),
         tool("list_notifications", "Read cached notifications. Grouped Jira activity preserves its member IDs; does not mark anything read.", json!({
-            "product":choice(&["jira","confluence","gitlab","bitbucket"]), "unread":boolean,"grouped":boolean,
+            "product":choice(&["jira","confluence","gitlab","bitbucket","figma"]), "unread":boolean,"grouped":boolean,
             "query":text(500),"accountId":account,"limit":limit
         }), &[]),
         tool("get_work", "Read collected work cards. Optional refresh respects existing cooldowns and server retry deadlines.", json!({

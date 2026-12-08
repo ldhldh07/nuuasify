@@ -5,13 +5,24 @@ struct AccountConnectionDraft {
   var provider = "atlassian"
   var username = ""
   var baseURL = "https://gitlab.nuua.net"
+  var figmaFiles = ""
 
   func canSubmit(token: String) -> Bool {
-    !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && (provider != "atlassian" || username.contains("@"))
+    guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+    switch provider {
+    case "atlassian": return username.contains("@")
+    case "figma": return figmaFiles.contains { !$0.isWhitespace && $0 != "," }
+    default: return true
+    }
   }
   func credentials(token: String, storage: String) -> JSONValue {
-    .object([
+    if provider == "figma" {
+      return .object([
+        "provider": .string(provider), "figmaFiles": .string(figmaFiles),
+        "token": .string(token), "storage": .string(storage),
+      ])
+    }
+    return .object([
       "provider": .string(provider), "username": .string(username), "baseUrl": .string(baseURL),
       "token": .string(token), "storage": .string(storage),
     ])
@@ -41,6 +52,7 @@ struct AccountConnectionDraft {
     }
     openURL(url.absoluteString, true)
   }
+  func changeProvider() { token = ""; error = "" }
   func clearCredentials() { token = ""; storage = "keychain" }
   func submit(_ draft: AccountConnectionDraft) async -> Bool {
     guard !isSubmitting else { return false }

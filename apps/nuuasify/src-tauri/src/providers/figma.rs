@@ -1,0 +1,316 @@
+use super::{text, Method, ProviderError, Providers};
+use crate::notification_model;
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::OnceLock};
+use url::Url;
+
+pub(crate) const API: &str = "https://api.figma.com";
+pub(crate) const MAX_FILES: usize = 5;
+pub(crate) const MAX_FILE_KEY_LEN: usize = 64;
+pub(crate) const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+pub(super) fn api_origin() -> &'static Url {
+    static API_URL: OnceLock<Url> = OnceLock::new();
+    API_URL.get_or_init(|| Url::parse(API).expect("static Figma API URL"))
+}
+
+fn addressable_file_keys(account: &Value) -> Result<Vec<&str>, ProviderError> {
+    let invalid =
+        || ProviderError::new("알림을 받을 Figma 파일 링크를 1개에서 5개까지 입력해 주세요.");
+    let values = account["figmaFiles"].as_array().ok_or_else(invalid)?;
+    if values.is_empty() || values.len() > MAX_FILES {
+        return Err(invalid());
+    }
+    values
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|key| {
+                    !key.is_empty()
+                        && key.len() <= MAX_FILE_KEY_LEN
+                        && key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                })
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
+impl Providers {
+    fn figma_get(&self, account: &Value, path: &str) -> Result<Value, ProviderError> {
+        self.request(account, path, Method::GET, None, Some(API), 5_000)
+            .map_err(|mut error| {
+                error.message = match error.status {
+                    Some(401 | 403) => "Figma 토큰과 권한을 확인해 주세요. 토큰에 현재 사용자와 파일 댓글 읽기 권한이 필요해요.".into(),
+                    Some(404) => "Figma 파일을 열 수 없어요. 등록한 링크와 계정의 파일 접근 권한을 확인해 주세요.".into(),
+                    _ => error.message,
+                };
+                error
+            })
+    }
+
+    fn figma_comments(&self, account: &Value, file_key: &str) -> Result<Vec<Value>, ProviderError> {
+        let mut response = self.figma_get(
+            account,
+            &format!("/v1/files/{file_key}/comments?as_md=true"),
+        )?;
+        let Some(Value::Array(comments)) = response.get_mut("comments").map(Value::take) else {
+            return Err(ProviderError::new("Figma 댓글 응답 형식이 예상과 달라요."));
+        };
+        Ok(comments)
+    }
+
+    pub(super) fn figma_profile(&self, account: &Value) -> Result<Value, ProviderError> {
+        let file_keys = addressable_file_keys(account)?;
+        let user = self.figma_get(account, "/v1/me")?;
+        let user_id = text(&user, "id");
+        if user_id.is_empty() {
+            return Err(ProviderError::new("Figma 계정 정보를 확인하지 못했어요."));
+        }
+        if text(account, "id").is_empty() {
+            for key in file_keys {
+                self.figma_comments(account, key)?;
+            }
+        }
+        let name = text(&user, "handle").trim();
+        Ok(json!({"userId":user_id,"name":if name.is_empty() { "Figma" } else { name }}))
+    }
+
+    pub(super) fn figma_notifications(&self, account: &Value) -> Result<Value, ProviderError> {
+        let user_id = text(account, "userId");
+        if user_id.is_empty() {
+            return Err(ProviderError::new("Figma 계정 정보를 확인하지 못했어요."));
+        }
+        let oldest = self
+            .current_time()
+            .saturating_sub(RETENTION_MS)
+            .max(account["figmaConnectedAt"].as_u64().unwrap_or_default());
+        let mut items = Vec::new();
+        for key in addressable_file_keys(account)? {
+            let comments = self.figma_comments(account, key)?;
+            items.extend(relevant_comments(
+                &comments,
+                key,
+                text(account, "id"),
+                user_id,
+                oldest,
+            ));
+        }
+        Ok(json!({"items":items,"truncated":false,"continuation":null}))
+    }
+}
+
+fn participation_time<'a>(comments: &'a [Value], user_id: &str) -> HashMap<&'a str, u64> {
+    let mut threads = HashMap::<&str, u64>::new();
+    for comment in comments
+        .iter()
+        .filter(|comment| text(&comment["user"], "id") == user_id)
+    {
+        let parent = text(comment, "parent_id");
+        let thread = if parent.is_empty() {
+            text(comment, "id")
+        } else {
+            parent
+        };
+        if let Some(created) = comment_timestamp(comment) {
+            threads
+                .entry(thread)
+                .and_modify(|earliest| *earliest = (*earliest).min(created))
+                .or_insert(created);
+        }
+    }
+    threads
+}
+
+fn comment_timestamp(comment: &Value) -> Option<u64> {
+    u64::try_from(notification_model::timestamp(&comment["created_at"])?).ok()
+}
+
+fn relevant_comments<'a>(
+    comments: &'a [Value],
+    file_key: &'a str,
+    account_id: &'a str,
+    user_id: &'a str,
+    oldest: u64,
+) -> impl Iterator<Item = Value> + 'a {
+    let participating = participation_time(comments, user_id);
+    comments.iter().filter_map(move |comment| {
+        let id = text(comment, "id");
+        let actor_id = text(&comment["user"], "id");
+        let created = comment_timestamp(comment)?;
+        if id.is_empty() || actor_id.is_empty() || actor_id == user_id || created < oldest {
+            return None;
+        }
+        let parent = text(comment, "parent_id");
+        // The REST response does not identify the target of a mention.
+        if parent.is_empty()
+            || !participating
+                .get(parent)
+                .is_some_and(|first| *first <= created)
+        {
+            return None;
+        }
+        let actor = text(&comment["user"], "handle").trim();
+        let actor = if actor.is_empty() { "사용자" } else { actor };
+        let mut url = Url::parse(&format!("https://www.figma.com/file/{file_key}")).ok()?;
+        url.query_pairs_mut().append_pair("comment-id", parent);
+        let description: String = text(comment, "message").trim().chars().take(180).collect();
+        Some(json!({
+            "id": format!("figma:{file_key}:{id}"),
+            "accountId": account_id,
+            "product": "figma",
+            "actorId": actor_id,
+            "actorName": actor,
+            "eventType": "reply",
+            "title": format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
+            "description": description,
+            "timestamp": comment["created_at"],
+            "url": url.as_str(),
+            "read": false
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn account() -> Value {
+        json!({
+            "id": "a",
+            "provider": "figma",
+            "baseUrl": "https://unrelated.test",
+            "figmaFiles": ["Alpha", "Beta"],
+            "userId": "1024"
+        })
+    }
+
+    fn comment(id: &str, parent: &str, author: &str, at: &str, message: &str) -> Value {
+        json!({
+            "id": id,
+            "parent_id": parent,
+            "user": { "id": author, "handle": "합성 사용자" },
+            "created_at": at,
+            "message": message
+        })
+    }
+
+    #[test]
+    fn feed_selects_replies_after_prior_participation() {
+        let old = "2026-11-29T10:00:00Z";
+        let before_joining = "2026-12-05T10:00:00Z";
+        let after_joining = "2026-12-06T12:00:00Z";
+        let comments = vec![
+            comment("after", "thread", "2048", after_joining, "답글"),
+            comment("before", "thread", "2048", before_joining, "참여 전 답글"),
+            comment("thread", "", "2048", old, "다른 사람이 연 스레드"),
+            comment("mine", "thread", "1024", "2026-12-05T12:00:00Z", "참여"),
+            comment("own-thread", "", "1024", old, "내가 연 스레드"),
+            comment(
+                "own-reply",
+                "own-thread",
+                "2048",
+                after_joining,
+                "내 스레드 답글",
+            ),
+            comment(
+                "old-reply",
+                "own-thread",
+                "2048",
+                old,
+                "연결 전에 달린 답글",
+            ),
+            comment("plain", "", "2048", after_joining, "@1024"),
+            comment(
+                "irrelevant",
+                "elsewhere",
+                "2048",
+                after_joining,
+                "참여하지 않은 스레드 답글",
+            ),
+        ];
+        let cutoff = "2026-12-01T00:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let items: Vec<_> = relevant_comments(
+            &comments,
+            "Alpha",
+            "a",
+            "1024",
+            cutoff.timestamp_millis() as u64,
+        )
+        .collect();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| (text(item, "id"), text(item, "eventType")))
+                .collect::<Vec<_>>(),
+            [
+                ("figma:Alpha:after", "reply"),
+                ("figma:Alpha:own-reply", "reply"),
+            ]
+        );
+        assert_eq!(
+            items[0]["url"],
+            "https://www.figma.com/file/Alpha?comment-id=thread"
+        );
+        assert_eq!(items[0]["read"], false);
+    }
+
+    #[test]
+    fn figma_profile_checks_file_access_and_uses_fixed_origin_and_get_only() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let actual = requests.clone();
+        let provider = super::super::tests::provider(move |_, path, method, body, base, _| {
+            assert_eq!(base, Some(API));
+            assert_eq!(method, Method::GET);
+            assert!(body.is_none());
+            actual.lock().unwrap().push(path.to_owned());
+            Ok(if path == "/v1/me" {
+                json!({"id":"1024","handle":"합성 사용자"})
+            } else {
+                json!({"comments":[]})
+            })
+        });
+        let mut account = account();
+        account.as_object_mut().unwrap().remove("id");
+        assert_eq!(provider.profile(&account).unwrap()["userId"], "1024");
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/v1/me",
+                "/v1/files/Alpha/comments?as_md=true",
+                "/v1/files/Beta/comments?as_md=true"
+            ]
+        );
+        account["figmaFiles"] = json!(["//unrelated.test"]);
+        assert!(provider.profile(&account).is_err());
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn figma_feed_preserves_server_backoff_and_does_not_send_read_mutations() {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let actual = requests.clone();
+        let provider = super::super::tests::provider(move |_, path, _, _, _, _| {
+            actual.lock().unwrap().push(path.to_owned());
+            Err(ProviderError {
+                message: "rate limited".into(),
+                status: Some(429),
+                retry_after_ms: Some(120_000),
+            })
+        });
+        assert!(provider
+            .mark_read(&account(), &[json!("figma:Alpha:42")], false)
+            .is_ok());
+        assert!(requests.lock().unwrap().is_empty());
+        let error = provider.notifications(&account(), &json!({})).unwrap_err();
+        assert_eq!(error.status, Some(429));
+        assert_eq!(error.retry_after_ms, Some(120_000));
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/v1/files/Alpha/comments?as_md=true"]
+        );
+    }
+}

@@ -1,7 +1,9 @@
 import Foundation
 
+let inboxProductOrder = ["jira", "gitlab", "confluence", "figma"]
+
 func productName(_ key: String) -> String {
-  ["jira": "Jira", "gitlab": "GitLab", "confluence": "Confluence"][key] ?? key
+  ["jira": "Jira", "gitlab": "GitLab", "confluence": "Confluence", "figma": "Figma"][key] ?? key
 }
 func parsedNotificationDate(_ value: String) -> Date? {
   let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
@@ -193,7 +195,7 @@ func inboxRows(
 ) -> [InboxRow] {
   let accountCounts = Dictionary(grouping: accounts, by: \.provider).mapValues { $0.count }
   var rows: [InboxRow] = []
-  for product in ["jira", "gitlab", "confluence"] {
+  for product in inboxProductOrder {
     let productItems = notifications.filter { $0.product == product }
     guard !productItems.isEmpty else { continue }
     rows.append(.productHeader(product: product, count: productItems.count))

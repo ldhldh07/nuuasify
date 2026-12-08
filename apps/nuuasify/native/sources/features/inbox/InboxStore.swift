@@ -36,9 +36,12 @@ import SwiftUI
   private var online: Bool { session.online }
   private var loaded: Bool { session.loaded }
   var isReading: Bool { operations.busy.contains("read") }
+  private var selectableProducts: [String] {
+    inboxProductOrder.filter { $0 != "figma" || accounts.contains { $0.provider == "figma" } }
+  }
   var availableProducts: [String] {
     let available = Set(notifications.map(\.product))
-    return ["jira", "gitlab", "confluence"].filter { available.isEmpty || available.contains($0) }
+    return selectableProducts.filter { available.isEmpty || available.contains($0) || $0 == "figma" }
   }
   func canToggleRead(_ item: InboxNotification) -> Bool {
     isDemo || item.product != "gitlab" || !item.isRead
@@ -111,12 +114,10 @@ import SwiftUI
   func unreadStatusDetail(_ account: ConnectedAccount) -> String { unreadStatus(account).detail }
   func canRetryUnread(_ account: ConnectedAccount) -> Bool { online && !unreadStatus(account).isChecking }
   private func matchesInboxFilters(_ account: ConnectedAccount) -> Bool {
-    func supports(_ product: String) -> Bool {
-      account.provider == "gitlab" ? product == "gitlab" : product == "jira" || product == "confluence"
-    }
+    let supportedProducts = account.notificationProducts
     return (accountFilter == "all" || accountFilter == account.id)
-      && (product == "all" || supports(product))
-      && (selectedProducts.isEmpty || selectedProducts.contains(where: supports))
+      && (product == "all" || supportedProducts.contains(product))
+      && (selectedProducts.isEmpty || !selectedProducts.isDisjoint(with: supportedProducts))
   }
   var visibleNotifications: [InboxNotification] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,7 +134,7 @@ import SwiftUI
   func setInboxMode(_ unreadOnly: Bool, reset: Bool = false) {
     guard reset || self.unreadOnly != unreadOnly else { return }
     self.unreadOnly = unreadOnly
-    collapsedProducts = unreadOnly ? [] : ["jira", "gitlab", "confluence"]
+    collapsedProducts = unreadOnly ? [] : Set(selectableProducts)
     focusedNotificationID = nil
   }
   func markRead(_ items: [InboxNotification], read: Bool) async {
@@ -319,6 +320,9 @@ import SwiftUI
       pendingReads = [:]
       activeReadSequences = []
       operations.busy.remove("read")
+      let selectable = Set(selectableProducts)
+      if product != "all" && !selectable.contains(product) { product = "all" }
+      if !selectedProducts.isSubset(of: selectable) { selectedProducts.formIntersection(selectable) }
     }
     retireAcknowledgedReadIntents()
     if !expandedBundleIDs.isEmpty || focusedNotificationID?.hasPrefix("bundle:") == true {

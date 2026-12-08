@@ -16,7 +16,8 @@ struct AccountErrorView: View {
         Task { await store.retryAccount(account) }
       }.accessibilityIdentifier("account-retry-\(account.id)")
       if store.session.online {
-        AccountRecoveryLinks(tokenPage: recovery.tokenPage, openURL: store.operations.openURL)
+        AccountRecoveryLinks(tokenPage: recovery.tokenPage, openURL: store.operations.openURL,
+          tokenPageLabel: account.provider == "figma" ? "토큰 발급 방법" : "API 토큰 관리")
       }
     }
   }
@@ -25,12 +26,13 @@ struct AccountErrorView: View {
 struct AccountRecoveryLinks: View {
   let tokenPage: URL?
   let openURL: (String, Bool) -> Void
+  var tokenPageLabel = "API 토큰 관리"
   var body: some View {
     HStack(spacing: 8) {
       if let tokenPage {
-        Button("API 토큰 관리") { openURL(tokenPage.absoluteString, true) }
+        Button(tokenPageLabel) { openURL(tokenPage.absoluteString, true) }
           .buttonStyle(AppButtonStyle(.secondary))
-          .accessibilityLabel("API 토큰 관리, 브라우저에서 열기")
+          .accessibilityLabel("\(tokenPageLabel), 브라우저에서 열기")
       }
       Button("연결 도움말") { openURL(AccountRecovery.helpPage.absoluteString, true) }
         .buttonStyle(AppButtonStyle(.text))

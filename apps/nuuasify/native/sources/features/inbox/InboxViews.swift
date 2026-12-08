@@ -68,13 +68,13 @@ struct InboxView: View {
         VStack(spacing: 0) {
           AppIcon(name: "logo", size: 26).frame(width: 44, height: 44).background(AppTheme.brandSoft).cornerRadius(13).padding(.bottom, 12)
           Text("업무 알림, 한곳에서.").font(.system(size: 18, weight: .semibold)).padding(.bottom, 7)
-          Text("Jira와 Confluence, GitLab의 새 소식을\n작은 메뉴바 인박스에 모아보세요.").font(.system(size: 11)).lineSpacing(5)
+          Text("업무 알림을 메뉴바에서 확인하세요.").font(.system(size: 11)).lineSpacing(5)
             .foregroundColor(AppTheme.muted).multilineTextAlignment(.center).padding(.bottom, 18)
           Button("계정 연결하기", action: connect).buttonStyle(AppButtonStyle(.primary))
           Button { store.startDemo() } label: {
             HStack(spacing: 3) { Text("샘플 알림으로 둘러보기"); AppIcon(name: "arrow", size: 12) }
           }.buttonStyle(AppButtonStyle(.text))
-          Text("Jira   Confluence   GitLab").font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(.top, 14)
+          Text("Jira   Confluence   GitLab   Figma").font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(.top, 14)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ScrollViewReader { reader in

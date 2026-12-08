@@ -11,6 +11,7 @@ use std::{
 };
 
 mod diagnostics;
+pub(crate) mod figma;
 mod work;
 use crate::notification_model as model;
 use diagnostics::{graphql_diagnostic, ProviderDiagnostics};
@@ -412,22 +413,36 @@ impl Providers {
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
             return Err(network());
         }
-        let authorization = if text(account, "provider") == "atlassian" {
-            format!(
-                "Basic {}",
-                STANDARD.encode(format!(
-                    "{}:{}",
-                    text(account, "username"),
-                    text(account, "token")
-                ))
-            )
-        } else {
-            format!("Bearer {}", text(account, "token"))
+        let (auth_header, authorization) = match text(account, "provider") {
+            "atlassian" => (
+                "Authorization",
+                format!(
+                    "Basic {}",
+                    STANDARD.encode(format!(
+                        "{}:{}",
+                        text(account, "username"),
+                        text(account, "token")
+                    ))
+                ),
+            ),
+            "figma" => {
+                if url.origin() != figma::api_origin().origin() {
+                    return Err(network());
+                }
+                ("X-Figma-Token", text(account, "token").to_owned())
+            }
+            _ => (
+                "Authorization",
+                format!("Bearer {}", text(account, "token")),
+            ),
         };
+        let mut authorization =
+            reqwest::header::HeaderValue::from_str(&authorization).map_err(|_| network())?;
+        authorization.set_sensitive(true);
         let mut request = self
             .client
             .request(method, url)
-            .header("Authorization", authorization)
+            .header(auth_header, authorization)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .timeout(Duration::from_millis(timeout));
@@ -545,6 +560,9 @@ impl Providers {
         if let Some(result) = self.fixture("profile", account, json!({})) {
             return result;
         }
+        if text(account, "provider") == "figma" {
+            return self.figma_profile(account);
+        }
         if text(account, "provider") == "atlassian" {
             let data = self.graphql(account, ME_QUERY, Value::Null)?;
             let user = &data["me"]["user"];
@@ -571,6 +589,9 @@ impl Providers {
         ids: &[Value],
         read: bool,
     ) -> Result<(), ProviderError> {
+        if text(account, "provider") == "figma" {
+            return Ok(());
+        }
         if let Some(result) = self.fixture("markRead", account, json!({"ids":ids,"read":read})) {
             return result.map(|_| ());
         }
@@ -630,6 +651,9 @@ impl Providers {
         options: &Value,
         unread_only: bool,
     ) -> Result<Value, ProviderError> {
+        if text(account, "provider") == "figma" {
+            return self.figma_notifications(account);
+        }
         let continuation = options.get("continuation").filter(|v| !v.is_null());
         let mut items = Vec::new();
         let mut next = Value::Null;

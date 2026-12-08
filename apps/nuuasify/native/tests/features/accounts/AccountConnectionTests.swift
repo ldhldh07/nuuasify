@@ -37,6 +37,25 @@ import Foundation
       && credentials["token"] == .string("synthetic") && credentials["storage"] == .string("session"),
       "credential transport preserves provider and storage choices")
 
+    var figmaDraft = draft
+    figmaDraft.provider = "figma"
+    figmaDraft.figmaFiles = " , \n"
+    expect(!figmaDraft.canSubmit(token: "synthetic"), "Figma requires a file link to connect")
+    figmaDraft.figmaFiles = "https://www.figma.com/design/test1\nhttps://www.figma.com/design/test2"
+    expect(figmaDraft.canSubmit(token: "synthetic") && !figmaDraft.canSubmit(token: " "),
+      "Figma connection requires both the links and the token")
+    let figmaCredentials = figmaDraft.credentials(token: "synthetic", storage: "session")
+    expect(figmaCredentials["figmaFiles"] == .string(figmaDraft.figmaFiles)
+      && figmaCredentials["provider"] == .string("figma") && figmaCredentials["baseUrl"].isNull
+      && figmaCredentials["username"].isNull,
+      "Figma payload carries multiline links without the other service's fields")
+    let figmaAccount = ConnectedAccount(raw: .object(["provider": .string("figma"),
+      "error": .string("Figma 토큰 범위와 파일 접근 권한을 확인해 주세요.")]))
+    let figmaRecovery = AccountRecovery(account: figmaAccount, isOnline: true)
+    expect(figmaRecovery.tokenPage == figmaDraft.tokenPage && figmaRecovery.tokenPage?.host == "developers.figma.com"
+      && !figmaRecovery.message.contains("이메일"),
+      "Figma recovery points to Figma token guidance and only asks for Figma credentials")
+
     var opened: [(String, Bool)] = []
     var submitted: [JSONValue] = []
     var reply: CheckedContinuation<Void, Error>?
@@ -70,6 +89,10 @@ import Foundation
     reply?.resume(); reply = nil
     expect(await retry.value && connection.token.isEmpty && !connection.isSubmitting && connection.error.isEmpty,
       "successful retry clears secret and returns a presentation outcome")
+    connection.token = "synthetic-provider-specific"
+    connection.changeProvider()
+    expect(connection.token.isEmpty && connection.storage == "session",
+      "switching services clears that service's secret and preserves the chosen storage mode")
     connection.token = "synthetic-close"
     connection.clearCredentials()
     expect(connection.token.isEmpty && connection.storage == "keychain", "dialog close/disappear clears credentials")

@@ -157,7 +157,7 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
         "list" => {
             let n = limit(p)?;
             if let Some(v) = p.get("product") {
-                if !["jira", "confluence", "gitlab", "bitbucket"]
+                if !["jira", "confluence", "gitlab", "bitbucket", "figma"]
                     .contains(&v.as_str().unwrap_or(""))
                 {
                     return Err("지원하지 않는 제품이에요.".into());
