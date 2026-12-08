@@ -1,5 +1,13 @@
 # Third-party notices
 
+## Product logomarks
+
+The inbox uses the official product logomarks to identify connected services. Each mark belongs to its respective owner.
+
+- Jira, Confluence and Bitbucket icons from [Atlassian Design](https://atlassian.design/foundations/logos/).
+- GitLab Tanuki logomark from the [GitLab press kit](https://about.gitlab.com/press/press-kit/).
+- Full-color Figma icon from the [Figma brand assets](https://www.figma.com/using-the-figma-brand/).
+
 ## Atlassify
 
 This independently implemented application was informed by analysis of Atlassify v3.17.0, particularly its Atlassian notification queries and menu-bar interaction model. Original extracted bundles and REA artifacts are not included.
