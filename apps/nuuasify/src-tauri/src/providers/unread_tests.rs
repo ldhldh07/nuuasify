@@ -14,6 +14,40 @@ fn atlassian_page(id: &str, read_state: &str, cursor: Value) -> Value {
 }
 
 #[test]
+fn atlassian_feed_resolves_the_first_view_page_from_its_same_tenant_entity_model() {
+    let provider = provider(|_, _, _, body, _, _| {
+        let body = body.unwrap();
+        assert!(text(&body, "query").contains("actions { url }"));
+        assert!(text(&body, "query").contains("entityModel { cloudId objectId }"));
+        let mut response = atlassian_page("first-view", "UNREAD", Value::Null);
+        let item = &mut response["data"]["notifications"]["notificationFeed"]["nodes"][0]
+            ["headNotification"];
+        item["entityModel"] = json!({
+            "cloudId":"cloud",
+            "objectId":"ari:cloud:confluence:cloud:content/123"
+        });
+        item["content"] = json!({
+            "type":"viewed",
+            "message":"페이지가 처음으로 조회되었습니다 🎉",
+            "entity":{"title":"합성 페이지","url":null},
+            "url":null,
+            "actions":[],
+            "path":[{"title":"합성 스페이스","url":null}]
+        });
+        Ok(response)
+    });
+    let page = provider
+        .unread_notifications(&jira(), &Value::Null)
+        .unwrap();
+    assert_eq!(page["items"][0]["product"], "confluence");
+    assert_eq!(
+        page["items"][0]["url"],
+        "https://team.atlassian.net/wiki/pages/viewpage.action?pageId=123"
+    );
+    assert!(page["items"][0].get("searchUrl").is_none());
+}
+
+#[test]
 fn unread_atlassian_pages_send_verified_filter_and_keep_history_cursor_independent() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let captured = calls.clone();

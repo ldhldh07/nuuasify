@@ -224,9 +224,17 @@ private struct NotificationRow: View {
         VStack(alignment: .leading, spacing: 3) {
           NotificationTitle(item: item).font(.system(size: 11, weight: .medium)).foregroundColor(item.isRead ? AppTheme.muted : AppTheme.text)
           Text(item.description).font(.system(size: 9)).foregroundColor(AppTheme.muted).lineLimit(1)
-          if item.destination != item.url { Text("최근 수정 보기").font(.system(size: 9)).foregroundColor(AppTheme.muted) }
+          if !item.searchURL.isEmpty {
+            Text("Confluence에서 검색").font(.system(size: 9)).foregroundColor(AppTheme.muted)
+          } else if item.destination != item.url {
+            Text("최근 수정 보기").font(.system(size: 9)).foregroundColor(AppTheme.muted)
+          }
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).help("\(item.title)\n알림 열기, Command 클릭으로 창 유지")
+      }.buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(item.description)
+        .accessibilityHint(item.searchURL.isEmpty ? "알림 열기" : "Confluence에서 검색")
+        .help("\(item.title)\n알림 열기, Command 클릭으로 창 유지")
       VStack(spacing: 4) {
         Text(parsedNotificationDate(item.timestamp).map { relativeTime($0) } ?? "").font(.system(size: 8)).foregroundColor(AppTheme.muted).lineLimit(1)
         if item.destination != item.url {
@@ -249,7 +257,7 @@ private struct NotificationRow: View {
       .padding(.bottom, bundlePosition?.last == true ? 12 : 0)
       .onHover { hovered = $0 }
       .id(item.id).contextMenu {
-        Button("열기") { Task { await store.inbox.open(item) } }
+        Button(item.searchURL.isEmpty ? "열기" : "Confluence에서 검색") { Task { await store.inbox.open(item) } }
         Button("창을 유지하고 열기") { Task { await store.inbox.open(item, background: true) } }
         if item.destination != item.url { Button("원문 열기") { Task { await store.inbox.open(item, original: true) } } }
         Button(item.isRead ? "읽지 않음으로 표시" : "읽음으로 표시") { Task { await store.inbox.markRead([item], read: !item.isRead) } }

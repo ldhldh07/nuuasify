@@ -21,7 +21,7 @@ const BODY_LIMIT: u64 = 16 * 1024 * 1024;
 const COMMENT_CACHE_LIMIT: usize = 256;
 const SITE_QUERY: &str = "query NuuasifySite { tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
 const ME_QUERY: &str = "query NuuasifyMe { me { user { accountId name picture } } tenantContexts(hostNames: [\"nuuainc.atlassian.net\"]) { cloudId hostName } }";
-const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String, $filter: InfluentsNotificationFilter) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category content { type message url entity { title url } path { title url } actor { displayName ari } } } } } } }";
+const FEED_QUERY: &str = "query NuuasifyNotifications($first: Int, $after: String, $site: String, $filter: InfluentsNotificationFilter) { notifications { notificationFeed(flat: true, first: $first, after: $after, collabContextRoutingAri: $site, filter: $filter) { pageInfo { hasNextPage endCursor } nodes { headNotification { notificationId timestamp readState category entityModel { cloudId objectId } content { type message url entity { title url } path { title url } actions { url } actor { displayName ari } } } } } } }";
 
 #[derive(Clone, Debug)]
 pub struct ProviderError {
@@ -634,7 +634,12 @@ impl Providers {
         let mut items = Vec::new();
         let mut next = Value::Null;
         if text(account, "provider") == "atlassian" {
-            let site = format!("ari:cloud:platform::site/{}", self.site(account)?);
+            let cloud_id = self.site(account)?;
+            let site = format!("ari:cloud:platform::site/{cloud_id}");
+            let hostname = account["siteHostname"]
+                .as_str()
+                .filter(|hostname| !hostname.is_empty())
+                .unwrap_or(COMPANY);
             let mut after = continuation
                 .and_then(|c| c.get("after"))
                 .cloned()
@@ -655,7 +660,12 @@ impl Providers {
                     ProviderError::new("Atlassian 알림 응답 형식이 예상과 달라요.")
                 })?;
                 items.extend(nodes.iter().filter_map(|n| {
-                    model::normalize_atlassian(text(account, "id"), &n["headNotification"])
+                    model::normalize_atlassian(
+                        text(account, "id"),
+                        &n["headNotification"],
+                        hostname,
+                        &cloud_id,
+                    )
                 }));
                 if feed["pageInfo"]["hasNextPage"] != true {
                     break;

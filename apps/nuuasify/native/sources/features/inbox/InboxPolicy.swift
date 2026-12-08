@@ -10,7 +10,7 @@ func notificationOpenDecision(
   _ item: InboxNotification, original: Bool, isDemo: Bool
 ) -> NotificationOpenDecision {
   if isDemo { return .sample }
-  let target = original ? item.url : item.destination
+  let target = original ? item.url : (item.destination.isEmpty ? item.searchURL : item.destination)
   return target.isEmpty ? .unavailable : .open(url: target)
 }
 

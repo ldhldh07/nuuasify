@@ -61,6 +61,7 @@ struct InboxNotification: Identifiable {
   var product: String { raw["product"].string }
   var isRead: Bool { raw["read"].bool }
   var url: String { raw["url"].string }
+  var searchURL: String { product == "confluence" && url.isEmpty ? raw["searchUrl"].string : "" }
   var timestamp: String { raw["timestamp"].string }
   var eventLabel: String {
     if product == "jira" && raw["commentTextUnavailableStatus"] == .number(404) { return "댓글 확인 불가" }
