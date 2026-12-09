@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::OnceLock};
 use url::Url;
 
+mod reactions;
+
 pub(crate) const API: &str = "https://api.figma.com";
 pub(crate) const MAX_FILES: usize = 5;
 pub(crate) const MAX_FILE_KEY_LEN: usize = 64;
@@ -95,6 +97,13 @@ impl Providers {
                 user_id,
                 oldest,
             ));
+            items.extend(reactions::relevant_reactions(
+                &comments,
+                key,
+                text(account, "id"),
+                user_id,
+                oldest,
+            ));
         }
         Ok(json!({"items":items,"truncated":false,"continuation":null}))
     }
@@ -126,6 +135,25 @@ fn comment_timestamp(comment: &Value) -> Option<u64> {
     u64::try_from(notification_model::timestamp(&comment["created_at"])?).ok()
 }
 
+fn actor_name(user: &Value) -> &str {
+    let handle = text(user, "handle").trim();
+    if handle.is_empty() {
+        "사용자"
+    } else {
+        handle
+    }
+}
+
+fn thread_url(file_key: &str, thread_id: &str) -> Option<Url> {
+    let mut url = Url::parse(&format!("https://www.figma.com/file/{file_key}")).ok()?;
+    url.query_pairs_mut().append_pair("comment-id", thread_id);
+    Some(url)
+}
+
+fn comment_preview(comment: &Value) -> String {
+    text(comment, "message").trim().chars().take(180).collect()
+}
+
 fn relevant_comments<'a>(
     comments: &'a [Value],
     file_key: &'a str,
@@ -150,11 +178,7 @@ fn relevant_comments<'a>(
         {
             return None;
         }
-        let actor = text(&comment["user"], "handle").trim();
-        let actor = if actor.is_empty() { "사용자" } else { actor };
-        let mut url = Url::parse(&format!("https://www.figma.com/file/{file_key}")).ok()?;
-        url.query_pairs_mut().append_pair("comment-id", parent);
-        let description: String = text(comment, "message").trim().chars().take(180).collect();
+        let actor = actor_name(&comment["user"]);
         Some(json!({
             "id": format!("figma:{file_key}:{id}"),
             "accountId": account_id,
@@ -163,9 +187,9 @@ fn relevant_comments<'a>(
             "actorName": actor,
             "eventType": "reply",
             "title": format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
-            "description": description,
+            "description": comment_preview(comment),
             "timestamp": comment["created_at"],
-            "url": url.as_str(),
+            "url": thread_url(file_key, parent)?.as_str(),
             "read": false
         }))
     })
@@ -256,6 +280,77 @@ mod tests {
             "https://www.figma.com/file/Alpha?comment-id=thread"
         );
         assert_eq!(items[0]["read"], false);
+    }
+
+    #[test]
+    fn feed_uses_inline_reactions_on_own_comments_without_an_extra_request() {
+        let connection = "2026-12-07T00:00:00Z";
+        let recent = "2026-12-08T10:00:00Z";
+        let reaction = |author: &str, emoji: &str, at: &str| json!({"user":{"id":author,"handle":"합성 사용자"},"emoji":emoji,"created_at":at});
+        let own_comment = "2026-10-01T00:00:00Z";
+        let mut root = comment("root", "", "1024", own_comment, " 내 댓글 ");
+        root["reactions"] = json!([
+            reaction("2048", ":heart:", recent),
+            reaction("2048", ":+1::skin-tone-2:", recent),
+            reaction("1024", ":heart:", recent),
+            reaction("2048", ":heart:", "2026-12-06T10:00:00Z"),
+            reaction("2048", ":heart:", "invalid"),
+            reaction("", ":heart:", recent)
+        ]);
+        let mut reply = comment("reply", "root", "1024", own_comment, " 내 답글 ");
+        reply["reactions"] = json!([reaction("2048", ":heart:", recent)]);
+        let mut other = comment("other", "root", "2048", recent, "다른 사람의 답글");
+        other["reactions"] = json!([reaction("4096", ":heart:", recent)]);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let actual = requests.clone();
+        let mut provider = super::super::tests::provider(move |_, path, method, body, base, _| {
+            assert_eq!(method, Method::GET);
+            assert_eq!(base, Some(API));
+            assert!(body.is_none());
+            actual.lock().unwrap().push(path.to_owned());
+            Ok(json!({"comments":[&root, &reply, &other]}))
+        });
+        provider.test_clock = Some(Arc::new(|| {
+            comment_timestamp(&json!({"created_at":"2026-12-09T00:00:00Z"})).unwrap()
+        }));
+        let mut account = account();
+        account["figmaFiles"] = json!(["Alpha"]);
+        account["figmaConnectedAt"] = json!(comment_timestamp(&json!({"created_at":connection})));
+
+        let feed = provider.notifications(&account, &Value::Null).unwrap();
+        assert_eq!(
+            provider.notifications(&account, &Value::Null).unwrap(),
+            feed
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/v1/files/Alpha/comments?as_md=true"; 2]
+        );
+        let items = feed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["id"], "figma:Alpha:other");
+        assert_eq!(items[0]["eventType"], "reply");
+        assert!(items[1..].iter().all(|item| item["eventType"] == "reaction"
+            && item["accountId"] == "a"
+            && item["timestamp"] == recent
+            && item["actorId"] == "2048"
+            && item["read"] == false
+            && item["url"] == "https://www.figma.com/file/Alpha?comment-id=root"));
+        assert_eq!(
+            items[1]["title"],
+            "합성 사용자님이 내 Figma 댓글에 ❤️ 반응을 남겼습니다"
+        );
+        assert_eq!(
+            items[2]["title"],
+            "합성 사용자님이 내 Figma 댓글에 👍🏻 반응을 남겼습니다"
+        );
+        assert_eq!(
+            items[3]["title"],
+            "합성 사용자님이 내 Figma 답글에 ❤️ 반응을 남겼습니다"
+        );
+        assert_eq!(items[3]["description"], "내 답글");
+        assert_ne!(items[1]["id"], items[2]["id"]);
+        assert_ne!(items[1]["id"], items[3]["id"]);
     }
 
     #[test]
