@@ -561,7 +561,17 @@ import SwiftUI
     pump(0.3)
     capture(host, name: "all-history")
     expect(control(identifier: "inbox-older-account") != nil,
-      "actual all view preserves the older history control")
+      "the empty all view can still load older history")
+    catchup["notifications"] = .array([notifications[0]])
+    store.receive(frame: .object(["event": .string("changed"), "value": .object(catchup)]))
+    pump(0.2)
+    expect(control(identifier: "inbox-older-account") == nil,
+      "actual collapsed product group hides the older history control")
+    guard let historyProduct = descendants(host).first(where: { label($0) == "Jira 알림 1개" }),
+      press(historyProduct) else { fatalError("the Jira history group can be expanded") }
+    pump(0.2)
+    expect(control(identifier: "inbox-older-account") != nil,
+      "expanding the actual product group shows the older history control")
     store.inbox.setInboxMode(true)
     for (name, online, error) in [("failed", true, "합성 연결 오류"), ("offline", false, "")] {
       var terminal = pending

@@ -100,7 +100,12 @@ import SwiftUI
   }
   var olderAccounts: [ConnectedAccount] {
     guard !unreadOnly else { return [] }
-    return accounts.filter { $0.hasOlder && matchesInboxFilters($0) }
+    let visibleProducts = Set(visibleNotifications.map(\.product))
+    let expandedProducts = visibleProducts.subtracting(collapsedProducts)
+    return accounts.filter {
+      $0.hasOlder && matchesInboxFilters($0)
+        && (visibleProducts.isEmpty || !expandedProducts.isDisjoint(with: $0.notificationProducts))
+    }
   }
   var unreadAccounts: [ConnectedAccount] {
     guard unreadOnly && !isDemo else { return [] }
