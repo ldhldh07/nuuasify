@@ -133,6 +133,8 @@ fn catalog_rejects_invalid_types_bounds_and_mutation_passthrough() {
         ("list_notifications", json!({"limit":201})),
         ("list_notifications", json!({"limit":1.5})),
         ("list_notifications", json!({"unread":"true"})),
+        ("list_notifications", json!({"eventType":"  "})),
+        ("list_notifications", json!({"eventType":"a".repeat(121)})),
         ("list_notifications", json!({"product":"other"})),
         ("list_notifications", json!({"query":"a".repeat(501)})),
         ("list_notifications", json!({"accountId":"한".repeat(100)})),

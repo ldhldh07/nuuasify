@@ -1,5 +1,5 @@
 use crate::{
-    notification_groups as groups,
+    notification_banners, notification_groups as groups,
     runtime::Runtime,
     workboard::{self as board, list, pick, text},
 };
@@ -58,7 +58,19 @@ pub fn status(runtime: &Runtime) -> Value {
             status
         })
         .collect();
-    json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":accounts,"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
+    let notifications = list(&s["notifications"]);
+    let preferences = &s["settings"];
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "online": s["online"],
+        "accounts": accounts,
+        "notifications": notifications.len(),
+        "unread": notifications.iter().filter(|n| n["read"] != true).count(),
+        "desktopBanners": {
+            "enabled": preferences["desktopNotifications"],
+            "kinds": preferences[notification_banners::SETTING]
+        }
+    })
 }
 fn limit(params: &Value) -> Result<usize, String> {
     params
@@ -196,6 +208,13 @@ pub fn handle(runtime: &Runtime, request: &Value) -> Result<Value, String> {
         }
         "list" => {
             let n = limit(p)?;
+            if p.get("eventType").is_some_and(|value| {
+                value.as_str().is_none_or(|text| {
+                    text.trim().is_empty() || text.contains('\0') || text.chars().count() > 120
+                })
+            }) {
+                return Err("eventType은 비어 있지 않은 120자 이내 문자열이어야 해요.".into());
+            }
             if let Some(v) = p.get("product") {
                 if !["jira", "confluence", "gitlab", "bitbucket", "figma"]
                     .contains(&v.as_str().unwrap_or(""))

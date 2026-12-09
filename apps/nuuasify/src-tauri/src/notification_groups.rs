@@ -60,7 +60,11 @@ pub fn matches(item: &Value, params: &Value, query: &str) -> bool {
     (params["unread"] != true || item["read"] != true)
         && (params["product"].is_null() || params["product"] == item["product"])
         && (params["accountId"].is_null() || params["accountId"] == item["accountId"])
+        && matches_event_type(item, params)
         && matches_query(item, query)
+}
+fn matches_event_type(item: &Value, params: &Value) -> bool {
+    params["eventType"].is_null() || params["eventType"] == item["eventType"]
 }
 fn matches_query(item: &Value, query: &str) -> bool {
     query.is_empty()
@@ -94,7 +98,10 @@ pub fn grouped_list(items: &[Value], params: &Value, query: &str, limit: usize) 
             let first = &members[0];
             (params["product"].is_null() || params["product"] == first["product"])
                 && (params["accountId"].is_null() || params["accountId"] == first["accountId"])
-                && (params["unread"] != true || members.iter().any(|item| item["read"] != true))
+                && members.iter().any(|item| {
+                    (params["unread"] != true || item["read"] != true)
+                        && matches_event_type(item, params)
+                })
                 && matches_group_query(members, query)
         })
         .collect();
@@ -104,6 +111,14 @@ pub fn grouped_list(items: &[Value], params: &Value, query: &str, limit: usize) 
         .take(limit)
         .map(|members| {
             let mut result = board::public_notification(&members[0], false);
+            if members
+                .iter()
+                .any(|item| item["eventType"] != members[0]["eventType"])
+            {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("eventType");
+                }
+            }
             result["notificationIds"] =
                 json!(members.iter().map(|item| &item["id"]).collect::<Vec<_>>());
             result["count"] = json!(members.len());
@@ -267,6 +282,24 @@ mod tests {
         assert_eq!(limited["notificationTotal"], 4);
         assert_eq!(limited["items"].as_array().unwrap().len(), 1);
     }
+    #[test]
+    fn grouped_event_and_unread_filters_require_the_same_member() {
+        let mut comment = item("1", "a", "one");
+        comment["read"] = json!(true);
+        comment["eventType"] = json!("mentioned");
+        let mut change = item("2", "a", "one");
+        change["eventType"] = json!("updated");
+        let items = [comment, change];
+
+        let unread_mentions = json!({"unread":true, "eventType":"mentioned"});
+        assert_eq!(grouped_list(&items, &unread_mentions, "", 20)["total"], 0);
+
+        let mentions = json!({"eventType":"mentioned"});
+        let result = grouped_list(&items, &mentions, "", 20);
+        assert_eq!(result["items"][0]["notificationIds"], json!(["1", "2"]));
+        assert!(result["items"][0].get("eventType").is_none());
+    }
+
     #[test]
     fn grouped_query_matches_visible_activity_and_independent_unread_members() {
         let mut read = item("1", "a", "one");

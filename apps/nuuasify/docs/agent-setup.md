@@ -34,7 +34,7 @@ macOS 배너가 필요하면 **설정 → 새 알림을 macOS에 표시**를 켜
 ## 4. 에이전트에서 앱 데이터 조회
 
 - 터미널이나 스크립트는 **설정 → CLI 설치** 후 새 터미널에서 `nuuasify doctor`와 `nuuasify status`로 연결을 확인합니다. 실제 설치 앱 위치와 같은 macOS 사용자로 실행합니다. [CLI 사용법](../README.md#cli)을 참고하세요.
-- MCP를 쓰는 에이전트는 실행 중인 Swift 앱을 [stdio 서버로 등록](mcp-tools.md#등록)하고 `get_status`로 연결을 확인합니다. 토큰은 앱이 관리합니다.
+- MCP를 쓰는 에이전트는 [stdio 서버를 등록](mcp-tools.md#등록)하고 `get_status`로 실행 중인 앱과 연결 상태를 확인합니다. 저장된 배너 선택과 Figma 파일 오류 위치도 여기서 읽을 수 있습니다. 알림을 조회할 때 Figma 답글과 반응을 구분하려면 [`list_notifications`의 `eventType`](mcp-tools.md#도구와-인자)을 사용하세요. 토큰 변경이나 파일 편집은 앱의 계정 화면에서 합니다.
 - 워크트리 준비나 에이전트 실행을 요청받으면 [Orca 업무 연동](orca-workflows.md#설정)을 따릅니다. Jira 사이트·프로젝트·제목 규칙과 실제 Orca 저장소를 연결하고, GitLab은 등록된 저장소의 원격 주소를 확인합니다. 요청받은 실행 수준으로 저장합니다.
 
 ## 5. 설정 결과 확인

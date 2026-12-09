@@ -29,23 +29,27 @@ MCP 기능을 포함한 현재 native 앱을 설치하고 nuuasify를 실행합�
 
 | 도구 | 인자 | 동작 |
 | --- | --- | --- |
-| `get_status` | `{}` | 실행 중인 앱과 연결 계정의 동기화 상태 조회 |
-| `list_notifications` | `product?`, `unread?`, `grouped?`, `query?`, `accountId?`, `limit?` | 현재 캐시의 알림 조회. `product`는 `jira`, `confluence`, `gitlab`, `bitbucket`, `figma`. `unread`와 `grouped`는 boolean |
+| `get_status` | `{}` | 연결 계정의 동기화 상태, 캐시 미읽음 개수, 저장된 macOS 배너 설정 조회 |
+| `list_notifications` | `product?`, `eventType?`, `unread?`, `grouped?`, `query?`, `accountId?`, `limit?` | 현재 캐시의 알림 조회. `product`는 `jira`, `confluence`, `gitlab`, `bitbucket`, `figma`. `eventType`은 알림에 표시된 값과 정확히 일치하는 120자 이내 문자열. `unread`와 `grouped`는 boolean |
 | `get_work` | `view?`, `query?`, `limit?`, `refresh?` | 업무 조회. `view`는 기본 `mine` 또는 `all`, `reviews`, `attention` |
 | `get_ticket_context` | 필수 `key`, 선택 `full?`, `site?`, `accountId?`, `refresh?` | Jira 티켓 맥락 조회. `key`는 `DEMO-2424` 형식. `site`는 프로토콜·경로 없는 호스트. `accountId`는 `full: true`일 때만 사용 |
 | `get_brief` | `limit?`, `refresh?` | 업무, 리뷰, 명시적 미읽음 멘션과 후속 확인 항목의 브리핑 |
 | `get_orca_status` | `{}` | Orca 연동 설정과 추적 중인 작업의 상태 조회 |
 | `report_orca_result` | 필수 `jobId`, `outcome`, 선택 `message?` | 이미 추적하는 Orca 작업의 명시적 결과 보고. `jobId`는 UUID, `outcome`은 `completed`, `failed`, `needs-input`. `message`는 NUL 없이 UTF-8 2000바이트 이내 |
 
-`full`, `refresh`도 boolean입니다. `list_notifications`는 추가 API 호출 없이 캐시를 조회하며 `grouped: true`이면 Jira 연속 활동의 원본 구성원을 함께 반환합니다. `get_work`의 뷰와 그룹 구성은 기존 CLI의 업무 정책을 사용합니다.
+`full`, `refresh`도 boolean입니다. `list_notifications`는 추가 API 호출 없이 현재 캐시를 조회합니다. 앱의 **이전 알림 더 보기**에 해당하는 페이지 조회는 앱에서 합니다. 배너를 끈 종류도 MCP 알림 목록과 미읽음 개수에 포함됩니다.
+
+`grouped: true`이면 Jira 연속 활동을 묶고 원본 ID를 `notificationIds`로 반환합니다. `eventType`과 `unread: true`를 함께 지정하면 같은 구성원이 두 조건을 모두 만족해야 합니다. 매칭된 묶음은 원본 ID와 전체 개수를 유지하며, 서로 다른 종류가 섞인 결과에는 대표 `eventType`을 붙이지 않습니다. `get_work`는 기존 CLI와 같은 업무 분류를 사용합니다.
+
+`get_status.desktopBanners`는 전체 스위치 `enabled`와 종류별 선택 `kinds`를 반환합니다. macOS 시스템의 알림 허용이나 실제 배너 전달 여부는 앱과 시스템 설정에서 확인합니다. Figma 파일 조회에 실패하면 해당 계정의 `figmaFileIssues`에 등록 순서 기준 `position`(1부터 시작)과 `reason`이 나옵니다. 파일 링크와 토큰은 앱의 계정 화면에서 관리합니다.
 
 `get_ticket_context`는 기본적으로 수집된 티켓을 조회합니다. `full: true`이면 연결된 Jira 계정으로 설명과 최근 댓글을 읽고 별도의 제한된 캐시를 사용합니다. `refresh: true`도 기존 재조회 제한과 서버의 `Retry-After` 대기 시간을 지킵니다. MCP 등록만으로 기존 캐시가 항상 최신이라고 보장하지 않습니다.
 
-예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. Figma의 미읽음 캐시는 `list_notifications`에 `{"product":"figma","unread":true,"limit":10}`을 전달해 확인합니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
+예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. 미읽은 Figma 이모지 반응은 `list_notifications`에 `{"product":"figma","eventType":"reaction","unread":true,"limit":10}`을 전달해 확인합니다. 답글은 `eventType`에 `reply`를 지정합니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
 
 ## 변경 범위와 안전한 결과 보고
 
-앞의 여섯 도구는 외부 업무를 읽기 위한 도구입니다. 선택적인 새로고침과 상세 조회는 기존 API 조회 및 로컬 캐시 갱신을 할 수 있지만 Jira/GitLab 내용을 수정하거나 알림을 읽음 처리하지 않습니다. `report_orca_result`만 기존 로컬 자동화 기록을 갱신하고 설정에 따라 결과 알림을 요청합니다.
+앞의 여섯 도구는 외부 업무를 읽기 위한 도구입니다. 선택적인 새로고침과 상세 조회는 기존 API 조회 및 로컬 캐시 갱신을 할 수 있지만 Jira/GitLab 내용을 수정하거나 알림을 읽음 처리하지 않습니다. `report_orca_result`는 기존 로컬 자동화 기록을 갱신합니다. 결과 배너를 받으려면 **새 알림을 macOS에 표시**와 **Orca 작업 결과**가 모두 켜져 있어야 합니다.
 
 알 수 없는 작업 ID나 허용되지 않은 상태 전이는 거절합니다. 같은 결과와 메시지를 다시 보내면 기존 중복 방지 정책을 사용합니다. 도구 응답을 받지 못했다고 해서 결과가 반영되지 않았다고 판단하지 않습니다. 먼저 `get_orca_status`에서 현재 상태를 확인하고, Orca 실행 자체의 결과가 불확실하면 Orca에서도 확인합니다. 응답을 잃었다는 이유만으로 새 워크트리나 에이전트를 다시 만들지 않습니다.
 
