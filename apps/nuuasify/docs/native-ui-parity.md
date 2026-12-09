@@ -25,7 +25,7 @@ SwiftUI 기본 스타일로 다시 만든 화면은 기존 Tauri 앱과 레이�
 
 - `Theme.swift`, `LoadingViews.swift`, `NotificationTitle.swift`는 표현을 소유합니다. GitLab 종류 배지는 네이티브 그리기를 인라인 텍스트에 넣어 줄바꿈과 접근성 이름을 유지합니다.
 - `NativeSession`이 순서 있는 이벤트로 받는 Rust snapshot이 서버 원본입니다. 필터, 선택, 펼침, 데모, 폼 초안은 화면 상태이며 표시 목록과 로딩/빈 결과/오류/연결 상태는 파생 값입니다.
-- `NativeSession`이 공유 읽음 intent를 소유하고 `InboxStore`가 순서대로 요청합니다. 요청 순서와 계정 generation으로 보호한 intent를 인박스와 업무에 함께 투영합니다. 이전 요청이 실패해도 뒤의 선택을 덮지 않으며 최신 요청 실패는 원본 상태로 되돌립니다. 성공 뒤 순서 있는 snapshot이 반영될 때 intent를 제거합니다.
+- `NativeSession`이 공유 읽음 intent를 소유하고 `InboxStore`가 순서대로 요청합니다. 요청 순서와 계정 generation으로 보호한 intent를 인박스와 업무에 함께 투영합니다. 이전 요청이 실패해도 뒤의 선택을 덮지 않습니다. 코어가 요청을 받아들이면 순서 있는 snapshot으로 표시를 이어가고 화면의 임시 intent를 제거합니다. 이후 서버 반영 실패는 [Rust의 읽음 동기화 대기열](unread-loading-recovery.md#현재-복구-방법)이 처리합니다.
 - 인박스는 평평한 행 투영과 `LazyVStack`을 유지합니다. 묶음 자식의 장식 정보만 계산해 같은 행 ID와 키보드 순서를 보존합니다.
 - `WorkPresentation.swift`는 기존 업무 순서와 계층의 순수 표시 정책입니다. provider 조회나 Rust 서비스 상태를 다시 구현하지 않습니다.
 - 내 업무 분류의 접힘 상태는 `WorkStore.collapsedGroupIDs`가 세션 동안 소유합니다. 제목 행은 건수와 펼침 상태를 안내하는 네이티브 버튼이며, 접힌 분류의 카드 트리는 렌더링하지 않습니다. 화면/보기/검색 전환과 새로고침에도 선택을 보존하고 앱 재시작 시 펼침으로 돌아갑니다. 토글은 서비스 요청이나 영구 설정 저장을 하지 않습니다.
@@ -62,6 +62,16 @@ Swift 호스트가 미읽음 숫자를 `NSStatusBarButton.title`에 넣어 아�
 | 이전 숫자 배지 | 작은 빨간 점 | 미읽음 없음 |
 | --- | --- | --- |
 | ![이전 합성 숫자 배지](images/tray-count-before.png) | ![합성 작은 빨간 점](images/tray-dot-compact.png) | ![합성 기본 아이콘](images/tray-clear-compact.png) |
+
+## 최근 인박스와 계정 화면
+
+- 전체에서 미읽음으로 바꾸면 해당 보기의 제품 그룹 펼침을 적용합니다. 전체에서 접어 둔 그룹 때문에 새 미읽음이 가려지는 사례를 회귀 검사에 포함합니다. [PR71](https://github.com/ldhldh07/nuuasify/pull/71)
+- Jira, GitLab, Confluence, Figma 헤더에 공식 로고를 표시하고 스크롤 중 현재 제품과 앞선 제품의 헤더를 위에 유지합니다. 표시 그룹이 모두 접힌 전체 보기에서는 더 보기 버튼을 숨깁니다. [PR72](https://github.com/ldhldh07/nuuasify/pull/72), [PR73](https://github.com/ldhldh07/nuuasify/pull/73), [PR79](https://github.com/ldhldh07/nuuasify/pull/79), [PR81](https://github.com/ldhldh07/nuuasify/pull/81)
+- 토큰 변경은 세 제공자가 같은 입력 화면을 사용합니다. Figma 파일 편집은 해당 계정 카드에서 열고 링크의 제목과 조회 오류를 행마다 표시합니다. [계정 사용법](../README.md#토큰-변경)
+
+| 스크롤 중 고정된 헤더 (합성) | 접힌 그룹의 전체 보기 (합성) |
+| --- | --- |
+| ![스크롤 중 고정된 제품 헤더](images/inbox-sticky-product-header.png) | ![접힌 제품 그룹과 공식 로고](images/inbox-history-collapsed-after.png) |
 
 ## 검증 경계
 
