@@ -448,6 +448,7 @@ impl NativeService {
         match method {
             "state" => Ok(self.snapshot()),
             "account-add" => self.add_account(&input),
+            "figma-files-update" => self.update_figma_files(&input),
             "account-remove" => self.remove_account(input.as_str().unwrap_or("")),
             "account-retry" => self.retry_account(input.as_str().unwrap_or("")),
             "refresh" => {
@@ -689,6 +690,7 @@ impl NativeService {
         let mut profile = self.providers.profile(&input).map_err(|e| e.message)?;
         if input["provider"] == "figma" {
             profile["figmaFiles"] = input["figmaFiles"].clone();
+            profile["figmaFileLinks"] = input["figmaFileLinks"].clone();
             profile["figmaConnectedAt"] = json!((self.now)());
         }
         let id = self.store_add(&input, &profile)?;
@@ -698,6 +700,70 @@ impl NativeService {
         }
         self.publish();
         self.sync_account(&id, 0);
+        Ok(self.snapshot())
+    }
+    fn update_figma_files(&self, input: &Value) -> Result<Value, String> {
+        let id = text(input, "accountId");
+        let (keys, links) = validate_figma_files(&input["figmaFiles"])?;
+        self.with_store_write(|| {
+            let mut state = self.state.lock().unwrap();
+            let mut store = self.store.lock().unwrap();
+            let account = store
+                .accounts()
+                .into_iter()
+                .find(|account| account["id"] == id && account["provider"] == "figma")
+                .ok_or("연결된 Figma 계정을 확인해 주세요.")?;
+            let previous = &account["figmaFiles"];
+            let changed = previous != &json!(keys);
+            if !changed && account["figmaFileLinks"] == json!(links) {
+                return Ok(());
+            }
+            let now = (self.now)();
+            let starts: serde_json::Map<String, Value> = keys
+                .iter()
+                .filter_map(|key| {
+                    account["figmaFileAddedAt"][key.as_str()]
+                        .as_u64()
+                        .or_else(|| {
+                            (!previous
+                                .as_array()
+                                .is_some_and(|files| files.contains(&json!(key))))
+                            .then_some(now)
+                        })
+                        .map(|start| (key.clone(), json!(start)))
+                })
+                .collect();
+            store.update_profile(
+                id,
+                &json!({
+                    "figmaFiles": keys, "figmaFileLinks": links, "figmaFileAddedAt": starts,
+                }),
+            )?;
+            if changed {
+                // Discard a poll started with the previous file list.
+                *state.generations.entry(id.to_owned()).or_default() += 1;
+                if let Some(entry) = state.notifications.get_mut(id) {
+                    entry.feed.items.retain(|item| {
+                        text(item, "id")
+                            .split(':')
+                            .nth(1)
+                            .is_some_and(|key| keys.iter().any(|item| item == key))
+                    });
+                    entry.error = None;
+                }
+                let request = state
+                    .notification_requests
+                    .entry(id.to_owned())
+                    .or_default();
+                request.last_attempt_at = None;
+                if !request.server_wait_active(now) {
+                    request.reset();
+                }
+            }
+            Ok(())
+        })?;
+        self.publish();
+        self.wake.1.notify_all();
         Ok(self.snapshot())
     }
     fn remove_account(&self, id: &str) -> Result<Value, String> {
@@ -1889,30 +1955,57 @@ pub fn validate_account(input: &Value) -> Result<Value, String> {
     }
     let mut validated = json!({"storage":storage,"provider":provider,"username":username.trim(),"baseUrl":url.origin().ascii_serialization(),"token":token.trim()});
     if provider == "figma" {
-        let mut files = Vec::new();
-        let links = text(input, "figmaFiles");
-        if links.len() > 8192 {
-            return Err("Figma 파일 링크는 최대 5개까지 입력해 주세요.".into());
-        }
-        for link in links
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|link| !link.is_empty())
-        {
-            let key = figma_file_key(link).ok_or("올바른 Figma 파일 링크를 입력해 주세요.")?;
-            if !files.contains(&key) {
-                files.push(key);
-            }
-        }
-        if files.is_empty() || files.len() > figma::MAX_FILES {
-            return Err("Figma 파일 링크를 1개 이상, 최대 5개 입력해 주세요.".into());
-        }
-        validated["figmaFiles"] = json!(files);
+        let (keys, links) = validate_figma_files(&input["figmaFiles"])?;
+        validated["figmaFiles"] = json!(keys);
+        validated["figmaFileLinks"] = json!(links);
     }
     Ok(validated)
 }
 
-fn figma_file_key(link: &str) -> Option<String> {
-    let url = url::Url::parse(link).ok()?;
+fn validate_figma_files(input: &Value) -> Result<(Vec<String>, Vec<String>), String> {
+    let count_error = "Figma 파일 링크를 1개 이상, 최대 5개 입력해 주세요.";
+    let link_error = "올바른 Figma 파일 링크를 입력해 주세요.";
+    let (links, legacy) = match input {
+        Value::String(text) if text.len() <= 8192 => (
+            text.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|link| !link.is_empty())
+                .collect::<Vec<_>>(),
+            true,
+        ),
+        Value::Array(values) if values.len() <= figma::MAX_FILES => (
+            values
+                .iter()
+                .map(|item| item.as_str().ok_or(link_error))
+                .collect::<Result<Vec<_>, _>>()?,
+            false,
+        ),
+        _ => return Err(count_error.into()),
+    };
+    let mut keys = Vec::new();
+    let mut canonical_links = Vec::new();
+    for link in links {
+        let link = link.trim();
+        if link.len() > 8192 || link.contains(char::is_whitespace) {
+            return Err(link_error.into());
+        }
+        let (key, url) = figma_file_link(link).ok_or(link_error)?;
+        if keys.contains(&key) {
+            if legacy {
+                continue;
+            }
+            return Err("같은 Figma 파일이 두 번 들어 있어요.".into());
+        }
+        keys.push(key);
+        canonical_links.push(url);
+    }
+    if keys.is_empty() || keys.len() > figma::MAX_FILES {
+        return Err(count_error.into());
+    }
+    Ok((keys, canonical_links))
+}
+
+fn figma_file_link(link: &str) -> Option<(String, String)> {
+    let mut url = url::Url::parse(link).ok()?;
     if url.scheme() != "https"
         || !matches!(url.host_str(), Some("www.figma.com" | "figma.com"))
         || url.port().is_some()
@@ -1925,12 +2018,16 @@ fn figma_file_key(link: &str) -> Option<String> {
     if !matches!(path.next(), Some("design" | "file" | "board")) {
         return None;
     }
-    path.next()
+    let key = path
+        .next()
         .filter(|key| {
             (1..=figma::MAX_FILE_KEY_LEN).contains(&key.len())
                 && key.bytes().all(|b| b.is_ascii_alphanumeric())
         })
-        .map(str::to_owned)
+        .map(str::to_owned)?;
+    url.set_query(None);
+    url.set_fragment(None);
+    Some((key, url.into()))
 }
 
 impl NativeService {
@@ -2588,6 +2685,85 @@ mod tests {
             input["figmaFiles"] = json!(bad_url);
             assert!(validate_account(&input).is_err());
         }
+    }
+    #[test]
+    fn figma_file_updates_keep_credentials_and_existing_reads() {
+        let f = Fixture::new(|request| match text(&request, "method") {
+            "profile" => ok(json!({"userId":"self","name":"합성"})),
+            "notifications" => {
+                let files = request["account"]["figmaFiles"].as_array().unwrap();
+                let items: Vec<_> = files.iter().map(|key| json!({
+                    "id":format!("figma:{}:comment", key.as_str().unwrap()), "product":"figma",
+                    "read":false, "timestamp":"1970-01-01T00:00:02Z",
+                    "accountId": request["account"]["id"],
+                })).collect();
+                ok(json!({"items":items}))
+            }
+            _ => panic!("unexpected provider operation"),
+        });
+        let connected = f
+            .service
+            .add_account(&json!({
+                "provider":"figma","storage":"session","token":"test-only",
+                "figmaFiles":"https://figma.com/design/Old/old, https://figma.com/design/Keep/keep"
+            }))
+            .unwrap();
+        let id = connected["accounts"][0]["id"].as_str().unwrap();
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":["figma:Keep:comment"],"read":true}))
+            .unwrap();
+        f.advance(2000);
+        let update = |links| {
+            f.service.dispatch(
+                "figma-files-update",
+                json!({"accountId":id,"figmaFiles":links}),
+            )
+        };
+        for invalid in [
+            json!([]),
+            json!(["https://example.test/design/Keep"]),
+            json!([
+                "https://figma.com/design/Keep",
+                "https://figma.com/file/Keep"
+            ]),
+            json!([null]),
+        ] {
+            assert!(update(invalid).is_err());
+        }
+        assert_eq!(
+            f.service.snapshot()["accounts"][0]["figmaFiles"],
+            json!(["Old", "Keep"])
+        );
+        let updated = update(json!([
+            "https://figma.com/design/Keep/keep",
+            "https://www.figma.com/board/New/new?node-id=private"
+        ]))
+        .unwrap();
+        assert_eq!(updated["accounts"][0]["id"], id);
+        assert_eq!(updated["accounts"][0]["figmaFiles"], json!(["Keep", "New"]));
+        assert_eq!(
+            updated["accounts"][0]["figmaFileLinks"][1],
+            "https://www.figma.com/board/New/new"
+        );
+        assert_eq!(
+            updated["accounts"][0]["figmaFileAddedAt"],
+            json!({"New":3000})
+        );
+        assert_eq!(updated["notifications"].as_array().unwrap().len(), 1);
+        assert_eq!(updated["notifications"][0]["id"], "figma:Keep:comment");
+        assert_eq!(updated["notifications"][0]["read"], true);
+        assert_eq!(
+            f.service.store_credentials(id).unwrap()["token"],
+            "test-only"
+        );
+        f.service.refresh(0);
+        let refreshed = f.service.snapshot();
+        let items = refreshed["notifications"].as_array().unwrap();
+        assert!(items.iter().any(|item| item["id"] == "figma:New:comment"));
+        assert!(items
+            .iter()
+            .any(|item| item["id"] == "figma:Keep:comment" && item["read"] == true));
+        assert!(!items.iter().any(|item| item["id"] == "figma:Old:comment"));
     }
     #[test]
     fn figma_reads_are_local_and_survive_another_refresh() {

@@ -39,18 +39,24 @@ import Foundation
 
     var figmaDraft = draft
     figmaDraft.provider = "figma"
-    figmaDraft.figmaFiles = " , \n"
+    figmaDraft.figmaFiles = [FigmaFileField(link: " \n")]
     expect(!figmaDraft.canSubmit(token: "synthetic"), "Figma requires a file link to connect")
-    figmaDraft.figmaFiles = "https://www.figma.com/design/test1\nhttps://www.figma.com/design/test2"
+    let fileLinks = ["https://www.figma.com/design/test1", "https://www.figma.com/design/test2"]
+    figmaDraft.figmaFiles = fileLinks.map { FigmaFileField(link: $0) }
     expect(figmaDraft.canSubmit(token: "synthetic") && !figmaDraft.canSubmit(token: " "),
       "Figma connection requires both the links and the token")
     let figmaCredentials = figmaDraft.credentials(token: "synthetic", storage: "session")
-    expect(figmaCredentials["figmaFiles"] == .string(figmaDraft.figmaFiles)
+    expect(figmaCredentials["figmaFiles"] == .array(fileLinks.map(JSONValue.string))
       && figmaCredentials["provider"] == .string("figma") && figmaCredentials["baseUrl"].isNull
       && figmaCredentials["username"].isNull,
-      "Figma payload carries multiline links without the other service's fields")
+      "Figma payload carries separate file links without the other service's fields")
     let figmaAccount = ConnectedAccount(raw: .object(["provider": .string("figma"),
       "error": .string("Figma 토큰 범위와 파일 접근 권한을 확인해 주세요.")]))
+    let legacyFigma = ConnectedAccount(raw: .object(["figmaFiles": .array([.string("Legacy123")])]))
+    expect(legacyFigma.figmaFileLinks == ["https://www.figma.com/file/Legacy123"],
+      "previously stored file keys become editable URLs")
+    expect(!FigmaFileField.canSubmit([FigmaFileField(link: fileLinks[0]), FigmaFileField()]),
+      "saving a blank file row requires filling or removing it")
     let figmaRecovery = AccountRecovery(account: figmaAccount, isOnline: true)
     expect(figmaRecovery.tokenPage == figmaDraft.tokenPage && figmaRecovery.tokenPage?.host == "developers.figma.com"
       && !figmaRecovery.message.contains("이메일"),

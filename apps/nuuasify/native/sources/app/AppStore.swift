@@ -182,6 +182,11 @@ extension Notification.Name {
   func removeAccount(_ account: ConnectedAccount) async {
     _ = await operations.perform("account-remove", .string(account.id), key: "remove-" + account.id)
   }
+  func updateFigmaFiles(accountID: String, files: [FigmaFileField]) async throws {
+    _ = try await operations.request("figma-files-update", [
+      .object(["accountId": .string(accountID), "figmaFiles": FigmaFileField.payload(files)])
+    ])
+  }
   func connectAccount(_ credentials: JSONValue) async throws {
     _ = try await operations.request("account-add", [credentials])
     navigateToUnreadInbox()

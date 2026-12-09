@@ -72,7 +72,7 @@ struct AddAccountView: View {
   @StateObject private var connection: AccountConnectionStore
   @StateObject private var scrollPosition = NativeScrollPosition()
   @FocusState private var focusedField: Field?
-  private enum Field { case close, username, server, figmaFiles, token }
+  private enum Field { case close, username, server, token }
 
   init(store: AppStore, isPresented: Binding<Bool>, draft: Binding<AccountConnectionDraft>) {
     _isPresented = isPresented
@@ -157,21 +157,7 @@ struct AddAccountView: View {
         .accessibilityLabel("계정 이메일")
     case "figma":
       formLabel("Figma 파일 링크")
-      Group {
-        if #available(macOS 13, *) {
-          TextEditor(text: $draft.figmaFiles).scrollContentBackground(.hidden)
-        } else {
-          TextEditor(text: $draft.figmaFiles)
-        }
-      }
-      .font(.system(size: 11)).padding(5).frame(height: 56)
-      .background(AppTheme.surface).cornerRadius(5)
-      .overlay(RoundedRectangle(cornerRadius: 5)
-        .stroke(focusedField == .figmaFiles ? AppTheme.brand : AppTheme.lineStrong, lineWidth: 1))
-      .focused($focusedField, equals: .figmaFiles)
-      .accessibilityLabel("Figma 파일 링크")
-      Text("쉼표나 줄바꿈으로 최대 5개까지 입력할 수 있어요. 연결 이후 내가 참여한 스레드의 새 답글을 가져와요.")
-        .font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(3).padding(.top, 5)
+      FigmaFileFields(files: $draft.figmaFiles, focusFirstOnAppear: true)
     default:
       formLabel("서버 주소")
       TextField("", text: $draft.baseURL,
@@ -182,10 +168,10 @@ struct AddAccountView: View {
     }
   }
 
-  private var firstProviderField: Field {
+  private var firstProviderField: Field? {
     switch provider {
     case "atlassian": return .username
-    case "figma": return .figmaFiles
+    case "figma": return nil
     default: return .server
     }
   }
@@ -211,7 +197,7 @@ struct AddAccountView: View {
   private func connect() {
     Task { @MainActor in
       if await connection.submit(draft) { isPresented = false }
-      else { focusedField = .token }
+      else if provider != "figma" { focusedField = .token }
     }
   }
 
