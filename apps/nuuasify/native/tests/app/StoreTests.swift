@@ -492,8 +492,12 @@ private actor ControlledNotificationReloads {
     expect(filterStore.inbox.olderAccounts.isEmpty,
       "unread view never exposes manual history pagination even when older pages exist")
     filterStore.inbox.setInboxMode(false)
+    expect(filterStore.inbox.olderAccounts.isEmpty, "collapsed product groups hide their history controls")
+    filterStore.inbox.toggleProduct("gitlab")
+    expect(filterStore.inbox.olderAccounts.map(\.id) == ["g"], "expanding GitLab alone shows only GitLab history")
+    filterStore.inbox.toggleProduct("jira")
     filterStore.inbox.selectedProducts = ["confluence"]
-    expect(filterStore.inbox.olderAccounts.map(\.id) == ["a"], "Confluence filter keeps only Atlassian older feeds")
+    expect(filterStore.inbox.olderAccounts.map(\.id) == ["a"], "an empty Confluence filter can still search Atlassian history")
     filterStore.inbox.selectedProducts = ["gitlab"]
     expect(filterStore.inbox.olderAccounts.map(\.id) == ["g"], "GitLab filter excludes unrelated older feeds")
     filterStore.inbox.selectedProducts = []
