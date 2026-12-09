@@ -256,7 +256,8 @@ async function main() {
     assert.deepEqual(workStates[2].workCardIDs, workStates[0].workCardIDs,
       "Returning to mine restores its own projection without changing disclosure choices");
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 15);
+    assert.deepEqual(controls.map(action => action.label),
+      commands.filter(([method]) => method === "native-press").map(([, label]) => label));
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
