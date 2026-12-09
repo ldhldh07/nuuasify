@@ -1,5 +1,16 @@
 import Foundation
 
+enum FigmaFileIssue: String {
+  case forbidden, notFound
+
+  var message: String {
+    switch self {
+    case .forbidden: return "댓글 조회가 거부됐어요. 공유 권한을 확인해 주세요."
+    case .notFound: return "파일을 찾을 수 없어요. 링크를 확인해 주세요."
+    }
+  }
+}
+
 struct ConnectedAccount: Identifiable {
   let raw: JSONValue
   var id: String { raw["id"].string }
@@ -23,6 +34,12 @@ struct ConnectedAccount: Identifiable {
   var figmaFileLinks: [String] {
     let links = raw["figmaFileLinks"].array.map(\.string)
     return links.isEmpty ? raw["figmaFiles"].array.map { "https://www.figma.com/file/\($0.string)" } : links
+  }
+  var figmaFileIssuesByLink: [String: FigmaFileIssue] {
+    let keys = raw["figmaFiles"].array.map(\.string)
+    return zip(keys, figmaFileLinks).reduce(into: [:]) { issues, file in
+      issues[file.1] = FigmaFileIssue(rawValue: raw["figmaFileIssues"][file.0].string)
+    }
   }
   var error: String { raw["error"].string }
   var syncing: Bool { raw["syncing"].bool }
