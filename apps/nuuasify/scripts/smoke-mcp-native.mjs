@@ -115,9 +115,12 @@ async function officialClients(sdk, launcher, env) {
       await client.connect(transport);
       assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), toolNames);
       const state = content(await client.callTool({ name: "get_status", arguments: {} }));
-      assert.equal(state.accounts.length, 2);
+      assert.equal(state.accounts.length, 3);
+      assert.equal(state.desktopBanners.enabled, false);
       const grouped = content(await client.callTool({ name: "list_notifications", arguments: { product: "jira", grouped: true, unread: true, query: "QA", limit: 1 } }));
       assert.equal(grouped.notificationTotal, 4);
+      const reactions = content(await client.callTool({ name: "list_notifications", arguments: { product: "figma", eventType: "reaction" } }));
+      assert.deepEqual(reactions.items.map(item => item.eventType), ["reaction"]);
       assert.equal((await client.callTool({ name: "report_orca_result", arguments: { jobId: "94a033be-c56f-4e59-91ba-dc1fc3d444d4", outcome: "completed" } })).isError, true);
       versions.push(modern ? "2026-07-28" : "legacy-initialize");
     } finally { await client.close(); }
@@ -138,7 +141,7 @@ async function main() {
   const cleanup = { appStopped: false, clientsStopped: false, providerClosed: false, profileRemoved: false };
   let summary;
   try {
-    provider = await startFixture(profile, executable, { failureCount: 0, includeWorkflow: true });
+    provider = await startFixture(profile, executable, { failureCount: 0, includeWorkflow: true, includeFigma: true });
     const fixture = path.join(profile, "fixture.json"), script = path.join(profile, "commands.json");
     await fs.writeFile(fixture, JSON.stringify(provider.configuration), { mode: 0o600 });
     await fs.writeFile(script, "[]", { mode: 0o600 });
@@ -180,10 +183,31 @@ async function main() {
       const response = await rpc.request("tools/call", { name, arguments: args });
       assert.equal(response.error, undefined); return response.result;
     };
-    assert.equal(content(await call("get_status")).accounts.length, 2);
+    const status = content(await call("get_status"));
+    assert.equal(status.accounts.length, 3);
+    assert.equal(status.desktopBanners.enabled, false);
+    assert.equal(status.desktopBanners.kinds.mentions, true);
+    assert.equal(status.desktopBanners.kinds.figmaReactions, false);
+    const fileIssues = status.accounts.find(account => account.provider === "figma").figmaFileIssues;
+    assert.deepEqual(fileIssues, [{ position: 2, reason: "forbidden" }]);
+    const privateFieldsAbsent = !/SyntheticWorking|SyntheticRestricted|encryptedToken/.test(JSON.stringify(status));
+    assert.equal(privateFieldsAbsent, true);
+    const figma = { product: "figma", unread: true };
+    const reactions = content(await call("list_notifications", { ...figma, eventType: "reaction" }));
+    const replies = content(await call("list_notifications", { ...figma, eventType: "reply" }));
+    const reactionTypes = reactions.items.map(item => item.eventType);
+    const replyTypes = replies.items.map(item => item.eventType);
+    assert.deepEqual(reactionTypes, ["reaction"]);
+    assert.deepEqual(replyTypes, ["reply"]);
     const grouped = content(await call("list_notifications", { product: "jira", accountId: "sample-atlassian", grouped: true, unread: true, query: "QA", limit: 1 }));
     assert.equal(grouped.total, 1); assert.equal(grouped.notificationTotal, 4);
     assert.equal(grouped.items[0].count, 4);
+    const groupedMention = content(await call("list_notifications", { product: "jira", grouped: true, unread: true, eventType: "mentioned" }));
+    assert.equal(groupedMention.items[0].count, 4);
+    assert.deepEqual(groupedMention.items[0].notificationIds, grouped.items[0].notificationIds);
+    assert.equal(Object.hasOwn(groupedMention.items[0], "eventType"), false);
+    const invalidRejected = (await call("list_notifications", { eventType: " " })).isError;
+    assert.equal(invalidRejected, true);
     const work = content(await call("get_work", { view: "all", refresh: true }));
     assert.ok(work.items.some(card => card.key === "DEMO-1"));
     const context = content(await call("get_ticket_context", { key: "DEMO-1", full: true, accountId: "sample-atlassian" }));
@@ -216,7 +240,12 @@ async function main() {
     assert.deepEqual((await offline.request("ping", {})).result, {});
     assert.equal((await cli("--cli", "doctor")).appRunning, false, "MCP auto-launched the desktop app.");
     await offline.finish();
-    summary = { result: "passed", tools: toolNames, protocol: "passed", mapping: "passed", socket: "passed", isolation: "passed", eof: "passed", offline: "passed", sdk, realAgentStarted: false, realWorktreeCreated: false, syntheticOnly: true, cleanup };
+    const observations = {
+      status: { enabled: status.desktopBanners.enabled, mentions: status.desktopBanners.kinds.mentions, fileIssue: fileIssues[0].position, privateFieldsAbsent },
+      figma: { reactionTypes, replyTypes },
+      grouped: { jiraGroupCount: groupedMention.items[0].count, invalidRejected },
+    };
+    summary = { result: "passed", tools: toolNames, protocol: "passed", mapping: "passed", socket: "passed", isolation: "passed", eof: "passed", offline: "passed", sdk, observations, realAgentStarted: false, realWorktreeCreated: false, syntheticOnly: true, cleanup };
   } finally {
     const failures = [];
     async function clean(key, operation) {

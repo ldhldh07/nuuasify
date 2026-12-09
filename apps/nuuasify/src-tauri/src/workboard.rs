@@ -597,6 +597,7 @@ pub fn public_notification(n: &Value, details: bool) -> Value {
         "id",
         "accountId",
         "product",
+        "eventType",
         "title",
         "description",
         "url",
@@ -604,7 +605,7 @@ pub fn public_notification(n: &Value, details: bool) -> Value {
         "read",
     ];
     if details {
-        keys.extend(["actorName", "eventType"]);
+        keys.push("actorName");
     }
     let mut result = pick(n, &keys);
     if let Some(activity) = crate::notification_groups::public_activity(n) {

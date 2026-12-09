@@ -21,9 +21,10 @@ pub(super) fn tools() -> Vec<Value> {
     account["minLength"] = json!(1);
     account["description"] = json!("Connected account ID, at most 200 UTF-8 bytes.");
     vec![
-        tool("get_status", "Read app connection, account sync and unread counts. Never returns credentials.", json!({}), &[]),
-        tool("list_notifications", "Read cached notifications. Grouped Jira activity preserves its member IDs; does not mark anything read.", json!({
+        tool("get_status", "Read app connection, account sync, cached unread counts and stored macOS banner preferences. Figma file issues identify the list position. Does not check macOS permissions or return credentials.", json!({}), &[]),
+        tool("list_notifications", "Read cached notifications regardless of macOS banner preferences. Filter Figma by eventType reply or reaction. Grouped Jira activity preserves all member IDs; does not mark anything read.", json!({
             "product":choice(&["jira","confluence","gitlab","bitbucket","figma"]), "unread":boolean,"grouped":boolean,
+            "eventType":{"type":"string","minLength":1,"maxLength":120,"pattern":"\\S","description":"Exact event type from the notification. Figma uses reply or reaction."},
             "query":text(500),"accountId":account,"limit":limit
         }), &[]),
         tool("get_work", "Read collected work cards. Optional refresh respects existing cooldowns and server retry deadlines.", json!({
@@ -36,7 +37,7 @@ pub(super) fn tools() -> Vec<Value> {
         }), &["key"]),
         tool("get_brief", "Read work, reviews, mentions and attention groups. Optional refresh uses existing bounded app queries.", json!({"limit":limit,"refresh":boolean}), &[]),
         tool("get_orca_status", "Read automation settings, repository routes and tracked Orca jobs without launching worktrees or agents.", json!({}), &[]),
-        tool("report_orca_result", "Report a result for an existing tracked Orca job. The app validates job identity/state; this never marks source notifications read or launches jobs.", json!({
+        tool("report_orca_result", "Report a result for an existing tracked Orca job. A macOS banner depends on the master and Orca result banner preferences. The app validates job identity/state and does not mark source notifications read or launch jobs.", json!({
             "jobId":{"type":"string","minLength":36,"maxLength":36,"pattern":"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"},
             "outcome":choice(&["completed","failed","needs-input"]),
             "message":{"type":"string","maxLength":2000,"description":"Result summary, at most 2000 UTF-8 bytes, without NUL."}

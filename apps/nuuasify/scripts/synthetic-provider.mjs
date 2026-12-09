@@ -62,7 +62,7 @@ export function jiraTemplateMentionItems(accountId, read = false) {
   }));
 }
 
-export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0, includeWorkflow = false, includeTemplateMentions = false, workOverride } = {}) {
+export async function startFixture(profile, executable, { failureCount = 2, itemCount = 1, readDelayMs = 0, includeWorkflow = false, includeTemplateMentions = false, includeFigma = false, workOverride } = {}) {
   const cipherFixture = JSON.parse(await fs.readFile(path.join(root, "src-tauri/tests/fixtures/electron44-safe-storage.json"), "utf8"));
   const derivedKey = pbkdf2Sync(cipherFixture.keychainPassword, "saltysalt", 1003, 16, "sha1").toString("base64");
   const encryptedToken = JSON.parse(execFileSync(executable, ["--storage", "encrypt"], {
@@ -82,6 +82,11 @@ export async function startFixture(profile, executable, { failureCount = 2, item
         name: "합성 Jira 계정",
         encryptedToken,
       },
+      ...(includeFigma ? [{
+        id: "sample-figma", provider: "figma", baseUrl: "https://api.figma.com",
+        userId: "self", name: "합성 Figma 계정", encryptedToken,
+        figmaFiles: ["SyntheticWorking", "SyntheticRestricted"],
+      }] : []),
       {
         id: "sample-gitlab",
         provider: "gitlab",
@@ -166,6 +171,17 @@ export async function startFixture(profile, executable, { failureCount = 2, item
                 read: gitlabRead,
               }],
               continuation: null,
+            };
+          } else if (account.provider === "figma") {
+            value = {
+              items: ["reply", "reaction"].map(eventType => ({
+                id: `figma-${eventType}:SyntheticWorking:demo`,
+                accountId: account.id, product: "figma", eventType,
+                title: `합성 Figma ${eventType}`, read: false,
+                timestamp: new Date().toISOString(),
+                url: "https://www.figma.com/file/SyntheticWorking?comment-id=demo",
+              })),
+              figmaFileIssues: { SyntheticRestricted: "forbidden" },
             };
           } else {
             metrics.atlassianReads++;
