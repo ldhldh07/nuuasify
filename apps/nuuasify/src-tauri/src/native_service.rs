@@ -452,6 +452,7 @@ impl NativeService {
             "state" => Ok(self.snapshot()),
             "account-add" => self.add_account(&input),
             "figma-files-update" => self.update_figma_files(&input),
+            "figma-token-update" => self.update_figma_token(&input),
             "account-remove" => self.remove_account(input.as_str().unwrap_or("")),
             "account-retry" => self.retry_account(input.as_str().unwrap_or("")),
             "refresh" => {
@@ -773,6 +774,63 @@ impl NativeService {
         self.wake.1.notify_all();
         Ok(self.snapshot())
     }
+    fn update_figma_token(&self, input: &Value) -> Result<Value, String> {
+        let id = text(input, "accountId");
+        let token = text(input, "token").trim();
+        if token.is_empty() {
+            return Err("새 Figma 토큰을 입력해 주세요.".into());
+        }
+        let (mut account, generation) = {
+            let state = self.state.lock().unwrap();
+            if !state.online {
+                return Err("오프라인이에요. 연결 후 다시 시도해 주세요.".into());
+            }
+            if state
+                .notification_requests
+                .get(id)
+                .is_some_and(|request| request.server_wait_active((self.now)()))
+            {
+                return Err(
+                    "서버에서 재시도 대기를 요청했어요. 잠시 후 다시 시도해 주세요.".into(),
+                );
+            }
+            let account = self
+                .store_accounts()
+                .into_iter()
+                .find(|account| account["id"] == id && account["provider"] == "figma")
+                .ok_or("연결된 Figma 계정을 확인해 주세요.")?;
+            (
+                account,
+                state.generations.get(id).copied().unwrap_or_default(),
+            )
+        };
+        account["token"] = json!(token);
+        self.providers
+            .verify_figma_token(&account)
+            .map_err(|error| error.message)?;
+        let patch = crate::account_store::figma_token_patch(&self.store, &account, token)?;
+        self.with_store_write(|| {
+            let mut state = self.state.lock().unwrap();
+            if state.generations.get(id).copied().unwrap_or_default() != generation {
+                return Err("계정 정보가 변경됐어요. 새 토큰을 다시 저장해 주세요.".into());
+            }
+            self.store.lock().unwrap().update_figma_token(id, &patch)?;
+            *state.generations.entry(id.into()).or_default() += 1;
+            if let Some(entry) = state.notifications.get_mut(id) {
+                entry.error = None;
+            }
+            let request = state.notification_requests.entry(id.into()).or_default();
+            request.last_attempt_at = None;
+            if !request.server_wait_active((self.now)()) {
+                request.reset();
+            }
+            Ok(())
+        })?;
+        self.publish();
+        self.wake.1.notify_all();
+        Ok(self.snapshot())
+    }
+
     fn remove_account(&self, id: &str) -> Result<Value, String> {
         self.store_remove(id)?;
         self.read_outbox
@@ -2713,6 +2771,67 @@ mod tests {
     fn ok(value: Value) -> Value {
         json!({"ok":true,"value":value})
     }
+    #[test]
+    fn figma_token_update_keeps_account_files_and_reads() {
+        let identity = Arc::new(AtomicU64::new(0));
+        let profile_identity = identity.clone();
+        let access = Arc::new(AtomicBool::new(false));
+        let file_access = access.clone();
+        let f = Fixture::new(move |request| {
+            assert!(request["account"].get("token").is_none());
+            match text(&request, "method") {
+                "profile" => ok(json!({
+                    "userId":if profile_identity.load(Ordering::SeqCst) == 0 {"self"} else {"other"},
+                    "name":"합성"
+                })),
+                "figma-token-check"
+                    if request["fileKey"] == "Available" && file_access.load(Ordering::SeqCst) =>
+                {
+                    ok(json!({}))
+                }
+                "figma-token-check" => json!({"ok":false,"error":{"message":"금지","status":403}}),
+                "notifications" => ok(json!({"items":[{
+                    "id":"figma:Available:comment","product":"figma","read":false,
+                    "timestamp":"1970-01-01T00:00:02Z","accountId":request["account"]["id"]
+                }]})),
+                _ => panic!("unexpected provider operation"),
+            }
+        });
+        let connected = f.service.add_account(&json!({
+            "provider":"figma","storage":"session","token":"old-test-token",
+            "figmaFiles":["https://figma.com/design/Missing","https://figma.com/design/Available"]
+        })).unwrap();
+        let id = connected["accounts"][0]["id"].as_str().unwrap();
+        f.service
+            .mark_read(&json!({
+                "accountId":id,"ids":["figma:Available:comment"],"read":true
+            }))
+            .unwrap();
+        let rotate = || {
+            f.service.dispatch(
+                "figma-token-update",
+                json!({"accountId":id,"token":" new-test-token\n"}),
+            )
+        };
+        let credentials = || f.service.store_credentials(id).unwrap();
+        let original = credentials();
+        assert!(rotate().unwrap_err().contains("file_comments:read"));
+        access.store(true, Ordering::SeqCst);
+        identity.store(1, Ordering::SeqCst);
+        assert!(rotate().unwrap_err().contains("연결된 Figma 계정"));
+        assert_eq!(credentials(), original);
+        identity.store(0, Ordering::SeqCst);
+        let result = rotate().unwrap();
+        assert!(result["accounts"][0].get("token").is_none());
+        assert_eq!(result["accounts"][0]["storage"], "session");
+        assert_eq!(result["notifications"][0]["read"], true);
+        let mut expected = original;
+        expected["token"] = json!("new-test-token");
+        assert_eq!(credentials(), expected);
+        f.service.sync_account(id, 0);
+        assert_eq!(f.service.snapshot()["notifications"][0]["read"], true);
+    }
+
     #[test]
     fn figma_account_uses_fixed_api_origin_and_unique_file_keys() {
         let mut input = json!({

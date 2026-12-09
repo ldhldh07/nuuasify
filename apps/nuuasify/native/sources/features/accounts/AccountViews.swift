@@ -45,6 +45,8 @@ struct AccountView: View {
                 .frame(minHeight: 14.4, alignment: .leading).padding(.top, 5)
             }
             if account.provider == "figma" {
+              FigmaAccountToken(accountID: account.id, saveToken: store.updateFigmaToken)
+                .padding(.top, 10)
               FigmaAccountFiles(account: account, saveFiles: store.updateFigmaFiles)
                 .padding(.top, 10)
             }
