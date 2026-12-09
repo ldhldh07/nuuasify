@@ -2591,10 +2591,12 @@ mod tests {
     }
     #[test]
     fn figma_reads_are_local_and_survive_another_refresh() {
-        let f = Fixture::new(|request| match text(&request, "method") {
+        let reaction_id = "figma-reaction:sample:1:other:2000:%3Aheart%3A";
+        let f = Fixture::new(move |request| match text(&request, "method") {
             "profile" => ok(json!({"userId":"self","name":"합성"})),
             "notifications" => ok(json!({"items":[{
-                "id":"figma:sample:1","product":"figma","read":false,"timestamp":"1970-01-01T00:00:02Z",
+                "id":reaction_id,"product":"figma","eventType":"reaction",
+                "read":false,"timestamp":"1970-01-01T00:00:02Z",
                 "accountId":request["account"]["id"]
             }]})),
             _ => panic!("unexpected provider operation"),
@@ -2610,7 +2612,7 @@ mod tests {
         assert_eq!(connected["accounts"][0]["figmaConnectedAt"], 1000);
         assert_eq!(connected["accounts"][0]["figmaFiles"], json!(["sample"]));
         assert_eq!(connected["notifications"][0]["read"], false);
-        let mut change = json!({"accountId":account_id,"ids":["figma:sample:1"],"read":true});
+        let mut change = json!({"accountId":account_id,"ids":[reaction_id],"read":true});
         let marked = f.service.mark_read(&change).unwrap();
         assert_eq!(marked["notifications"][0]["read"], true);
         assert_eq!(marked["accounts"][0]["pendingReadCount"], 0);
