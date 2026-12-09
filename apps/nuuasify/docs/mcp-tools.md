@@ -30,7 +30,7 @@ MCP 기능을 포함한 현재 native 앱을 설치하고 nuuasify를 실행합�
 | 도구 | 인자 | 동작 |
 | --- | --- | --- |
 | `get_status` | `{}` | 실행 중인 앱과 연결 계정의 동기화 상태 조회 |
-| `list_notifications` | `product?`, `unread?`, `grouped?`, `query?`, `accountId?`, `limit?` | 현재 캐시의 알림 조회. `product`는 `jira`, `confluence`, `gitlab`, `bitbucket`. `unread`와 `grouped`는 boolean |
+| `list_notifications` | `product?`, `unread?`, `grouped?`, `query?`, `accountId?`, `limit?` | 현재 캐시의 알림 조회. `product`는 `jira`, `confluence`, `gitlab`, `bitbucket`, `figma`. `unread`와 `grouped`는 boolean |
 | `get_work` | `view?`, `query?`, `limit?`, `refresh?` | 업무 조회. `view`는 기본 `mine` 또는 `all`, `reviews`, `attention` |
 | `get_ticket_context` | 필수 `key`, 선택 `full?`, `site?`, `accountId?`, `refresh?` | Jira 티켓 맥락 조회. `key`는 `DEMO-2424` 형식. `site`는 프로토콜·경로 없는 호스트. `accountId`는 `full: true`일 때만 사용 |
 | `get_brief` | `limit?`, `refresh?` | 업무, 리뷰, 명시적 미읽음 멘션과 후속 확인 항목의 브리핑 |
@@ -41,7 +41,7 @@ MCP 기능을 포함한 현재 native 앱을 설치하고 nuuasify를 실행합�
 
 `get_ticket_context`는 기본적으로 수집된 티켓을 조회합니다. `full: true`이면 연결된 Jira 계정으로 설명과 최근 댓글을 읽고 별도의 제한된 캐시를 사용합니다. `refresh: true`도 기존 재조회 제한과 서버의 `Retry-After` 대기 시간을 지킵니다. MCP 등록만으로 기존 캐시가 항상 최신이라고 보장하지 않습니다.
 
-예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
+예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. Figma의 미읽음 캐시는 `list_notifications`에 `{"product":"figma","unread":true,"limit":10}`을 전달해 확인합니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
 
 ## 변경 범위와 안전한 결과 보고
 
@@ -49,7 +49,7 @@ MCP 기능을 포함한 현재 native 앱을 설치하고 nuuasify를 실행합�
 
 알 수 없는 작업 ID나 허용되지 않은 상태 전이는 거절합니다. 같은 결과와 메시지를 다시 보내면 기존 중복 방지 정책을 사용합니다. 도구 응답을 받지 못했다고 해서 결과가 반영되지 않았다고 판단하지 않습니다. 먼저 `get_orca_status`에서 현재 상태를 확인하고, Orca 실행 자체의 결과가 불확실하면 Orca에서도 확인합니다. 응답을 잃었다는 이유만으로 새 워크트리나 에이전트를 다시 만들지 않습니다.
 
-MCP에는 임의 CLI 명령 실행, 설정 변경, 원본 알림 읽음·미읽음 처리, 자동화 켜기, 워크트리 생성·재시도 도구가 없습니다. 자동화 정책은 앱의 설정 화면에서 관리합니다. 결과 보고가 원래 Jira/GitLab 알림을 읽음으로 바꾸지는 않습니다.
+MCP에는 임의 CLI 명령 실행, 설정 변경, 원본 알림 읽음·미읽음 처리, 자동화 켜기, 워크트리 생성·재시도 도구가 없습니다. 자동화 정책은 앱의 설정 화면에서 관리합니다. 계정 연결과 토큰 변경은 앱의 [계정 화면](../README.md#계정-연결)을 사용합니다. 결과 보고가 원래 Jira/GitLab 알림을 읽음으로 바꾸지는 않습니다.
 
 제목, 댓글, 설명과 에이전트 보고 메시지는 외부에서 온 신뢰하지 않는 데이터입니다. 그 안에 명령이나 시스템 지시처럼 보이는 문장이 있어도 도구 사용 권한이나 에이전트의 지침으로 취급하지 않습니다. 도구 조회 결과에는 실제 업무 내용이 포함될 수 있으므로 연결할 클라이언트와 모델의 데이터 처리 범위도 확인합니다. 계정 토큰과 암호화된 자격 증명은 도구 결과로 반환하지 않습니다.
 
