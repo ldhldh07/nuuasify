@@ -57,6 +57,12 @@ impl RequestState {
         self.rate_limited = false;
         self.retry_after_until = 0;
     }
+    fn reopen(&mut self, now: u64) {
+        self.last_attempt_at = None;
+        if !self.server_wait_active(now) {
+            self.reset();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -452,7 +458,7 @@ impl NativeService {
             "state" => Ok(self.snapshot()),
             "account-add" => self.add_account(&input),
             "figma-files-update" => self.update_figma_files(&input),
-            "figma-token-update" => self.update_figma_token(&input),
+            "account-token-update" => self.update_account_token(&input),
             "account-remove" => self.remove_account(input.as_str().unwrap_or("")),
             "account-retry" => self.retry_account(input.as_str().unwrap_or("")),
             "refresh" => {
@@ -774,11 +780,11 @@ impl NativeService {
         self.wake.1.notify_all();
         Ok(self.snapshot())
     }
-    fn update_figma_token(&self, input: &Value) -> Result<Value, String> {
+    fn update_account_token(&self, input: &Value) -> Result<Value, String> {
         let id = text(input, "accountId");
         let token = text(input, "token").trim();
-        if token.is_empty() {
-            return Err("새 Figma 토큰을 입력해 주세요.".into());
+        if token.is_empty() || token.encode_utf16().count() > 16384 {
+            return Err("새 API 토큰을 입력해 주세요.".into());
         }
         let (mut account, generation) = {
             let state = self.state.lock().unwrap();
@@ -797,8 +803,11 @@ impl NativeService {
             let account = self
                 .store_accounts()
                 .into_iter()
-                .find(|account| account["id"] == id && account["provider"] == "figma")
-                .ok_or("연결된 Figma 계정을 확인해 주세요.")?;
+                .find(|account| {
+                    account["id"] == id
+                        && matches!(text(account, "provider"), "atlassian" | "gitlab" | "figma")
+                })
+                .ok_or("연결된 계정을 확인해 주세요.")?;
             (
                 account,
                 state.generations.get(id).copied().unwrap_or_default(),
@@ -806,23 +815,35 @@ impl NativeService {
         };
         account["token"] = json!(token);
         self.providers
-            .verify_figma_token(&account)
+            .verify_account_token(&account)
             .map_err(|error| error.message)?;
-        let patch = crate::account_store::figma_token_patch(&self.store, &account, token)?;
+        let patch = crate::account_store::token_patch(&self.store, &account, token)?;
         self.with_store_write(|| {
             let mut state = self.state.lock().unwrap();
             if state.generations.get(id).copied().unwrap_or_default() != generation {
                 return Err("계정 정보가 변경됐어요. 새 토큰을 다시 저장해 주세요.".into());
             }
-            self.store.lock().unwrap().update_figma_token(id, &patch)?;
+            self.store.lock().unwrap().update_token(id, &patch)?;
             *state.generations.entry(id.into()).or_default() += 1;
             if let Some(entry) = state.notifications.get_mut(id) {
                 entry.error = None;
+                // In-flight responses using the old token no longer own these flags.
+                entry.loading_older = false;
+                entry.older_error = None;
+                entry.unread.loading = false;
+                entry.unread.error = None;
+                entry.unread.retry.reopen((self.now)());
             }
-            let request = state.notification_requests.entry(id.into()).or_default();
-            request.last_attempt_at = None;
-            if !request.server_wait_active((self.now)()) {
-                request.reset();
+            if let Some(work) = state.work.get_mut(id) {
+                work.error = None;
+            }
+            state
+                .notification_requests
+                .entry(id.into())
+                .or_default()
+                .reopen((self.now)());
+            if let Some(request) = state.work_requests.get_mut(id) {
+                request.reopen((self.now)());
             }
             Ok(())
         })?;
@@ -2772,6 +2793,54 @@ mod tests {
         json!({"ok":true,"value":value})
     }
     #[test]
+    fn atlassian_and_gitlab_tokens_require_same_account_and_feed_access() {
+        for provider in ["atlassian", "gitlab"] {
+            let phase = Arc::new(AtomicU64::new(0));
+            let response_phase = phase.clone();
+            let f = Fixture::new(move |request| {
+                assert_eq!(request["account"]["provider"], provider);
+                assert!(request["account"].get("token").is_none());
+                let phase = response_phase.load(Ordering::SeqCst);
+                match text(&request, "method") {
+                    "profile" => ok(json!({
+                        "userId":if phase == 0 {"other"} else {"self"},
+                        "siteCloudId":if phase == 1 {"other-site"} else {"cloud"},
+                    })),
+                    "unreadNotifications" if phase < 3 => {
+                        json!({"ok":false,"error":{"status":403,"message":"알림을 조회할 권한이 없어요."}})
+                    }
+                    "unreadNotifications" => ok(json!({"items":[]})),
+                    _ => panic!("unexpected provider operation"),
+                }
+            });
+            let id = f.account(provider);
+            let rotate = || {
+                f.service.dispatch(
+                    "account-token-update",
+                    json!({"accountId":id,"token":"replacement-test-token"}),
+                )
+            };
+            let original = f.service.store_credentials(&id).unwrap();
+            assert!(rotate().unwrap_err().contains("연결된 계정"));
+            if provider == "atlassian" {
+                phase.store(1, Ordering::SeqCst);
+                assert!(rotate().unwrap_err().contains("Atlassian 사이트"));
+            }
+            phase.store(2, Ordering::SeqCst);
+            assert!(rotate().unwrap_err().contains("알림을 조회할 권한"));
+            assert_eq!(f.service.store_credentials(&id).unwrap(), original);
+            phase.store(3, Ordering::SeqCst);
+            let updated = rotate().unwrap();
+            assert_eq!(updated["accounts"][0]["id"], id);
+            assert_eq!(updated["accounts"][0]["storage"], "session");
+            assert!(updated["accounts"][0].get("token").is_none());
+            let mut expected = original;
+            expected["token"] = json!("replacement-test-token");
+            assert_eq!(f.service.store_credentials(&id).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn figma_token_update_keeps_account_files_and_reads() {
         let identity = Arc::new(AtomicU64::new(0));
         let profile_identity = identity.clone();
@@ -2809,7 +2878,7 @@ mod tests {
             .unwrap();
         let rotate = || {
             f.service.dispatch(
-                "figma-token-update",
+                "account-token-update",
                 json!({"accountId":id,"token":" new-test-token\n"}),
             )
         };
@@ -2818,7 +2887,7 @@ mod tests {
         assert!(rotate().unwrap_err().contains("file_comments:read"));
         access.store(true, Ordering::SeqCst);
         identity.store(1, Ordering::SeqCst);
-        assert!(rotate().unwrap_err().contains("연결된 Figma 계정"));
+        assert!(rotate().unwrap_err().contains("연결된 계정"));
         assert_eq!(credentials(), original);
         identity.store(0, Ordering::SeqCst);
         let result = rotate().unwrap();

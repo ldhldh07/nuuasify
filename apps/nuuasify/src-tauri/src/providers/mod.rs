@@ -583,6 +583,28 @@ impl Providers {
             json!({"userId":string(&user["id"]),"name":if text(&user,"name").is_empty(){&user["username"]}else{&user["name"]}}),
         )
     }
+    pub(crate) fn verify_account_token(&self, account: &Value) -> Result<(), ProviderError> {
+        let profile = self.profile(account)?;
+        let user_id = text(&profile, "userId");
+        if user_id.is_empty() || user_id != text(account, "userId") {
+            return Err(ProviderError::new(
+                "연결된 계정에서 발급한 토큰을 입력해 주세요.",
+            ));
+        }
+        if text(account, "provider") == "figma" {
+            return self.verify_figma_comment_access(account);
+        }
+        let site = text(account, "siteCloudId");
+        if text(account, "provider") == "atlassian"
+            && !site.is_empty()
+            && site != text(&profile, "siteCloudId")
+        {
+            return Err(ProviderError::new(
+                "연결된 Atlassian 사이트에 접근할 수 있는 토큰을 입력해 주세요.",
+            ));
+        }
+        self.unread_notifications(account, &Value::Null).map(|_| ())
+    }
     pub fn mark_read(
         &self,
         account: &Value,
