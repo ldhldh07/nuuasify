@@ -59,7 +59,7 @@ struct FigmaFileFields: View {
   }
 }
 
-struct FigmaFileSettings: View {
+struct FigmaAccountFiles: View {
   let account: ConnectedAccount
   let saveFiles: (String, [FigmaFileField]) async throws -> Void
   @State private var files: [FigmaFileField] = []
@@ -70,11 +70,8 @@ struct FigmaFileSettings: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        VStack(alignment: .leading, spacing: 4) {
-          Text("Figma 알림 파일").font(.system(size: 11, weight: .semibold))
-          Text("\(account.name), 파일 \(account.figmaFileLinks.count)개")
-            .font(.system(size: 9)).foregroundColor(AppTheme.muted)
-        }
+        Text("알림 파일 \(account.figmaFileLinks.count)개")
+          .font(.system(size: 10, weight: .semibold))
         Spacer()
         if !isEditing {
           Button("파일 목록 편집") {

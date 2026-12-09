@@ -44,6 +44,10 @@ struct AccountView: View {
                 .font(.system(size: 9)).foregroundColor(AppTheme.muted)
                 .frame(minHeight: 14.4, alignment: .leading).padding(.top, 5)
             }
+            if account.provider == "figma" {
+              FigmaAccountFiles(account: account, saveFiles: store.updateFigmaFiles)
+                .padding(.top, 10)
+            }
           }.padding(.vertical, 10).padding(.bottom, 5)
           Rectangle().fill(AppTheme.line).frame(height: 1)
         }
