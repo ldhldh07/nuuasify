@@ -365,10 +365,8 @@ import SwiftUI
     switch frame["event"].string {
     case "show": show()
     case "hide": hide()
-    case "new-notifications":
-      guard snapshot["settings"]["desktopNotifications"].bool == true, !value.array.isEmpty else {
-        return
-      }
+    case "desktop-banner":
+      guard !value.array.isEmpty else { return }
       let arrival = InboxArrivalPresentation(items: value.array)
       Task { [weak self] in
         guard let self else { return }
@@ -384,8 +382,7 @@ import SwiftUI
           }
         }
       }
-    case "orca-result":
-      guard snapshot["settings"]["desktopNotifications"].bool else { return }
+    case "orca-banner":
       let outcome: String
       switch value["outcome"].string {
       case "completed": outcome = "완료"
@@ -541,12 +538,30 @@ import SwiftUI
             guard pressed else { throw NativeError.message("합성 화면 버튼이 응답하지 않았어요: \(label)") }
             results.append(["method": method, "label": label, "pressed": pressed])
             continue
+          } else if method == "native-click", let panel, let view = panel.contentView,
+            let x = args.first?["x"].foundationValue as? NSNumber,
+            let y = args.first?["y"].foundationValue as? NSNumber
+          {
+            // Deliver a click to the isolated window without moving the system pointer.
+            let point = view.convert(NSPoint(x: x.doubleValue, y: y.doubleValue), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+              guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: index, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)
+              else { throw NativeError.message("합성 화면 클릭을 만들지 못했어요.") }
+              panel.sendEvent(event)
+            }
           } else if method == "native-scroll" {
             guard let root = panel?.contentView, let scroll = smokeScrollView(root),
               let document = scroll.documentView else { throw NativeError.message("합성 스크롤 화면이 없어요.") }
             root.layoutSubtreeIfNeeded()
-            if args.first?.string == "bottom" {
-              let y = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+            let maxOffset = max(0, document.bounds.height - scroll.contentView.bounds.height)
+            let requestedOffset = args.first?.string == "bottom"
+              ? maxOffset : (args.first?.foundationValue as? NSNumber).map { CGFloat($0.doubleValue) }
+            if let requestedOffset {
+              let offset = min(max(requestedOffset, 0), maxOffset)
+              let y = document.isFlipped ? document.bounds.minY + offset
+                : document.bounds.maxY - scroll.contentView.bounds.height - offset
               let point = scroll.contentView.convert(NSPoint(x: 0, y: y), from: document)
               scroll.contentView.scroll(to: point)
               scroll.reflectScrolledClipView(scroll.contentView)

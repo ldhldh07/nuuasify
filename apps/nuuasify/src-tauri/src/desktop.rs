@@ -386,31 +386,26 @@ pub(crate) fn service_event(app: &tauri::AppHandle, frame: Value) {
         }
         "show" => show(app, None),
         "hide" => hide(app),
-        "new-notifications" => {
-            let desktop = app.state::<Desktop>();
-            let enabled =
-                desktop.window.lock().unwrap().snapshot["settings"]["desktopNotifications"] == true;
-            if enabled {
-                let items = frame["value"].as_array().cloned().unwrap_or_default();
-                let targets: Vec<Value> = items
-                    .iter()
-                    .map(|item| json!({"id":item["id"],"accountId":item["accountId"]}))
-                    .collect();
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if notify(
-                        &app,
-                        format!("{}개의 새 알림이 있어요.", items.len()),
-                        json!(targets),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        // Details are recorded by the privacy-safe notification boundary.
-                        eprintln!("nuuasify: desktop notification submission result unavailable");
-                    }
-                });
-            }
+        "desktop-banner" => {
+            let items = frame["value"].as_array().cloned().unwrap_or_default();
+            let targets: Vec<Value> = items
+                .iter()
+                .map(|item| json!({"id":item["id"],"accountId":item["accountId"]}))
+                .collect();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if notify(
+                    &app,
+                    format!("{}개의 새 알림이 있어요.", items.len()),
+                    json!(targets),
+                )
+                .await
+                .is_err()
+                {
+                    // Details are recorded by the privacy-safe notification boundary.
+                    eprintln!("nuuasify: desktop notification submission result unavailable");
+                }
+            });
         }
         "native-request" => {
             let value = &frame["value"];

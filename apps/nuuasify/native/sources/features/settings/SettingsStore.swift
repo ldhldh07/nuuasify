@@ -39,6 +39,20 @@ import Foundation
     _ = await operations.perform("settings", .object([key: .bool(value)]), key: "setting-" + key)
   }
 
+  func isBannerEnabled(_ kind: DesktopBannerKind) -> Bool {
+    session.settings[DesktopBannerKind.setting][kind.rawValue].bool
+  }
+
+  func isUpdatingBanner(_ kind: DesktopBannerKind) -> Bool {
+    operations.busy.contains(kind.operationKey)
+  }
+
+  func setBanner(_ kind: DesktopBannerKind, enabled: Bool) async {
+    _ = await operations.perform(
+      "settings", .object([DesktopBannerKind.setting: .object([kind.rawValue: .bool(enabled)])]),
+      key: kind.operationKey)
+  }
+
   func setOpenAtLogin(_ enabled: Bool) async {
     if await operations.perform("login", .bool(enabled)) != nil { openAtLogin = enabled }
   }

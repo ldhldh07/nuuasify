@@ -96,6 +96,9 @@ async function main() {
       ["settings", { notificationRules: blockedRules }], ["state"],
       ["settings", { notificationRules: rules }], ["state"],
       ["native-select", "settings"], ["native-capture"],
+      ["native-press", "배너 알림 종류"], ["native-scroll", 235], ["native-capture"],
+      ["native-click", { x: 465, y: 190 }], ["native-wait-idle"], ["state"],
+      ["native-press", "배너 알림 종류"],
       ["native-presentation", "rules"], ["native-capture"],
       ["native-presentation", "rule-first"], ["native-capture"],
       ["native-presentation", "rules-preview"], ["native-capture"],
@@ -176,9 +179,9 @@ async function main() {
     ];
     commands.push(...trayFixtures.map(({ unread, showCount, image, error = false, offline = false, noAccounts = false }) => [
       "native-tray-fixture", {
-        notifications: Array.from({ length: unread }, () => ({ read: false })),
+        notifications: Array.from({ length: unread }, () => ({ read: false, product: "jira", eventType: "jira-issue-comment" })),
         accounts: noAccounts ? [] : [{ error: error ? "합성 연결 오류" : "" }], online: !offline,
-        settings: { showUnreadCount: showCount },
+        settings: { showUnreadCount: showCount, desktopNotifications: false, desktopNotificationKinds: { jiraComments: false } },
         expectedImage: image,
       },
     ]));
@@ -219,6 +222,8 @@ async function main() {
     assert.equal(states[0].notifications[0].title, "예시 작성자님이 커밋에서 이 티켓을 언급했습니다");
     assert.equal(states[3].notifications.some(item => item.id === "sample-comment"), false, "Body actor blocklist did not hide comment");
     assert.equal(states[4].notifications.find(item => item.id === "sample-comment").read, true);
+    assert.equal(states[5].settings.desktopNotificationKinds.jiraComments, true, "Clicking the visible Jira comment switch must save its preference");
+    assert.equal(states[5].settings.desktopNotifications, false, "Changing a banner kind must leave the master switch off");
     const workflow = states[0].notifications.filter(item => item.id.startsWith("workflow-"));
     assert.equal(workflow.length, 4, "Actual Rust snapshot must preserve every workflow original");
     assert.equal(new Set(workflow.map(item => item.jiraActivity.id)).size, 1);
@@ -251,7 +256,8 @@ async function main() {
     assert.deepEqual(workStates[2].workCardIDs, workStates[0].workCardIDs,
       "Returning to mine restores its own projection without changing disclosure choices");
     const controls = report.actions.filter(action => action.method === "native-press");
-    assert.equal(controls.length, 15);
+    assert.deepEqual(controls.map(action => action.label),
+      commands.filter(([method]) => method === "native-press").map(([, label]) => label));
     assert.ok(controls.every(action => action.pressed), "Actual native controls must accept their accessibility actions");
     const ui = report.actions.filter(action => action.method === "native-ui-state");
     assert.equal(ui[0].unread, states[2].notifications.filter(item => !item.read).length - 1,
@@ -266,7 +272,7 @@ async function main() {
     assert.equal(ui[7].unread, 0, "One workflow title press must read QA, status, comment and attachment together");
     assert.equal(ui[8].unread, 3, "Expanding the commit bundle must preserve its three unread originals");
     assert.equal(ui[9].unread, 0, "One template header press must read all three commit mentions together");
-    const scroll = report.actions.filter(action => action.method === "native-scroll");
+    const scroll = report.actions.filter(action => action.method === "native-scroll").slice(-2);
     assert.ok(scroll.every(action => action.applicationRunning), "Scroll acceptance requires the real application event loop");
     assert.ok(scroll[0].offset > 100 && scroll[1].offset < 1,
       "Actual top control must move the real native viewport to its beginning");
@@ -291,6 +297,9 @@ async function main() {
     }
     assert.equal(new Set(trayResults.filter((_, index) => !trayFixtures[index].error)
       .map(action => action.buttonWidth)).size, 1, "Normal menu bar width must stay stable across unread counts and legacy settings");
+    const settingsStart = commands.findIndex(([method, input]) => method === "native-select" && input === "settings");
+    const bannerSettingsScreenshot = `capture-${settingsStart + 4}.png`;
+    assert.ok(screenshots.includes(bannerSettingsScreenshot), "Expanded banner controls must be rendered by the packaged app");
     for (const name of ["trayTemplate.png", ...["dot", "1", "2", "3", "4", "5", "6", "7", "8", "9", "9plus"].map(badge => `tray-badges/${badge}.png`)]) {
       assert.deepEqual(await fs.readFile(path.join(app, "Contents/Resources", name)), await fs.readFile(path.join(root, "assets", name)), "Packaged tray assets must match Electron/Tauri originals");
     }
@@ -311,7 +320,7 @@ async function main() {
     const workStart = commands.findIndex(([method, input]) => method === "native-select" && input === "work");
     const workScreenshots = { collapsed: `capture-${workStart + 1}.png`, returned: `capture-${workStart + 7}.png`, expanded: `capture-${workStart + 9}.png` };
     assert.ok(Object.values(workScreenshots).every(name => screenshots.includes(name)));
-    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, templateScreenshots, workScreenshots, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "actual accessibility press for retry, read, Jira mention/attachment and template bundles, activity expand/collapse and page teardown; host-driven work mode switches and rendered views; delayed projection regression in WorkFlowTests; physical keyboard and VoiceOver not exercised" }, null, 2));
+    await fs.writeFile(path.join(output, "result.json"), JSON.stringify({ passed: true, actualPackagedNative: true, synthetic: true, nativeScreenshots: screenshots, templateScreenshots, workScreenshots, bannerSettingsScreenshot, cli: doctor, cipher, metrics, liveCompanyAccountVerified: false, nativeInteractionCoverage: "in-window click for the banner switch; accessibility press for retry, read, Jira mention/attachment and template bundles, activity expand/collapse and page teardown; host-driven work mode switches and rendered views; delayed projection regression in WorkFlowTests; physical keyboard and VoiceOver not exercised" }, null, 2));
     console.log("Packaged SwiftUI smoke passed: Rust services, retry, rules, read, work/context, native screens and standalone CLI.");
   } catch (error) {
     failure = error;

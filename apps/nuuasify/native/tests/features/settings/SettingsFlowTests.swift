@@ -74,6 +74,22 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
     expect(preferences.value(for: "hideOwnActivity"), "request completion does not replace ordered server state")
     expect(preferences.value(for: "missing", default: true), "missing settings retain their declared display default")
 
+    let original = session.snapshot
+    var bannerSnapshot = original.object
+    var bannerSettings = original["settings"].object
+    bannerSettings[DesktopBannerKind.setting] = .object(["figmaReplies": .bool(true)])
+    bannerSnapshot["settings"] = .object(bannerSettings)
+    _ = session.applySnapshot(.object(bannerSnapshot))
+    expect(preferences.isBannerEnabled(.figmaReplies) && !preferences.isBannerEnabled(.figmaReactions),
+      "individual banner toggles project their saved settings even when the master switch is off")
+    await preferences.setBanner(.figmaReactions, enabled: true)
+    let bannerCall = await requests.calls.last
+    expect(bannerCall?.0 == "settings"
+      && bannerCall?.1 == [.object([DesktopBannerKind.setting: .object(["figmaReactions": .bool(true)])])],
+      "the banner toggle patches only its kind and does not request operating system permission")
+    expect(!preferences.isBannerEnabled(.figmaReactions), "the toggle waits for the ordered server state")
+    _ = session.applySnapshot(original)
+
     var draft = CommentRuleDraft(savedRule)
     draft.actorNames = " 예시 작성자 \n\n 다른 작성자 "
     rules.drafts = [draft]

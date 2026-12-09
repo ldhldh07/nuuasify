@@ -1,4 +1,4 @@
-use crate::{rules, storage::Cipher};
+use crate::{notification_banners, rules, storage::Cipher};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -111,6 +111,10 @@ impl AccountStore {
             settings[k] = v.clone();
         }
         settings["notificationRules"] = rules::upgrade_rules(&settings["notificationRules"]);
+        let kinds = &settings[notification_banners::SETTING];
+        let legacy_enabled = kinds.is_null() && settings["desktopNotifications"] == true;
+        settings[notification_banners::SETTING] =
+            notification_banners::settings(kinds, legacy_enabled);
         data["settings"] = settings;
         Ok(Self {
             directory,
@@ -323,6 +327,12 @@ impl AccountStore {
                 settings[key] = patch[key].clone();
             }
         }
+        if let Some(kinds) = patch.get(notification_banners::SETTING) {
+            notification_banners::apply_settings(
+                &mut settings[notification_banners::SETTING],
+                kinds,
+            )?;
+        }
         if let Some(r) = patch.get("notificationRules") {
             settings["notificationRules"] = rules::validate_rules(r)?;
         }
@@ -439,6 +449,78 @@ mod tests {
     fn cipher() -> Cipher {
         Cipher::with_key("MDEyMzQ1Njc4OWFiY2RlZg==").unwrap()
     }
+    #[test]
+    fn banner_defaults_preserve_existing_enabled_profiles() {
+        let d = directory();
+        let mut store = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let fresh = store.settings();
+        let kinds = fresh[notification_banners::SETTING].as_object().unwrap();
+        assert_eq!(kinds.len(), 12);
+        for key in ["mentions", "jiraAssignments", "gitlabReviewRequests"] {
+            assert_eq!(kinds[key], true);
+        }
+        store
+            .update_settings(&json!({"desktopNotifications":true}))
+            .unwrap();
+        let path = d.join("accounts.json");
+        let mut legacy = store.data.clone();
+        legacy["settings"]
+            .as_object_mut()
+            .unwrap()
+            .remove(notification_banners::SETTING);
+        fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let legacy = AccountStore::with_cipher(d.clone(), cipher())
+            .unwrap()
+            .settings();
+        let actual = json!({
+            "freshMaster":fresh["desktopNotifications"],
+            "priorityKinds":kinds.values().filter(|value| **value == true).count(),
+            "legacyAllEnabled":legacy[notification_banners::SETTING].as_object().unwrap().values().all(|value| value == true),
+        });
+        assert_eq!(
+            actual,
+            json!({"freshMaster":false,"priorityKinds":3,"legacyAllEnabled":true})
+        );
+        println!("BANNER_QA defaults {actual}");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn banner_settings_merge_one_kind_independently_of_master_and_other_settings() {
+        let d = directory();
+        let mut store = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        store
+            .update_settings(&json!({"hideOwnActivity":false,"desktopNotifications":true}))
+            .unwrap();
+        store
+            .update_settings(&json!({notification_banners::SETTING:{"figmaReplies":true}}))
+            .unwrap();
+        store
+            .update_settings(&json!({"desktopNotifications":false}))
+            .unwrap();
+        let mut store = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        let item = json!([{"product":"figma","eventType":"reply"}]);
+        let master_off =
+            notification_banners::frame("new-notifications", &item, &store.settings()).is_none();
+        assert!(store.update_settings(&json!({"hideOwnActivity":true,notification_banners::SETTING:{"figmaReplies":false,"invalid":true}})).is_err());
+        let restored = store
+            .update_settings(&json!({"desktopNotifications":true}))
+            .unwrap();
+        let actual = json!({
+            "kindKept":notification_banners::frame("new-notifications", &item, &restored).is_some(),
+            "otherSettingsKept":restored["hideOwnActivity"] == false
+                && restored[notification_banners::SETTING]["figmaReactions"] == false
+                && restored[notification_banners::SETTING]["mentions"] == true,
+            "masterOffSuppresses":master_off,
+        });
+        assert_eq!(
+            actual,
+            json!({"kindKept":true,"otherSettingsKept":true,"masterOffSuppresses":true})
+        );
+        println!("BANNER_QA settings {actual}");
+        fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn persisted_and_session_accounts_preserve_public_contract() {
         let d = directory();

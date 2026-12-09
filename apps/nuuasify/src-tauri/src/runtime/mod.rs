@@ -4,7 +4,7 @@ use crate::{
     account_store::{self, AccountStore},
     cli, context_presenter, control,
     native_service::NativeService,
-    orca,
+    notification_banners, orca,
     providers::Providers,
     rules,
     storage::Cipher,
@@ -98,6 +98,8 @@ impl Runtime {
             } else {
                 AccountStore::new(directory.clone())?
             };
+            let store = Arc::new(Mutex::new(store));
+            let banner_settings = store.clone();
             let providers = if let Some(endpoint) = fixture["endpoint"].as_str() {
                 Providers::with_test_transport(endpoint)?
             } else {
@@ -128,13 +130,18 @@ impl Runtime {
                 {
                     coordinator.observe(event, &value);
                 }
+                let banner = if matches!(event, "new-notifications" | "orca-result") {
+                    let settings = banner_settings.lock().unwrap().settings();
+                    notification_banners::frame(event, &value, &settings)
+                } else {
+                    None
+                };
                 emit_callback(json!({"event":event,"value":value}));
+                if let Some(banner) = banner {
+                    emit_callback(banner);
+                }
             });
-            let service = NativeService::new(
-                Arc::new(Mutex::new(store)),
-                Arc::new(providers),
-                emit.clone(),
-            );
+            let service = NativeService::new(store, Arc::new(providers), emit.clone());
             let orca_executable = fixture["orcaExecutable"]
                 .as_str()
                 .filter(|_| test_bin.is_some())
