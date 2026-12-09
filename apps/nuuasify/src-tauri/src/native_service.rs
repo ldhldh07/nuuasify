@@ -334,6 +334,9 @@ impl NativeService {
             value["syncing"] = json!(state.notification_flights.contains_key(id));
             value["lastSyncAt"] = json!(cached.and_then(|e| e.last_sync_at));
             value["error"] = json!(cached.and_then(|e| e.error.as_ref()));
+            if account["provider"] == "figma" {
+                value["figmaFileIssues"] = json!(cached.map(|entry| &entry.feed.figma_file_issues));
+            }
             value["truncated"] = cached
                 .map(|e| json!(e.feed.truncated))
                 .unwrap_or(json!(false));
@@ -749,6 +752,10 @@ impl NativeService {
                             .nth(1)
                             .is_some_and(|key| keys.iter().any(|item| item == key))
                     });
+                    entry
+                        .feed
+                        .figma_file_issues
+                        .retain(|key, _| keys.contains(key));
                     entry.error = None;
                 }
                 let request = state
@@ -928,6 +935,41 @@ impl NativeService {
                 .unwrap_or_default();
             let (mut result, received) =
                 self.read_notifications(&account, &Value::Null, &retained)?;
+            let mut sync_error = None;
+            if account["provider"] == "figma" && !result.figma_file_issues.is_empty() {
+                if let Some(previous) = &previous {
+                    // Preserve the last known activity while a file is inaccessible,
+                    // including its identity so recovery does not send it again.
+                    let failed_file_items: Vec<_> = previous
+                        .feed
+                        .items
+                        .iter()
+                        .filter(|item| {
+                            text(item, "id")
+                                .split(':')
+                                .nth(1)
+                                .is_some_and(|key| result.figma_file_issues.contains_key(key))
+                        })
+                        .cloned()
+                        .collect();
+                    merge_feed_items(&mut result.items, &failed_file_items, false);
+                }
+                if account["figmaFiles"]
+                    .as_array()
+                    .is_some_and(|keys| keys.len() == result.figma_file_issues.len())
+                {
+                    sync_error = Some(
+                        if result.figma_file_issues.values().any(|issue| {
+                            matches!(issue, crate::service_models::FigmaFileIssue::Forbidden)
+                        }) {
+                            "Figma 토큰과 댓글 읽기 권한을 확인해 주세요.".into()
+                        } else {
+                            "Figma 파일을 조회하지 못했어요. 계정에서 등록한 링크를 확인해 주세요."
+                                .into()
+                        },
+                    );
+                }
+            }
             let unread_required = if account["provider"] == "gitlab" {
                 result.continuation["pending"]
                     .as_u64()
@@ -1028,7 +1070,12 @@ impl NativeService {
             let entry = NotificationEntry {
                 feed: result,
                 pending_arrivals,
-                last_sync_at: Some(now),
+                last_sync_at: if sync_error.is_none() {
+                    Some(now)
+                } else {
+                    previous.as_ref().and_then(|entry| entry.last_sync_at)
+                },
+                error: sync_error,
                 profile_at: if profile_due {
                     Some(now)
                 } else {
@@ -2765,6 +2812,74 @@ mod tests {
             .any(|item| item["id"] == "figma:Keep:comment" && item["read"] == true));
         assert!(!items.iter().any(|item| item["id"] == "figma:Old:comment"));
     }
+    #[test]
+    fn figma_file_issues_clear_after_access_recovers_or_file_is_removed() {
+        let phase = Arc::new(AtomicU64::new(0));
+        let provider_phase = phase.clone();
+        let f = Fixture::new(move |request| match text(&request, "method") {
+            "profile" => ok(json!({"userId":"self","name":"합성"})),
+            "notifications" => {
+                let phase = provider_phase.load(Ordering::SeqCst);
+                let mut items = Vec::new();
+                let mut issues = serde_json::Map::new();
+                for file in request["account"]["figmaFiles"].as_array().unwrap() {
+                    let key = file.as_str().unwrap();
+                    if phase == 2 || (phase == 1 && key == "Restricted") {
+                        issues.insert(key.into(), json!("forbidden"));
+                    } else {
+                        items.push(json!({
+                            "id":format!("figma:{key}:reply"), "product":"figma", "read":false,
+                            "timestamp":"1970-01-01T00:00:02Z", "accountId":request["account"]["id"],
+                        }));
+                    }
+                }
+                ok(json!({"items":items,"figmaFileIssues":issues}))
+            }
+            _ => panic!("unexpected provider operation"),
+        });
+        let connected = f.service.add_account(&json!({
+            "provider":"figma","storage":"session","token":"test-only",
+            "figmaFiles":["https://figma.com/design/Restricted","https://figma.com/design/Working"]
+        })).unwrap();
+        let id = connected["accounts"][0]["id"].as_str().unwrap();
+        phase.store(1, Ordering::SeqCst);
+        f.advance(1000);
+        f.service.refresh(0);
+        let partial = f.service.snapshot();
+        assert_eq!(
+            partial["accounts"][0]["figmaFileIssues"],
+            json!({"Restricted":"forbidden"})
+        );
+        assert_eq!(partial["accounts"][0]["lastSyncAt"], 2000);
+        assert!(partial["accounts"][0]["error"].is_null());
+        assert_eq!(partial["notifications"].as_array().unwrap().len(), 2);
+        phase.store(2, Ordering::SeqCst);
+        f.advance(1000);
+        f.service.refresh(0);
+        let restricted = f.service.snapshot();
+        assert_eq!(restricted["accounts"][0]["lastSyncAt"], 2000);
+        assert!(text(&restricted["accounts"][0], "error").contains("토큰"));
+        phase.store(0, Ordering::SeqCst);
+        f.service.refresh(0);
+        let recovered = f.service.snapshot();
+        assert_eq!(recovered["accounts"][0]["figmaFileIssues"], json!({}));
+        assert!(recovered["accounts"][0]["error"].is_null());
+        assert!(arrivals(&f).is_empty());
+        phase.store(1, Ordering::SeqCst);
+        f.service.refresh(0);
+        let updated = f
+            .service
+            .dispatch(
+                "figma-files-update",
+                json!({
+                    "accountId": id, "figmaFiles":["https://figma.com/design/Working"]
+                }),
+            )
+            .unwrap();
+        assert_eq!(updated["accounts"][0]["figmaFileIssues"], json!({}));
+        assert_eq!(updated["notifications"].as_array().unwrap().len(), 1);
+    }
+
     #[test]
     fn figma_reads_are_local_and_survive_another_refresh() {
         let reaction_id = "figma-reaction:sample:1:other:2000:%3Aheart%3A";

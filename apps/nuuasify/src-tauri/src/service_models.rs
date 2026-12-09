@@ -1,6 +1,7 @@
 //! Normalized service contracts. Provider-specific issue/comment bodies stay opaque JSON.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +11,15 @@ pub struct NotificationFeed {
     pub continuation: Value,
     #[serde(default)]
     pub truncated: bool,
+    #[serde(default)]
+    pub figma_file_issues: BTreeMap<String, FigmaFileIssue>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FigmaFileIssue {
+    Forbidden,
+    NotFound,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

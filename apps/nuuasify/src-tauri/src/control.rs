@@ -22,7 +22,43 @@ use std::{
 
 pub fn status(runtime: &Runtime) -> Value {
     let s = runtime.service.snapshot();
-    json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":list(&s["accounts"]).iter().map(|a|pick(a,&["id","provider","name","syncing","lastSyncAt","error","nextRetryAt","unreadComplete","loadingUnread","unreadError","unreadScanComplete","unreadPendingComments","unreadFailedComments","unreadUnavailableComments"])).collect::<Vec<_>>(),"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
+    let accounts: Vec<_> = list(&s["accounts"])
+        .iter()
+        .map(|account| {
+            let mut status = pick(
+                account,
+                &[
+                    "id",
+                    "provider",
+                    "name",
+                    "syncing",
+                    "lastSyncAt",
+                    "error",
+                    "nextRetryAt",
+                    "unreadComplete",
+                    "loadingUnread",
+                    "unreadError",
+                    "unreadScanComplete",
+                    "unreadPendingComments",
+                    "unreadFailedComments",
+                    "unreadUnavailableComments",
+                ],
+            );
+            if account["provider"] == "figma" {
+                let issues: Vec<_> = list(&account["figmaFiles"])
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, key)| {
+                        let issue = account["figmaFileIssues"].get(key.as_str()?)?;
+                        Some(json!({"position":index + 1,"reason":issue}))
+                    })
+                    .collect();
+                status["figmaFileIssues"] = json!(issues);
+            }
+            status
+        })
+        .collect();
+    json!({"version":env!("CARGO_PKG_VERSION"),"online":s["online"],"accounts":accounts,"notifications":list(&s["notifications"]).len(),"unread":list(&s["notifications"]).iter().filter(|n|n["read"]!=true).count()})
 }
 fn limit(params: &Value) -> Result<usize, String> {
     params

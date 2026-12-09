@@ -3,24 +3,32 @@ import SwiftUI
 struct FigmaFileFields: View {
   @Binding var files: [FigmaFileField]
   var focusFirstOnAppear = false
+  var issuesByLink: [String: FigmaFileIssue] = [:]
   @FocusState private var focusedFile: UUID?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
         let position = index + 1
-        HStack(spacing: 6) {
-          TextField("", text: linkBinding(for: file),
-            prompt: Text(verbatim: "https://www.figma.com/design/…").foregroundColor(AppTheme.muted))
-            .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
-            .focused($focusedFile, equals: file.id)
-            .accessibilityLabel("Figma 파일 링크 \(position)")
-          Button {
-            remove(file.id)
-          } label: {
-            AppIcon(name: "close", size: 13)
-          }.buttonStyle(AppButtonStyle(.icon))
-            .accessibilityLabel("Figma 파일 \(position) 삭제").help("파일 삭제")
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 6) {
+            TextField("", text: linkBinding(for: file),
+              prompt: Text(verbatim: "https://www.figma.com/design/…").foregroundColor(AppTheme.muted))
+              .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
+              .focused($focusedFile, equals: file.id)
+              .accessibilityLabel("Figma 파일 링크 \(position)")
+            Button {
+              remove(file.id)
+            } label: {
+              AppIcon(name: "close", size: 13)
+            }.buttonStyle(AppButtonStyle(.icon))
+              .accessibilityLabel("Figma 파일 \(position) 삭제").help("파일 삭제")
+          }
+          if let issue = issuesByLink[file.link.trimmingCharacters(in: .whitespacesAndNewlines)] {
+            Text(issue.message)
+              .font(.system(size: 9)).foregroundColor(AppTheme.warningLabel)
+              .accessibilityLabel("Figma 파일 \(position), \(issue.message)")
+          }
         }
       }
       HStack {
@@ -68,10 +76,15 @@ struct FigmaAccountFiles: View {
   @State private var error = ""
 
   var body: some View {
+    let issuesByLink = account.figmaFileIssuesByLink
     VStack(alignment: .leading, spacing: 8) {
       HStack {
         Text("알림 파일 \(account.figmaFileLinks.count)개")
           .font(.system(size: 10, weight: .semibold))
+        if !issuesByLink.isEmpty {
+          Label("\(issuesByLink.count)개 확인 필요", systemImage: "exclamationmark.triangle")
+            .font(.system(size: 9)).foregroundColor(AppTheme.warningLabel)
+        }
         Spacer()
         if !isEditing {
           Button("파일 목록 편집") {
@@ -82,7 +95,7 @@ struct FigmaAccountFiles: View {
         }
       }
       if isEditing {
-        FigmaFileFields(files: $files, focusFirstOnAppear: true)
+        FigmaFileFields(files: $files, focusFirstOnAppear: true, issuesByLink: issuesByLink)
         Text("저장하면 이 목록에 있는 파일의 새 활동을 확인해요.")
           .font(.system(size: 9)).foregroundColor(AppTheme.muted)
         if !error.isEmpty { NoticeView(text: error, isError: true) }

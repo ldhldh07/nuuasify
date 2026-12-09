@@ -57,6 +57,13 @@ import Foundation
       "previously stored file keys become editable URLs")
     expect(!FigmaFileField.canSubmit([FigmaFileField(link: fileLinks[0]), FigmaFileField()]),
       "saving a blank file row requires filling or removing it")
+    let partialFigma = ConnectedAccount(raw: .object([
+      "figmaFiles": .array([.string("Working"), .string("Restricted")]),
+      "figmaFileLinks": .array(fileLinks.map(JSONValue.string)),
+      "figmaFileIssues": .object(["Restricted": .string("forbidden"), "Removed": .string("notFound")]),
+    ]))
+    expect(partialFigma.figmaFileIssuesByLink == [fileLinks[1]: .forbidden],
+      "the matching file shows its warning and ignores removed keys")
     let figmaRecovery = AccountRecovery(account: figmaAccount, isOnline: true)
     expect(figmaRecovery.tokenPage == figmaDraft.tokenPage && figmaRecovery.tokenPage?.host == "developers.figma.com"
       && !figmaRecovery.message.contains("이메일"),

@@ -1,7 +1,10 @@
 use super::{text, Method, ProviderError, Providers};
-use crate::notification_model;
+use crate::{notification_model, service_models::FigmaFileIssue};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::OnceLock,
+};
 use url::Url;
 
 mod reactions;
@@ -88,13 +91,25 @@ impl Providers {
             .saturating_sub(RETENTION_MS)
             .max(account["figmaConnectedAt"].as_u64().unwrap_or_default());
         let mut items = Vec::new();
+        let mut issues = BTreeMap::new();
         for key in addressable_file_keys(account)? {
             let oldest = oldest.max(
                 account["figmaFileAddedAt"][key]
                     .as_u64()
                     .unwrap_or_default(),
             );
-            let comments = self.figma_comments(account, key)?;
+            let comments = match self.figma_comments(account, key) {
+                Ok(comments) => comments,
+                Err(error) => {
+                    let issue = match error.status {
+                        Some(403) if error.retry_after_ms.is_none() => FigmaFileIssue::Forbidden,
+                        Some(404) if error.retry_after_ms.is_none() => FigmaFileIssue::NotFound,
+                        _ => return Err(error),
+                    };
+                    issues.insert(key, issue);
+                    continue;
+                }
+            };
             items.extend(relevant_comments(
                 &comments,
                 key,
@@ -110,7 +125,7 @@ impl Providers {
                 oldest,
             ));
         }
-        Ok(json!({"items":items,"truncated":false,"continuation":null}))
+        Ok(json!({"items":items,"truncated":false,"continuation":null,"figmaFileIssues":issues}))
     }
 }
 
@@ -391,6 +406,44 @@ mod tests {
         account["figmaFiles"] = json!(["//unrelated.test"]);
         assert!(provider.profile(&account).is_err());
         assert_eq!(requests.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn figma_feed_keeps_working_files_when_another_file_denies_access() {
+        let provider = super::super::tests::provider(|_, path, _, _, _, _| {
+            if path.contains("/Alpha/") {
+                return Err(ProviderError {
+                    message: "synthetic forbidden".into(),
+                    status: Some(403),
+                    retry_after_ms: None,
+                });
+            }
+            if path.contains("/Missing/") {
+                return Err(ProviderError {
+                    message: "synthetic missing".into(),
+                    status: Some(404),
+                    retry_after_ms: None,
+                });
+            }
+            assert!(path.contains("/Beta/"));
+            Ok(json!({"comments":[
+                comment("root", "", "1024", "2026-12-01T00:00:00Z", "내 댓글"),
+                comment("reply", "root", "2048", "2026-12-08T00:00:00Z", "새 답글")
+            ]}))
+        });
+        let mut provider = provider;
+        provider.test_clock = Some(Arc::new(|| {
+            comment_timestamp(&json!({"created_at":"2026-12-09T00:00:00Z"})).unwrap()
+        }));
+        let mut account = account();
+        account["figmaFiles"] = json!(["Alpha", "Missing", "Beta"]);
+        let feed = provider.notifications(&account, &Value::Null).unwrap();
+        assert_eq!(
+            feed["figmaFileIssues"],
+            json!({"Alpha":"forbidden","Missing":"notFound"})
+        );
+        assert_eq!(feed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(feed["items"][0]["id"], "figma:Beta:reply");
     }
 
     #[test]
