@@ -6,6 +6,23 @@ struct FigmaFileField: Identifiable {
   let id = UUID()
   var link = ""
 
+  var nameFromLink: String? {
+    let trimmedLink = link.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let url = URLComponents(string: trimmedLink),
+      url.scheme?.lowercased() == "https",
+      ["figma.com", "www.figma.com"].contains(url.host?.lowercased() ?? ""),
+      url.user == nil, url.password == nil, url.port == nil || url.port == 443
+    else { return nil }
+    let path = url.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+    guard path.count >= 4, ["design", "file", "board"].contains(path[1]),
+      (1...64).contains(path[2].count),
+      path[2].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }),
+      let name = path[3].replacingOccurrences(of: "-", with: " ").removingPercentEncoding
+    else { return nil }
+    let singleLineName = name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    return singleLineName.isEmpty ? nil : singleLineName
+  }
+
   static func canSubmit(_ files: [Self]) -> Bool {
     (1...limit).contains(files.count) && files.allSatisfy { !$0.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   }

@@ -42,6 +42,21 @@ import Foundation
     figmaDraft.figmaFiles = [FigmaFileField(link: " \n")]
     expect(!figmaDraft.canSubmit(token: "synthetic"), "Figma requires a file link to connect")
     let fileLinks = ["https://www.figma.com/design/test1", "https://www.figma.com/design/test2"]
+    let namedFileLinks = [
+      (" https://www.figma.com/design/Test1/AI-%EC%97%85%EB%AC%B4?node-id=1%3A2#details ", "AI 업무"),
+      ("https://figma.com/file/Test2/Sample%20Design", "Sample Design"),
+      ("https://www.figma.com/board/Test3/Planning-Board", "Planning Board"),
+    ]
+    for (link, name) in namedFileLinks {
+      expect(FigmaFileField(link: link).nameFromLink == name, "Display the decoded Figma link title")
+    }
+    for link in [
+      "", "https://www.figma.com/file/Test1", "https://www.figma.com/design/Test1/",
+      "https://www.figma.com/assets/Test1/Design", "https://figma.com.example.test/file/Test1/Design",
+      "https://www.figma.com/design//Design", "https://www.figma.com/design/bad%2Fkey/Design",
+    ] {
+      expect(FigmaFileField(link: link).nameFromLink == nil, "Only display titles from supported links with a title")
+    }
     figmaDraft.figmaFiles = fileLinks.map { FigmaFileField(link: $0) }
     expect(figmaDraft.canSubmit(token: "synthetic") && !figmaDraft.canSubmit(token: " "),
       "Figma connection requires both the links and the token")
