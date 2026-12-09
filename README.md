@@ -2,6 +2,8 @@
 
 Jira, Confluence, GitLab, Figma 알림을 한곳에 모아 보는 개인용 macOS 메뉴바 앱입니다. 새 알림을 확인하고 내 업무나 리뷰 요청으로 바로 이동할 수 있습니다.
 
+<img src="apps/nuuasify/docs/images/inbox-service-logos-after.png" alt="Jira, GitLab, Confluence, Figma 알림을 서비스별로 모아 보는 nuuasify 데모 화면" width="600">
+
 ## 이 앱으로 할 수 있는 일
 
 - **알림 훑어보기.** 서비스별로 접고 펼치거나 미읽음만 봅니다. 같은 Jira 티켓의 댓글, 상태 변경, 첨부처럼 가까운 활동은 묶어서 봅니다.
