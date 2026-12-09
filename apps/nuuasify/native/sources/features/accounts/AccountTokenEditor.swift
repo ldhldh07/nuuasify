@@ -1,7 +1,7 @@
 import SwiftUI
 
-struct FigmaAccountToken: View {
-  let accountID: String
+struct AccountTokenEditor: View {
+  let account: ConnectedAccount
   let saveToken: (String, String) async throws -> Void
   @State private var token = ""
   @State private var isEditing = false
@@ -13,14 +13,14 @@ struct FigmaAccountToken: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if isEditing {
-        Text("새 Figma API 토큰").font(.system(size: 10, weight: .semibold))
+        Text(fieldLabel).font(.system(size: 10, weight: .semibold))
         SecureField("", text: $token)
           .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
-          .accessibilityLabel("새 Figma API 토큰")
+          .accessibilityLabel(fieldLabel)
           .focused($isTokenFocused)
           .onSubmit(submit)
           .task { isTokenFocused = true }
-        Text("current_user:read, file_comments:read 권한이 필요해요.")
+        Text(AccountRecovery.tokenGuidance(provider: account.provider))
           .font(.system(size: 9)).foregroundColor(AppTheme.muted)
         if !error.isEmpty { NoticeView(text: error, isError: true) }
         HStack(spacing: 8) {
@@ -45,6 +45,7 @@ struct FigmaAccountToken: View {
   }
 
   private var trimmedToken: String { token.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var fieldLabel: String { "새 \(account.serviceName) API 토큰" }
 
   private func close() {
     token = ""
@@ -60,7 +61,7 @@ struct FigmaAccountToken: View {
     Task { @MainActor in
       defer { isSaving = false }
       do {
-        try await saveToken(accountID, replacement)
+        try await saveToken(account.id, replacement)
         close()
         didSave = true
       } catch {

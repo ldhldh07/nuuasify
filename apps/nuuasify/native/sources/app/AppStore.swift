@@ -187,8 +187,8 @@ extension Notification.Name {
       .object(["accountId": .string(accountID), "figmaFiles": FigmaFileField.payload(files)])
     ])
   }
-  func updateFigmaToken(accountID: String, token: String) async throws {
-    _ = try await operations.request("figma-token-update", [
+  func updateAccountToken(accountID: String, token: String) async throws {
+    _ = try await operations.request("account-token-update", [
       .object(["accountId": .string(accountID), "token": .string(token)])
     ])
   }

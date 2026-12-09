@@ -44,9 +44,9 @@ struct AccountView: View {
                 .font(.system(size: 9)).foregroundColor(AppTheme.muted)
                 .frame(minHeight: 14.4, alignment: .leading).padding(.top, 5)
             }
+            AccountTokenEditor(account: account, saveToken: store.updateAccountToken)
+              .padding(.top, 10)
             if account.provider == "figma" {
-              FigmaAccountToken(accountID: account.id, saveToken: store.updateFigmaToken)
-                .padding(.top, 10)
               FigmaAccountFiles(account: account, saveFiles: store.updateFigmaFiles)
                 .padding(.top, 10)
             }
@@ -111,7 +111,7 @@ struct AddAccountView: View {
         SecureField("", text: $connection.token).focused($focusedField, equals: .token)
           .textFieldStyle(AppFieldStyle(fontSize: 11, verticalPadding: 8, horizontalPadding: 8))
           .accessibilityLabel("API 토큰")
-        Text(tokenGuidance).font(.system(size: 9)).foregroundColor(AppTheme.muted)
+        Text(AccountRecovery.tokenGuidance(provider: provider)).font(.system(size: 9)).foregroundColor(AppTheme.muted)
           .lineSpacing(3).padding(.vertical, 7)
         Button(provider == "figma" ? "토큰 발급 방법 보기 ↗" : "토큰 발급 페이지 열기 ↗") {
           connection.openTokenPage(draft)
@@ -179,14 +179,6 @@ struct AddAccountView: View {
     case "atlassian": return .username
     case "figma": return nil
     default: return .server
-    }
-  }
-
-  private var tokenGuidance: String {
-    switch provider {
-    case "atlassian": return "Atlassian 계정의 API 토큰을 입력해 주세요."
-    case "figma": return "file_comments:read, current_user:read 권한이 있는 Figma 개인 액세스 토큰을 입력해 주세요."
-    default: return "GitLab API 접근 권한이 있는 개인 액세스 토큰을 입력해 주세요."
     }
   }
 

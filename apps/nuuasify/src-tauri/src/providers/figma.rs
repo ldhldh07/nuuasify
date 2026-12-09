@@ -81,13 +81,7 @@ impl Providers {
         Ok(json!({"userId":user_id,"name":if name.is_empty() { "Figma" } else { name }}))
     }
 
-    pub(crate) fn verify_figma_token(&self, account: &Value) -> Result<(), ProviderError> {
-        let user = self.profile(account)?;
-        if text(&user, "userId").is_empty() || user["userId"] != account["userId"] {
-            return Err(ProviderError::new(
-                "연결된 Figma 계정에서 발급한 토큰을 입력해 주세요.",
-            ));
-        }
+    pub(super) fn verify_figma_comment_access(&self, account: &Value) -> Result<(), ProviderError> {
         for key in addressable_file_keys(account)? {
             let result = match self.fixture("figma-token-check", account, json!({"fileKey":key})) {
                 Some(result) => result.map(|_| ()),

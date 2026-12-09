@@ -258,9 +258,8 @@ impl AccountStore {
             })
             .filter(|account| account["provider"] == "figma")
     }
-    pub(crate) fn update_figma_token(&mut self, id: &str, patch: &Value) -> Result<(), String> {
-        self.figma_account(id)
-            .ok_or("연결된 Figma 계정을 확인해 주세요.")?;
+    pub(crate) fn update_token(&mut self, id: &str, patch: &Value) -> Result<(), String> {
+        self.credential_record(id)?;
         self.update_profile(id, patch)
     }
     pub(crate) fn overlay_figma_reads(&self, id: &str, items: &mut [Value]) {
@@ -416,7 +415,7 @@ pub fn add(
         .add_encrypted(input, profile, encrypted)
 }
 
-pub(crate) fn figma_token_patch(
+pub(crate) fn token_patch(
     store: &std::sync::Arc<std::sync::Mutex<AccountStore>>,
     account: &Value,
     token: &str,
