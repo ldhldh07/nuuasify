@@ -8,9 +8,18 @@ struct FigmaFileFields: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
+      Text("Figma에서 ‘링크 복사’로 가져온 HTTPS 주소를 붙여넣으세요. /design/, /file/, /board/ 형식을 사용할 수 있어요.")
+        .font(.system(size: 9)).foregroundColor(AppTheme.muted)
+        .fixedSize(horizontal: false, vertical: true)
       ForEach(Array(files.enumerated()), id: \.element.id) { index, file in
         let position = index + 1
         VStack(alignment: .leading, spacing: 4) {
+          if let name = file.nameFromLink {
+            Text(name)
+              .font(.system(size: 10, weight: .semibold))
+              .lineLimit(1).help(name)
+              .accessibilityLabel("Figma 파일 \(position), \(name)")
+          }
           HStack(spacing: 6) {
             TextField("", text: linkBinding(for: file),
               prompt: Text(verbatim: "https://www.figma.com/design/…").foregroundColor(AppTheme.muted))
