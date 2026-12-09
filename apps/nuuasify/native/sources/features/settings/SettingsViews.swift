@@ -5,6 +5,7 @@ struct SettingsView: View {
   @ObservedObject private var rules: CommentRulesStore
   @ObservedObject private var orca: OrcaIntegrationStore
   @ObservedObject var scrollPosition: NativeScrollPosition
+  @State private var areBannerKindsExpanded = false
 
   init(store: AppStore, scrollPosition: NativeScrollPosition) {
     self.store = store.preferences
@@ -21,7 +22,21 @@ struct SettingsView: View {
         setting("markAsReadOnOpen", "열 때 읽음으로 표시", "알림 링크를 열면 원래 서비스에도 반영합니다.")
         setting(
           "hideOwnActivity", "내 활동 숨기기", "내가 작성하거나 수정한 알림을 목록과 새 알림에서 숨깁니다. 끄면 다시 볼 수 있어요.", defaultValue: true)
-        setting("desktopNotifications", "새 알림을 macOS에 표시", "첫 조회 이후 새로 들어온 알림을 알려줍니다.")
+        setting("desktopNotifications", "새 알림을 macOS에 표시", "선택한 종류의 새 알림을 배너로 표시합니다.")
+        RuleDisclosure(title: "배너 알림 종류", expanded: $areBannerKindsExpanded) {
+          Text("배너를 끈 종류도 알림 목록과 메뉴바 빨간 점에 반영돼요.")
+            .font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(.bottom, 4)
+          ForEach(DesktopBannerKind.allCases) { kind in
+            Toggle(isOn: Binding(
+              get: { store.isBannerEnabled(kind) },
+              set: { enabled in Task { await store.setBanner(kind, enabled: enabled) } })) {
+              Text(kind.title).font(.system(size: 11)).foregroundColor(AppTheme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(AppToggleStyle()).accessibilityLabel(kind.title)
+              .disabled(store.isUpdatingBanner(kind))
+              .padding(.vertical, 6)
+          }
+        }.padding(.top, 4).padding(.bottom, 4)
         HStack(spacing: 14) {
           Button("테스트 알림 보내기") { Task { await store.testNotification() } }
             .buttonStyle(AppButtonStyle(.text))

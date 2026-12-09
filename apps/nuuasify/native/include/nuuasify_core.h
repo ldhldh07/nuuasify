@@ -34,6 +34,8 @@ char *nuuasify_core_request(uint64_t handle, const char *method, const char *arg
 /* Drains [{"event":"changed","value":snapshot},
  *         {"event":"work-changed","value":workSnapshot},
  *         {"event":"new-notifications","value":[notification]},
+ *         {"event":"desktop-banner","value":[notification]},
+ *         {"event":"orca-banner","value":result},
  *         {"event":"show"|"hide","value":null},
  *         {"event":"native-request","value":{"id":N,
  *                    "method":"open-external","args":["https://..."]}}].
