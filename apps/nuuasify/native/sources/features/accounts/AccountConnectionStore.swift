@@ -1,24 +1,38 @@
 import Foundation
 import SwiftUI
 
+struct FigmaFileField: Identifiable {
+  static let limit = 5
+  let id = UUID()
+  var link = ""
+
+  static func canSubmit(_ files: [Self]) -> Bool {
+    (1...limit).contains(files.count) && files.allSatisfy { !$0.link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  }
+
+  static func payload(_ files: [Self]) -> JSONValue {
+    .array(files.map { .string($0.link) })
+  }
+}
+
 struct AccountConnectionDraft {
   var provider = "atlassian"
   var username = ""
   var baseURL = "https://gitlab.nuua.net"
-  var figmaFiles = ""
+  var figmaFiles = [FigmaFileField()]
 
   func canSubmit(token: String) -> Bool {
     guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
     switch provider {
     case "atlassian": return username.contains("@")
-    case "figma": return figmaFiles.contains { !$0.isWhitespace && $0 != "," }
+    case "figma": return FigmaFileField.canSubmit(figmaFiles)
     default: return true
     }
   }
   func credentials(token: String, storage: String) -> JSONValue {
     if provider == "figma" {
       return .object([
-        "provider": .string(provider), "figmaFiles": .string(figmaFiles),
+        "provider": .string(provider), "figmaFiles": FigmaFileField.payload(figmaFiles),
         "token": .string(token), "storage": .string(storage),
       ])
     }

@@ -58,6 +58,7 @@ const viewSources = [
   "native/sources/features/settings/SettingsViews.swift",
   "native/sources/features/orca/OrcaIntegrationView.swift",
   "native/sources/features/accounts/AccountViews.swift",
+  "native/sources/features/accounts/FigmaFileViews.swift",
   "native/sources/app/RootView.swift",
   "native/sources/app/NativeNotifications.swift",
   "native/sources/shared/ui/FeedbackViews.swift",

@@ -89,6 +89,11 @@ impl Providers {
             .max(account["figmaConnectedAt"].as_u64().unwrap_or_default());
         let mut items = Vec::new();
         for key in addressable_file_keys(account)? {
+            let oldest = oldest.max(
+                account["figmaFileAddedAt"][key]
+                    .as_u64()
+                    .unwrap_or_default(),
+            );
             let comments = self.figma_comments(account, key)?;
             items.extend(relevant_comments(
                 &comments,
@@ -351,6 +356,10 @@ mod tests {
         assert_eq!(items[3]["description"], "내 답글");
         assert_ne!(items[1]["id"], items[2]["id"]);
         assert_ne!(items[1]["id"], items[3]["id"]);
+        account["figmaFileAddedAt"] =
+            json!({"Alpha": comment_timestamp(&json!({"created_at":"2026-12-09T00:00:00Z"}))});
+        let after_adding_file = provider.notifications(&account, &Value::Null).unwrap();
+        assert!(after_adding_file["items"].as_array().unwrap().is_empty());
     }
 
     #[test]

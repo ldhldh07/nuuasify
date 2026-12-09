@@ -1,12 +1,16 @@
 import SwiftUI
 
 struct SettingsView: View {
+  @ObservedObject private var session: NativeSession
+  private let saveFigmaFiles: (String, [FigmaFileField]) async throws -> Void
   @ObservedObject private var store: SettingsStore
   @ObservedObject private var rules: CommentRulesStore
   @ObservedObject private var orca: OrcaIntegrationStore
   @ObservedObject var scrollPosition: NativeScrollPosition
 
   init(store: AppStore, scrollPosition: NativeScrollPosition) {
+    self.session = store.session
+    self.saveFigmaFiles = store.updateFigmaFiles
     self.store = store.preferences
     self.rules = store.rules
     self.orca = store.orca
@@ -16,6 +20,10 @@ struct SettingsView: View {
     ScrollViewReader { reader in
       NativeScrollView(position: scrollPosition) {
       VStack(alignment: .leading, spacing: 0) {
+        ForEach(session.connectedAccounts.filter { $0.provider == "figma" }) { account in
+          FigmaFileSettings(account: account, saveFiles: saveFigmaFiles)
+          Rectangle().fill(AppTheme.line).frame(height: 1).padding(.vertical, 12)
+        }
         Text("창과 알림").font(.system(size: 11, weight: .semibold)).padding(.bottom, 9)
         setting("keepWindowOnBlur", "다른 창을 눌러도 유지", "끄면 다른 곳을 클릭할 때 인박스를 숨깁니다.")
         setting("markAsReadOnOpen", "열 때 읽음으로 표시", "알림 링크를 열면 원래 서비스에도 반영합니다.")
