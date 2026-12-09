@@ -81,6 +81,31 @@ impl Providers {
         Ok(json!({"userId":user_id,"name":if name.is_empty() { "Figma" } else { name }}))
     }
 
+    pub(crate) fn verify_figma_token(&self, account: &Value) -> Result<(), ProviderError> {
+        let user = self.profile(account)?;
+        if text(&user, "userId").is_empty() || user["userId"] != account["userId"] {
+            return Err(ProviderError::new(
+                "연결된 Figma 계정에서 발급한 토큰을 입력해 주세요.",
+            ));
+        }
+        for key in addressable_file_keys(account)? {
+            let result = match self.fixture("figma-token-check", account, json!({"fileKey":key})) {
+                Some(result) => result.map(|_| ()),
+                None => self.figma_comments(account, key).map(|_| ()),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if matches!(error.status, Some(403 | 404))
+                        && error.retry_after_ms.is_none() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(ProviderError::new(
+            "등록된 Figma 파일의 댓글을 읽을 수 없어요. 토큰의 file_comments:read 범위와 파일 접근 권한을 확인해 주세요.",
+        ))
+    }
+
     pub(super) fn figma_notifications(&self, account: &Value) -> Result<Value, ProviderError> {
         let user_id = text(account, "userId");
         if user_id.is_empty() {

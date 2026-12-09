@@ -258,6 +258,11 @@ impl AccountStore {
             })
             .filter(|account| account["provider"] == "figma")
     }
+    pub(crate) fn update_figma_token(&mut self, id: &str, patch: &Value) -> Result<(), String> {
+        self.figma_account(id)
+            .ok_or("연결된 Figma 계정을 확인해 주세요.")?;
+        self.update_profile(id, patch)
+    }
     pub(crate) fn overlay_figma_reads(&self, id: &str, items: &mut [Value]) {
         let Some(read_ids) = self
             .figma_account(id)
@@ -409,6 +414,19 @@ pub fn add(
         .lock()
         .unwrap()
         .add_encrypted(input, profile, encrypted)
+}
+
+pub(crate) fn figma_token_patch(
+    store: &std::sync::Arc<std::sync::Mutex<AccountStore>>,
+    account: &Value,
+    token: &str,
+) -> Result<Value, String> {
+    if account["storage"] == "session" {
+        return Ok(json!({"token":token}));
+    }
+    let cipher = store.lock().unwrap().cipher.clone();
+    let encrypted = cipher.lock().unwrap().encrypt(token)?;
+    Ok(json!({"encryptedToken":encrypted}))
 }
 
 #[cfg(test)]
