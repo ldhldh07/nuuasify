@@ -6,6 +6,7 @@ public struct RootView: View {
   @State private var showingAccountDialog = false
   @State private var accountConnectionDraft = AccountConnectionDraft()
   @State private var searchOpen = false
+  @State private var showingReadSyncDetails = false
   @StateObject private var inboxScroll = NativeScrollPosition()
   @StateObject private var workScroll = NativeScrollPosition()
   @StateObject private var accountScroll = NativeScrollPosition()
@@ -14,6 +15,8 @@ public struct RootView: View {
   @FocusState private var navigationFocused: AppPage?
   public init(store: AppStore) { self.store = store }
   public var body: some View {
+    let readSyncAccounts = store.page == .inbox ? store.session.accounts.filter(\.needsReadSyncAttention) : []
+    let hasReadSyncIssues = !readSyncAccounts.isEmpty
     ZStack {
       HStack(spacing: 0) {
         sidebar
@@ -64,7 +67,15 @@ public struct RootView: View {
             case .settings: SettingsView(store: store, scrollPosition: settingsScroll)
             }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
-          footer
+            .overlay(alignment: .bottomTrailing) {
+              if showingReadSyncDetails && hasReadSyncIssues {
+                InboxReadSyncDetails(accounts: readSyncAccounts, online: store.session.online,
+                  close: { showingReadSyncDetails = false },
+                  retry: { account in Task { await store.retryAccount(account) } })
+                  .padding(8)
+              }
+            }
+          footer(hasReadSyncIssues: hasReadSyncIssues)
         }.background(AppTheme.canvas)
       }.disabled(showingAccountDialog).accessibilityHidden(showingAccountDialog)
       if !store.operations.message.isEmpty {
@@ -81,6 +92,9 @@ public struct RootView: View {
       .preferredColorScheme(.light)
       .accentColor(AppTheme.brand)
       .onChange(of: showingAccountDialog) { store.operations.dialogChanged($0) }
+      .onChange(of: hasReadSyncIssues) { hasIssues in
+        if !hasIssues { showingReadSyncDetails = false }
+      }
       .onChange(of: navigationFocused) { page in
         if page == .work { store.work.prefetchWork() }
       }
@@ -172,13 +186,25 @@ public struct RootView: View {
       .padding(.horizontal, 12).padding(.vertical, 8)
       .overlay(AppTheme.line.frame(height: 1), alignment: .bottom)
   }
-  private var footer: some View {
+  private func footer(hasReadSyncIssues: Bool) -> some View {
     HStack(spacing: 5) {
       Circle().fill(store.inbox.connectionDotStatus == .connected ? AppTheme.completed
         : store.inbox.connectionDotStatus == .error ? AppTheme.warning : AppTheme.controlOff)
         .frame(width: 5, height: 5).accessibilityHidden(true)
       Text(connectionSyncLabel(accounts: store.session.accounts, online: store.session.online, isDemo: store.session.isDemo)).lineLimit(1)
       Spacer(minLength: 0)
+      if hasReadSyncIssues {
+        Button { showingReadSyncDetails.toggle() } label: {
+          Label("읽음 동기화", systemImage: "arrow.clockwise")
+            .labelStyle(.titleAndIcon).lineLimit(1)
+            .foregroundColor(AppTheme.warningLabel)
+            .padding(.horizontal, 6)
+            .frame(height: 24)
+            .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: 4))
+        }.buttonStyle(.plain)
+          .accessibilityValue(showingReadSyncDetails ? "펼쳐짐" : "접힘")
+          .accessibilityHint("서버에 반영하지 못한 읽음 변경을 확인해요")
+      }
       if store.session.isDemo {
         Button("데모 끝내기") { store.endDemo() }.buttonStyle(.plain).foregroundColor(AppTheme.brand)
       } else {

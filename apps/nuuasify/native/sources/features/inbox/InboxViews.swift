@@ -88,23 +88,6 @@ struct InboxView: View {
                   .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                   .background(AppTheme.warningSoft)
               }
-              ForEach(store.session.accounts.filter { $0.raw["readSyncNeedsAttention"].bool || !$0.raw["readSyncError"].string.isEmpty }) { account in
-                let syncError = account.raw["readSyncError"].string
-                let pendingCount = Int(account.raw["pendingReadCount"].string) ?? 0
-                let message = pendingCount == 0 ? "로컬 대기열을 읽지 못했어요. 기존 데이터는 보존했어요."
-                  : syncError.isEmpty ? (store.session.online
-                    ? "이 Mac에 변경 \(pendingCount)개를 저장했어요. 서버 반영에 실패해 자동으로 다시 시도합니다."
-                    : "이 Mac에 변경 \(pendingCount)개를 저장했어요. 인터넷에 연결되면 자동으로 반영합니다.")
-                  : "이 Mac에 변경 \(pendingCount)개를 저장했어요. 계정 문제를 해결한 뒤 다시 시도해 주세요."
-                ConnectionNoticeView(title: syncError.isEmpty ? "읽음 상태를 서버에 반영하지 못했어요" : "읽음 상태 동기화가 멈췄어요",
-                  message: message,
-                  icon: "arrow.clockwise", detail: syncError, isWarning: !syncError.isEmpty) {
-                  ConnectionRetryButton(title: "동기화 다시 시도", progressTitle: "연결 중",
-                    isRetrying: account.syncing, isEnabled: store.session.online && !account.syncing) {
-                    Task { await store.retryAccount(account) }
-                  }
-                }.padding(.horizontal, 12).padding(.vertical, 6).accessibilityIdentifier("inbox-read-outbox-\(account.id)")
-              }
               ForEach(store.session.accounts.filter { !$0.error.isEmpty }) { account in
                 AccountErrorView(store: store, account: account).padding(.horizontal, 12).padding(.vertical, 6)
               }
