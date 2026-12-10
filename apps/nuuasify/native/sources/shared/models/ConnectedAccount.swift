@@ -43,6 +43,9 @@ struct ConnectedAccount: Identifiable {
   }
   var error: String { raw["error"].string }
   var syncing: Bool { raw["syncing"].bool }
+  var readSyncError: String { raw["readSyncError"].string }
+  var needsReadSyncAttention: Bool { raw["readSyncNeedsAttention"].bool || !readSyncError.isEmpty }
+  var pendingReadCount: Int { Int(raw["pendingReadCount"].string) ?? 0 }
   var hasOlder: Bool { raw["hasOlder"].bool }
   var unreadComplete: Bool { raw["unreadComplete"] != .bool(false) }
   var unreadScanComplete: Bool { raw["unreadScanComplete"].isNull ? unreadComplete : raw["unreadScanComplete"].bool }
