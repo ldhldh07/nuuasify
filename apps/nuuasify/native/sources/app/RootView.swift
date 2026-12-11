@@ -70,6 +70,7 @@ public struct RootView: View {
             .overlay(alignment: .bottomTrailing) {
               if showingReadSyncDetails && hasReadSyncIssues {
                 InboxReadSyncDetails(accounts: readSyncAccounts, online: store.session.online,
+                  isRetrying: store.isRetrying,
                   close: { showingReadSyncDetails = false },
                   retry: { account in Task { await store.retryAccount(account) } })
                   .padding(8)
@@ -201,6 +202,14 @@ public struct RootView: View {
             .padding(.horizontal, 6)
             .frame(height: 24)
             .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: 4))
+            .overlay {
+              if showingReadSyncDetails {
+                RoundedRectangle(cornerRadius: 4)
+                  .strokeBorder(AppTheme.warningLabel.opacity(0.28))
+                  .allowsHitTesting(false)
+              }
+            }
+            .contentShape(Rectangle())
         }.buttonStyle(.plain)
           .accessibilityValue(showingReadSyncDetails ? "펼쳐짐" : "접힘")
           .accessibilityHint("서버에 반영하지 못한 읽음 변경을 확인해요")

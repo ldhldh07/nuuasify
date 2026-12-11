@@ -58,6 +58,7 @@ const viewSources = [
   "native/sources/features/settings/SettingsViews.swift",
   "native/sources/features/orca/OrcaIntegrationView.swift",
   "native/sources/features/accounts/AccountViews.swift",
+  "native/sources/features/accounts/AccountTokenEditor.swift",
   "native/sources/features/accounts/FigmaFileViews.swift",
   "native/sources/app/RootView.swift",
   "native/sources/app/NativeNotifications.swift",
@@ -65,6 +66,7 @@ const viewSources = [
   "native/sources/features/inbox/FiltersView.swift",
   "native/sources/features/accounts/AccountErrorView.swift",
   "native/sources/features/inbox/InboxViews.swift",
+  "native/sources/features/inbox/InboxReadSyncDetails.swift",
 ];
 try {
   const compiler = ["swiftc", "-sdk", sdk, "-target", target, "-parse-as-library"];

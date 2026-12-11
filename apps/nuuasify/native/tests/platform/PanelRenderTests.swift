@@ -37,12 +37,13 @@ import SwiftUI
     let visible = CGRect(x: -900, y: 0, width: 1440, height: 875)
     let anchor = CGRect(x: 100, y: 875, width: 24, height: 25)
     panel.position(anchor: anchor, visible: visible)
-    func snapshot(online: Bool) {
+    func snapshot(online: Bool, readSyncNeedsAttention: Bool = false) {
       let account: JSONValue = .object([
         "id": .string("sample"), "provider": .string("atlassian"),
         "name": .string("합성 계정"), "baseUrl": .string("https://example.atlassian.net"),
         "error": .string(String(repeating: "합성 네트워크 오류 ", count: 50)),
         "unreadComplete": .bool(true), "lastSyncAt": .number(1),
+        "readSyncNeedsAttention": .bool(readSyncNeedsAttention), "pendingReadCount": .number(2),
       ])
       store.receive(frame: .object(["event": .string("changed"), "value": .object([
         "online": .bool(online), "accounts": .array([account]),
@@ -87,6 +88,31 @@ import SwiftUI
       "long error detail opens through real accessibility action")
     pump()
     expect(panel.frame == beforeDisclosure, "expanded long error remains inside scrollable viewport")
+    func button(_ label: String) -> NSObject? {
+      descendants(root).first { element in
+        let selector = NSSelectorFromString("accessibilityLabel")
+        return element.responds(to: press) && element.responds(to: selector)
+          && element.perform(selector)?.takeUnretainedValue() as? String == label
+      }
+    }
+    func pressButton(_ label: String) -> Bool {
+      guard let element = button(label) else { return false }
+      return unsafeBitCast(element.method(for: press), to: Press.self)(element, press)
+    }
+    snapshot(online: true, readSyncNeedsAttention: true)
+    expect(pressButton("읽음 동기화"), "read sync opens from the status bar")
+    pump()
+    expect(button("동기화 다시 시도") != nil, "retry is visible before the request")
+    store.operations.busy.insert("retry-sample")
+    pump()
+    expect(button("동기화 중") != nil, "retry reflects the running request before any new account snapshot")
+    store.operations.busy.remove("retry-sample")
+    pump()
+    expect(button("동기화 다시 시도") != nil, "retry returns when the request ends with unread changes still pending")
+    expect(pressButton("읽음 동기화 상세 닫기"), "read sync details can be closed")
+    pump()
+    expect(button("동기화 다시 시도") == nil, "retry disappears when details are closed")
+    expect(panel.frame == beforeDisclosure, "read sync details do not resize the panel")
     panel.setContentSize(NSSize(width: 500, height: 2000))
     panel.position(anchor: anchor, visible: visible)
     expect(panel.frame.height == 859 && visible.contains(panel.frame), "oversized frame fits current screen")
