@@ -100,7 +100,11 @@ impl Providers {
         ))
     }
 
-    pub(super) fn figma_notifications(&self, account: &Value) -> Result<Value, ProviderError> {
+    pub(super) fn figma_notifications(
+        &self,
+        account: &Value,
+        all_comments: bool,
+    ) -> Result<Value, ProviderError> {
         let user_id = text(account, "userId");
         if user_id.is_empty() {
             return Err(ProviderError::new("Figma 계정 정보를 확인하지 못했어요."));
@@ -135,6 +139,7 @@ impl Providers {
                 text(account, "id"),
                 user_id,
                 oldest,
+                all_comments,
             ));
             items.extend(reactions::relevant_reactions(
                 &comments,
@@ -199,6 +204,7 @@ fn relevant_comments<'a>(
     account_id: &'a str,
     user_id: &'a str,
     oldest: u64,
+    all_comments: bool,
 ) -> impl Iterator<Item = Value> + 'a {
     let participating = participation_time(comments, user_id);
     comments.iter().filter_map(move |comment| {
@@ -210,25 +216,39 @@ fn relevant_comments<'a>(
         }
         let parent = text(comment, "parent_id");
         // The REST response does not identify the target of a mention.
-        if parent.is_empty()
-            || !participating
+        let is_participating_reply = !parent.is_empty()
+            && participating
                 .get(parent)
-                .is_some_and(|first| *first <= created)
-        {
+                .is_some_and(|first| *first <= created);
+        if !is_participating_reply && !all_comments {
             return None;
         }
         let actor = actor_name(&comment["user"]);
+        let (event_type, title) = if is_participating_reply {
+            (
+                "reply",
+                format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
+            )
+        } else if parent.is_empty() {
+            ("comment", format!("{actor}님이 Figma에 댓글을 남겼습니다"))
+        } else {
+            (
+                "comment",
+                format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
+            )
+        };
+        let thread = if parent.is_empty() { id } else { parent };
         Some(json!({
             "id": format!("figma:{file_key}:{id}"),
             "accountId": account_id,
             "product": "figma",
             "actorId": actor_id,
             "actorName": actor,
-            "eventType": "reply",
-            "title": format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
+            "eventType": event_type,
+            "title": title,
             "description": comment_preview(comment),
             "timestamp": comment["created_at"],
-            "url": thread_url(file_key, parent)?.as_str(),
+            "url": thread_url(file_key, thread)?.as_str(),
             "read": false
         }))
     })
@@ -302,6 +322,7 @@ mod tests {
             "a",
             "1024",
             cutoff.timestamp_millis() as u64,
+            false,
         )
         .collect();
         assert_eq!(
@@ -319,6 +340,36 @@ mod tests {
             "https://www.figma.com/file/Alpha?comment-id=thread"
         );
         assert_eq!(items[0]["read"], false);
+
+        let all: Vec<_> = relevant_comments(
+            &comments,
+            "Alpha",
+            "a",
+            "1024",
+            cutoff.timestamp_millis() as u64,
+            true,
+        )
+        .collect();
+        assert_eq!(
+            all.iter()
+                .filter(|item| item["eventType"] == "comment")
+                .map(|item| (text(item, "id"), text(item, "url")))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "figma:Alpha:before",
+                    "https://www.figma.com/file/Alpha?comment-id=thread"
+                ),
+                (
+                    "figma:Alpha:plain",
+                    "https://www.figma.com/file/Alpha?comment-id=plain"
+                ),
+                (
+                    "figma:Alpha:irrelevant",
+                    "https://www.figma.com/file/Alpha?comment-id=elsewhere"
+                ),
+            ],
+        );
     }
 
     #[test]

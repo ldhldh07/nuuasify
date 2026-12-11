@@ -50,6 +50,8 @@ struct SettingsView: View {
         }.toggleStyle(AppToggleStyle()).disabled(store.isUpdatingLogin)
           .padding(.top, 11).padding(.bottom, 10)
         Rectangle().fill(AppTheme.line).frame(height: 1)
+        setting(
+          "figmaAllComments", "Figma 모든 댓글 받기", "켜면 등록한 파일의 모든 새 댓글과 답글을 확인해요.")
         Text("알림은 30초마다, 계정 정보는 1시간마다 갱신합니다.\n창을 열면 알림과 업무를 다시 확인합니다.\n서버 요청 제한이나 오류가 있으면 잠시 기다린 뒤 재시도합니다.")
           .font(.system(size: 9)).foregroundColor(AppTheme.muted).lineSpacing(5)
           .padding(.top, 16)

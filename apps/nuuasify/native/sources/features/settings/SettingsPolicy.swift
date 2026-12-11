@@ -26,7 +26,7 @@ enum DesktopBannerKind: String, CaseIterable, Identifiable {
     case .gitlabReviewSubmissions: "GitLab 리뷰 제출"
     case .gitlabOther: "기타 GitLab 활동"
     case .confluenceActivity: "Confluence 문서 활동"
-    case .figmaReplies: "Figma 답글"
+    case .figmaReplies: "Figma 댓글과 답글"
     case .figmaReactions: "Figma 이모지 반응"
     case .orcaResults: "Orca 작업 결과"
     case .other: "기타 서비스 알림"
