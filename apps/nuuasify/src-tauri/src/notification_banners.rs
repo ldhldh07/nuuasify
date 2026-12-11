@@ -48,6 +48,7 @@ fn kind(item: &Value) -> &'static str {
     let product = item["product"].as_str().unwrap_or_default();
     let event = item["eventType"].as_str().unwrap_or_default();
     match (product, event) {
+        ("figma", "name_match") => "mentions",
         ("figma", "comment" | "reply") => "figmaReplies",
         ("figma", "reaction") => "figmaReactions",
         ("gitlab", "review_requested") => "gitlabReviewRequests",
@@ -139,6 +140,7 @@ mod tests {
             ("gitlab", "review_requested", "", "gitlabReviewRequests"),
             ("gitlab", "review_submitted", "", "gitlabReviewSubmissions"),
             ("gitlab", "assigned", "", "gitlabOther"),
+            ("figma", "name_match", "", "mentions"),
             ("figma", "reply", "", "figmaReplies"),
             ("figma", "reaction", "", "figmaReactions"),
             ("other", "", "", "other"),

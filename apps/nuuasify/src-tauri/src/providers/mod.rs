@@ -674,7 +674,7 @@ impl Providers {
         unread_only: bool,
     ) -> Result<Value, ProviderError> {
         if text(account, "provider") == "figma" {
-            return self.figma_notifications(account, options["figmaAllComments"] == true);
+            return self.figma_notifications(account, options);
         }
         let continuation = options.get("continuation").filter(|v| !v.is_null());
         let mut items = Vec::new();

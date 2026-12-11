@@ -39,6 +39,16 @@ import Foundation
     _ = await operations.perform("settings", .object([key: .bool(value)]), key: "setting-" + key)
   }
 
+  var figmaCommentAliases: String { session.settings["figmaCommentAliases"].string }
+  var isUpdatingFigmaCommentAliases: Bool { operations.busy.contains("setting-figma-comment-aliases") }
+
+  func saveFigmaCommentAliases(_ aliases: String) async -> Bool {
+    guard !isUpdatingFigmaCommentAliases else { return false }
+    return await operations.perform(
+      "settings", .object(["figmaCommentAliases": .string(aliases)]),
+      key: "setting-figma-comment-aliases") != nil
+  }
+
   func isBannerEnabled(_ kind: DesktopBannerKind) -> Bool {
     session.settings[DesktopBannerKind.setting][kind.rawValue].bool
   }

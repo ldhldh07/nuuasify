@@ -22,9 +22,9 @@ pub(super) fn tools() -> Vec<Value> {
     account["description"] = json!("Connected account ID, at most 200 UTF-8 bytes.");
     vec![
         tool("get_status", "Read app connection, account sync, cached unread counts and stored macOS banner preferences. Figma file issues identify the list position. Does not check macOS permissions or return credentials.", json!({}), &[]),
-        tool("list_notifications", "Read cached notifications regardless of macOS banner preferences. Filter Figma by eventType reply or reaction. Grouped Jira activity preserves all member IDs; does not mark anything read.", json!({
+        tool("list_notifications", "Read cached notifications regardless of macOS banner preferences. Filter Figma by eventType name_match, reply, comment or reaction. Grouped Jira activity preserves all member IDs; does not mark anything read.", json!({
             "product":choice(&["jira","confluence","gitlab","bitbucket","figma"]), "unread":boolean,"grouped":boolean,
-            "eventType":{"type":"string","minLength":1,"maxLength":120,"pattern":"\\S","description":"Exact event type from the notification. Figma uses reply or reaction."},
+            "eventType":{"type":"string","minLength":1,"maxLength":120,"pattern":"\\S","description":"Exact event type from the notification. Figma uses name_match, reply, comment or reaction."},
             "query":text(500),"accountId":account,"limit":limit
         }), &[]),
         tool("get_work", "Read collected work cards. Optional refresh respects existing cooldowns and server retry deadlines.", json!({
