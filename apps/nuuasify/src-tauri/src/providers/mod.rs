@@ -12,6 +12,7 @@ use std::{
 
 mod diagnostics;
 pub(crate) mod figma;
+mod jira_status;
 mod work;
 use crate::notification_model as model;
 use diagnostics::{graphql_diagnostic, ProviderDiagnostics};
