@@ -944,7 +944,7 @@ impl NativeService {
         let settings = self.store_settings();
         let include_comments = comment_rules_enabled(&settings);
         let enrich = account["provider"] == "atlassian" && include_comments;
-        let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich,"figmaAllComments":settings["figmaAllComments"]}))?;
+        let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich,"figmaAllComments":settings["figmaAllComments"],"figmaCommentAliases":settings["figmaCommentAliases"]}))?;
         let mut result: NotificationFeed = serde_json::from_value(result)
             .map_err(|_| ProviderError::new("알림 응답 형식이 예상과 달라요."))?;
         // Preserve an actual server receipt before cached/retained rows are merged.
@@ -1108,7 +1108,8 @@ impl NativeService {
                     current.is_some_and(|entry| entry.pending_arrivals.contains(&identity));
                 // Expanding Figma coverage can reveal older comments in one poll.
                 // Keep those in the inbox without treating them as new banner arrivals.
-                if is_figma_additional_comment(item)
+                if item["product"] == "figma"
+                    && matches!(item["eventType"].as_str(), Some("comment" | "name_match"))
                     && crate::notification_model::timestamp(&item["timestamp"])
                         .and_then(|at| u64::try_from(at).ok())
                         .zip(previous.as_ref().and_then(|entry| entry.last_sync_at))

@@ -45,7 +45,7 @@ MCP 기능을 포함한 현재 native 앱을 설치하고 nuuasify를 실행합�
 
 `get_ticket_context`는 기본적으로 수집된 티켓을 조회합니다. `full: true`이면 연결된 Jira 계정으로 설명과 최근 댓글을 읽고 별도의 제한된 캐시를 사용합니다. `refresh: true`도 기존 재조회 제한과 서버의 `Retry-After` 대기 시간을 지킵니다. MCP 등록만으로 기존 캐시가 항상 최신이라고 보장하지 않습니다.
 
-예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. 미읽은 Figma 이모지 반응은 `list_notifications`에 `{"product":"figma","eventType":"reaction","unread":true,"limit":10}`을 전달해 확인합니다. 답글은 `eventType`에 `reply`를 지정합니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
+예를 들어 클라이언트는 `get_work`에 `{"view":"reviews","limit":20}`을 전달하고, 특정 티켓이 필요하면 `get_ticket_context`에 `{"key":"DEMO-2424","full":true}`를 전달할 수 있습니다. 미읽은 Figma 이모지 반응은 `list_notifications`에 `{"product":"figma","eventType":"reaction","unread":true,"limit":10}`을 전달해 확인합니다. 답글은 `reply`, 이름을 감지한 댓글은 `name_match`, 전체 댓글 옵션으로 추가된 댓글은 `comment`를 지정합니다. 예시 티켓과 작업 ID는 실제 조회 결과의 식별자로 바꿉니다.
 
 ## 변경 범위와 안전한 결과 보고
 

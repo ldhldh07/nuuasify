@@ -74,6 +74,15 @@ private func snapshot(rules: [JSONValue] = [savedRule]) -> JSONValue {
     expect(preferences.value(for: "hideOwnActivity"), "request completion does not replace ordered server state")
     expect(preferences.value(for: "missing", default: true), "missing settings retain their declared display default")
 
+    expect(preferences.figmaCommentAliases.isEmpty, "Figma aliases are optional")
+    expect(await preferences.saveFigmaCommentAliases("Example, 예시"), "Figma alias save succeeds")
+    let aliasCall = await requests.calls.last
+    expect(aliasCall?.0 == "settings"
+      && aliasCall?.1 == [.object(["figmaCommentAliases": .string("Example, 예시")])],
+      "Figma aliases patch only their own setting")
+    expect(preferences.figmaCommentAliases.isEmpty && !preferences.isUpdatingFigmaCommentAliases,
+      "alias save waits for ordered server state and clears busy status")
+
     let original = session.snapshot
     var bannerSnapshot = original.object
     var bannerSettings = original["settings"].object

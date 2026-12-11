@@ -16,7 +16,7 @@ pub struct AccountStore {
     cipher: std::sync::Arc<std::sync::Mutex<Cipher>>,
 }
 pub fn default_settings() -> Value {
-    json!({"keepWindowOnBlur":false,"markAsReadOnOpen":true,"showUnreadCount":true,"desktopNotifications":false,"unreadOnly":true,"hideOwnActivity":true,"figmaAllComments":false,"notificationRules":rules::default_rules()})
+    json!({"keepWindowOnBlur":false,"markAsReadOnOpen":true,"showUnreadCount":true,"desktopNotifications":false,"unreadOnly":true,"hideOwnActivity":true,"figmaAllComments":false,"figmaCommentAliases":"","notificationRules":rules::default_rules()})
 }
 fn private_directory(path: &Path) -> Result<(), String> {
     if !path.exists() {
@@ -328,6 +328,13 @@ impl AccountStore {
                 settings[key] = patch[key].clone();
             }
         }
+        if let Some(aliases) = patch.get("figmaCommentAliases") {
+            let aliases = aliases
+                .as_str()
+                .filter(|value| value.chars().count() <= 300)
+                .ok_or("Figma 추가 이름은 300자 이하로 입력해 주세요.")?;
+            settings["figmaCommentAliases"] = json!(aliases.trim());
+        }
         if let Some(kinds) = patch.get(notification_banners::SETTING) {
             notification_banners::apply_settings(
                 &mut settings[notification_banners::SETTING],
@@ -450,6 +457,27 @@ mod tests {
     fn cipher() -> Cipher {
         Cipher::with_key("MDEyMzQ1Njc4OWFiY2RlZg==").unwrap()
     }
+    #[test]
+    fn figma_comment_aliases_persist_independently_of_all_comments() {
+        let d = directory();
+        let mut store = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        assert_eq!(store.settings()["figmaCommentAliases"], "");
+        store
+            .update_settings(&json!({"figmaCommentAliases":" Example, 예시 "}))
+            .unwrap();
+        assert!(store
+            .update_settings(&json!({"figmaCommentAliases":"가".repeat(301)}))
+            .is_err());
+        let mut reloaded = AccountStore::with_cipher(d.clone(), cipher()).unwrap();
+        assert_eq!(reloaded.settings()["figmaCommentAliases"], "Example, 예시");
+        assert_eq!(reloaded.settings()["figmaAllComments"], false);
+        reloaded
+            .update_settings(&json!({"figmaCommentAliases":""}))
+            .unwrap();
+        assert_eq!(reloaded.settings()["figmaCommentAliases"], "");
+        fs::remove_dir_all(d).unwrap();
+    }
+
     #[test]
     fn banner_defaults_preserve_existing_enabled_profiles() {
         let d = directory();

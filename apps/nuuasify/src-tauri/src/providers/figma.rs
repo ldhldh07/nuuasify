@@ -1,10 +1,12 @@
 use super::{text, Method, ProviderError, Providers};
 use crate::{notification_model, service_models::FigmaFileIssue};
+use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
 };
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 mod reactions;
@@ -103,7 +105,7 @@ impl Providers {
     pub(super) fn figma_notifications(
         &self,
         account: &Value,
-        all_comments: bool,
+        options: &Value,
     ) -> Result<Value, ProviderError> {
         let user_id = text(account, "userId");
         if user_id.is_empty() {
@@ -113,6 +115,9 @@ impl Providers {
             .current_time()
             .saturating_sub(RETENTION_MS)
             .max(account["figmaConnectedAt"].as_u64().unwrap_or_default());
+        let all_comments = options["figmaAllComments"] == true;
+        let names =
+            comment_name_pattern(text(account, "name"), text(options, "figmaCommentAliases"));
         let mut items = Vec::new();
         let mut issues = BTreeMap::new();
         for key in addressable_file_keys(account)? {
@@ -140,6 +145,7 @@ impl Providers {
                 user_id,
                 oldest,
                 all_comments,
+                names.as_ref(),
             ));
             items.extend(reactions::relevant_reactions(
                 &comments,
@@ -198,6 +204,26 @@ fn comment_preview(comment: &Value) -> String {
     text(comment, "message").trim().chars().take(180).collect()
 }
 
+fn comment_name_pattern(account_name: &str, aliases: &str) -> Option<Regex> {
+    let profile_name = account_name.trim();
+    let names = std::iter::once(profile_name)
+        .filter(|name| !name.eq_ignore_ascii_case("Figma"))
+        .chain(aliases.split(',').map(str::trim))
+        .filter(|name| name.chars().any(char::is_alphanumeric))
+        .map(|name| regex::escape(&name.nfc().collect::<String>()))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return None;
+    }
+    RegexBuilder::new(&format!(
+        r"(?:^|[^\p{{L}}\p{{M}}\p{{N}}_])(?:{})(?:님)?(?:$|[^\p{{L}}\p{{M}}\p{{N}}_])",
+        names.join("|")
+    ))
+    .case_insensitive(true)
+    .build()
+    .ok()
+}
+
 fn relevant_comments<'a>(
     comments: &'a [Value],
     file_key: &'a str,
@@ -205,6 +231,7 @@ fn relevant_comments<'a>(
     user_id: &'a str,
     oldest: u64,
     all_comments: bool,
+    names: Option<&'a Regex>,
 ) -> impl Iterator<Item = Value> + 'a {
     let participating = participation_time(comments, user_id);
     comments.iter().filter_map(move |comment| {
@@ -220,11 +247,24 @@ fn relevant_comments<'a>(
             && participating
                 .get(parent)
                 .is_some_and(|first| *first <= created);
-        if !is_participating_reply && !all_comments {
+        let includes_name = names.is_some_and(|pattern| {
+            let message = text(comment, "message");
+            if unicode_normalization::is_nfc(message) {
+                pattern.is_match(message)
+            } else {
+                pattern.is_match(&message.nfc().collect::<String>())
+            }
+        });
+        if !includes_name && !is_participating_reply && !all_comments {
             return None;
         }
         let actor = actor_name(&comment["user"]);
-        let (event_type, title) = if is_participating_reply {
+        let (event_type, title) = if includes_name {
+            (
+                "name_match",
+                format!("{actor}님이 Figma 댓글에서 내 이름을 언급했습니다"),
+            )
+        } else if is_participating_reply {
             (
                 "reply",
                 format!("{actor}님이 Figma 스레드에 답글을 남겼습니다"),
@@ -323,6 +363,7 @@ mod tests {
             "1024",
             cutoff.timestamp_millis() as u64,
             false,
+            None,
         )
         .collect();
         assert_eq!(
@@ -348,6 +389,7 @@ mod tests {
             "1024",
             cutoff.timestamp_millis() as u64,
             true,
+            None,
         )
         .collect();
         assert_eq!(
@@ -368,6 +410,68 @@ mod tests {
                     "figma:Alpha:irrelevant",
                     "https://www.figma.com/file/Alpha?comment-id=elsewhere"
                 ),
+            ],
+        );
+    }
+
+    #[test]
+    fn feed_matches_profile_and_aliases_without_duplicating_a_thread_reply() {
+        let before = "2026-12-08T09:00:00Z";
+        let recent = "2026-12-08T10:00:00Z";
+        let comments = [
+            comment("own", "", "1024", before, "합성 계정"),
+            comment("name", "", "2048", recent, "김예시 확인 부탁해요"),
+            comment(
+                "alias",
+                "own",
+                "2048",
+                recent,
+                "@CAFE\u{301}님 확인 부탁해요",
+            ),
+            comment("literal", "", "2048", recent, "개발(디자인) 확인 부탁해요"),
+            comment(
+                "other",
+                "unrelated",
+                "2048",
+                recent,
+                "김예시연구 님 확인 부탁해요",
+            ),
+            comment("partial", "", "2048", recent, "Cafezzz"),
+            comment("self", "", "1024", recent, "김예시"),
+        ];
+        let mut provider = super::super::tests::provider(move |_, endpoint, method, _, _, _| {
+            assert_eq!(method, Method::GET);
+            assert_eq!(endpoint, "/v1/files/Alpha/comments?as_md=true");
+            Ok(json!({"comments":comments}))
+        });
+        provider.test_clock = Some(Arc::new(|| {
+            comment_timestamp(&json!({"created_at":"2026-12-09T00:00:00Z"})).unwrap()
+        }));
+        let mut account = account();
+        account["figmaFiles"] = json!(["Alpha"]);
+        account["name"] = json!("김예시");
+
+        let ids_and_types = |options| {
+            provider.notifications(&account, &options).unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| (item["id"].clone(), item["eventType"].clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids_and_types(Value::Null),
+            [
+                (json!("figma:Alpha:name"), json!("name_match")),
+                (json!("figma:Alpha:alias"), json!("reply")),
+            ],
+        );
+        assert_eq!(
+            ids_and_types(json!({"figmaCommentAliases":" Café, 개발(디자인) "})),
+            [
+                (json!("figma:Alpha:name"), json!("name_match")),
+                (json!("figma:Alpha:alias"), json!("name_match")),
+                (json!("figma:Alpha:literal"), json!("name_match")),
             ],
         );
     }
