@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod jira_status;
 mod read_outbox;
 use read_outbox::ReadOutbox;
 mod reconciliation;
@@ -121,6 +122,8 @@ struct State {
     work_started: bool,
     work_polled_at: u64,
     scheduled_notifications: HashSet<String>,
+    scheduled_jira_status: HashSet<String>,
+    jira_status_requests: HashMap<String, RequestState>,
     scheduled_comments: HashSet<String>,
     comment_checks: HashMap<(String, u64), usize>,
     scheduled_work: bool,
@@ -145,6 +148,8 @@ impl Default for State {
             work_started: false,
             work_polled_at: 0,
             scheduled_notifications: HashSet::new(),
+            scheduled_jira_status: HashSet::new(),
+            jira_status_requests: HashMap::new(),
             scheduled_comments: HashSet::new(),
             comment_checks: HashMap::new(),
             scheduled_work: false,
@@ -362,6 +367,11 @@ impl NativeService {
                     .unwrap()
                     .overlay_figma_reads(id, &mut displayed_items);
             }
+            if account["provider"] == "atlassian" {
+                if let Some(inbox) = self.store.lock().unwrap().jira_status_inbox(id) {
+                    inbox.project(&mut displayed_items, text(account, "siteHostname"));
+                }
+            }
             displayed_items.retain(|item| figma_comment_enabled(item, &settings));
             for item in &displayed_items {
                 if item["read"] == true || is_hidden_own_activity(item, account, &settings) {
@@ -547,6 +557,9 @@ impl NativeService {
     }
     fn schedule_poll(self: &Arc<Self>) {
         let accounts = self.store_accounts();
+        for account in &accounts {
+            self.schedule_jira_status(account);
+        }
         let (notifications, work) = {
             let mut state = self.state.lock().unwrap();
             let mut notifications = Vec::new();
@@ -843,6 +856,9 @@ impl NativeService {
                 .entry(id.into())
                 .or_default()
                 .reopen((self.now)());
+            if let Some(request) = state.jira_status_requests.get_mut(id) {
+                request.reopen((self.now)());
+            }
             if let Some(request) = state.work_requests.get_mut(id) {
                 request.reopen((self.now)());
             }
@@ -864,6 +880,7 @@ impl NativeService {
         *state.generations.entry(id.to_owned()).or_default() += 1;
         state.notifications.remove(id);
         state.notification_requests.remove(id);
+        state.jira_status_requests.remove(id);
         state
             .comment_checks
             .retain(|(account_id, _), _| account_id != id);
@@ -1157,6 +1174,15 @@ impl NativeService {
             if let Some(previous) = previous.as_ref().filter(|p| p.history_loaded) {
                 result.continuation = previous.feed.continuation.clone();
                 result.truncated = has_value(&result.continuation);
+            }
+            if account["provider"] == "atlassian" {
+                if let Some(inbox) = self.store.lock().unwrap().jira_status_inbox(id) {
+                    inbox.suppress_duplicate_arrivals(
+                        &mut fresh,
+                        &result.items,
+                        text(&account, "siteHostname"),
+                    );
+                }
             }
             let entry = NotificationEntry {
                 feed: result,
@@ -1686,6 +1712,15 @@ impl NativeService {
         &self,
         update: impl FnOnce(&mut ReadOutbox) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.update_read_outbox_with_jira_reads("", &[], true, update)
+    }
+    fn update_read_outbox_with_jira_reads<T>(
+        &self,
+        account_id: &str,
+        local_ids: &[Value],
+        read: bool,
+        update: impl FnOnce(&mut ReadOutbox) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with_store_write(|| {
             let mut queue = self.read_outbox.lock().unwrap();
             if let Some(error) = &queue.load_error {
@@ -1699,8 +1734,13 @@ impl NativeService {
                     return Err(error);
                 }
             };
-            if queue.value() != before.value() {
-                if let Err(error) = self.store.lock().unwrap().save_read_outbox(queue.value()) {
+            let value = queue.value();
+            let outbox_change = (value != before.value()).then_some(value);
+            if !local_ids.is_empty() || outbox_change.is_some() {
+                let mut store = self.store.lock().unwrap();
+                if let Err(error) =
+                    store.save_notification_reads(account_id, local_ids, read, outbox_change)
+                {
                     *queue = before;
                     return Err(error);
                 }
@@ -1763,6 +1803,10 @@ impl NativeService {
             self.publish();
             return Ok(self.snapshot());
         }
+        let inbox = self.store.lock().unwrap().jira_status_inbox(id);
+        let (local_ids, unique): (Vec<_>, Vec<_>) = unique
+            .into_iter()
+            .partition(|item_id| inbox.as_ref().is_some_and(|inbox| inbox.contains(item_id)));
         let server_until = {
             let state = self.state.lock().unwrap();
             let items = state.notifications.get(id).map(|e| &e.feed.items);
@@ -1781,11 +1825,13 @@ impl NativeService {
             })
         };
         // Commit before publishing the optimistic projection or touching the network.
-        self.update_read_outbox(|queue| {
+        self.update_read_outbox_with_jira_reads(id, &local_ids, read, |queue| {
             if !self.account_exists(id) {
                 return Err("계정을 찾을 수 없어요.".into());
             }
-            queue.enqueue(id, &unique, read)?;
+            if !unique.is_empty() {
+                queue.enqueue(id, &unique, read)?;
+            }
             for entry in &mut queue.entries {
                 if entry.account_id == id && unique.contains(&entry.id) {
                     entry.server_until = entry.server_until.max(server_until);
@@ -1793,7 +1839,7 @@ impl NativeService {
             }
             Ok(())
         })?;
-        if !self.flush_read_outbox(id) {
+        if unique.is_empty() || !self.flush_read_outbox(id) {
             self.publish();
         }
         Ok(self.snapshot())
@@ -2813,6 +2859,91 @@ mod tests {
     fn ok(value: Value) -> Value {
         json!({"ok":true,"value":value})
     }
+    #[test]
+    fn jira_status_supplement_initializes_silently_and_keeps_server_read_ids_separate() {
+        let rest_limited = Arc::new(AtomicBool::new(false));
+        let limited = rest_limited.clone();
+        let server_reads = Arc::new(Mutex::new(Vec::new()));
+        let reads = server_reads.clone();
+        let f = Fixture::new(move |request| match text(&request, "method") {
+            "jiraStatus" if limited.load(Ordering::SeqCst) => json!({
+                "ok":false,"error":{"status":429,"retryAfterMs":180000,"message":"제한"}
+            }),
+            "jiraStatus" if text(&request, "path").starts_with("/search/") => ok(json!({
+                "issues":[{"id":"42","key":"DEMO-1","fields":{"summary":"합성 업무"}}],"isLast":true
+            })),
+            "jiraStatus" => {
+                assert!(request["account"].get("jiraStatusInbox").is_none());
+                ok(json!({"maxResults":100,"total":2,"values":[
+                    {"id":"old","created":"2025-12-31T23:59:00Z","author":{"accountId":"writer"},"items":[{"fieldId":"status","toString":"대기"}]},
+                    {"id":"new","created":"2026-01-01T00:01:00Z","author":{"accountId":"writer"},"items":[{"fieldId":"status","fromString":"대기","toString":"완료"}]}
+                ]}))
+            }
+            "markRead" => {
+                reads.lock().unwrap().push(request["ids"].clone());
+                ok(Value::Null)
+            }
+            _ => default_response(&request),
+        });
+        let started = 1_767_225_600_000;
+        f.clock.store(started, Ordering::SeqCst);
+        let id = f.account("atlassian");
+        f.service.refresh(0);
+        f.service.sync_jira_status(&id, 0, started);
+        assert!(f.service.snapshot()["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["eventType"] != "jira-status-changed"));
+        f.advance(120_000);
+        f.service.sync_jira_status(&id, 0, started);
+        let local_id = "jira-status:42:new";
+        let find_local = |snapshot: &Value| {
+            snapshot["notifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == local_id)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(find_local(&f.service.snapshot())["read"], false);
+        assert!(f.service.snapshot()["accounts"][0]
+            .get("jiraStatusInbox")
+            .is_none());
+        assert_eq!(
+            f.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(event, payload)| {
+                    event == "new-notifications" && payload[0]["id"] == local_id
+                })
+                .count(),
+            1
+        );
+
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":[local_id,"one"]}))
+            .unwrap();
+        assert_eq!(find_local(&f.service.snapshot())["read"], true);
+        assert_eq!(*server_reads.lock().unwrap(), [json!(["one"])]);
+        f.service
+            .mark_read(&json!({"accountId":id,"ids":[local_id],"read":false}))
+            .unwrap();
+        assert_eq!(find_local(&f.service.snapshot())["read"], false);
+        assert_eq!(server_reads.lock().unwrap().len(), 1);
+
+        rest_limited.store(true, Ordering::SeqCst);
+        f.advance(120_000);
+        f.service.sync_jira_status(&id, 0, started);
+        assert!(f.service.snapshot()["accounts"][0]["error"].is_null());
+        assert_eq!(
+            f.service.state.lock().unwrap().jira_status_requests[&id].retry_after_until,
+            started + 420_000
+        );
+    }
+
     #[test]
     fn atlassian_and_gitlab_tokens_require_same_account_and_feed_access() {
         for provider in ["atlassian", "gitlab"] {

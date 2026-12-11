@@ -125,14 +125,22 @@ impl AccountStore {
     }
     pub fn accounts(&self) -> Vec<Value> {
         let public = |a: &Value, storage: &str| {
-            let mut a = a.clone();
-            if let Some(map) = a.as_object_mut() {
-                map.remove("encryptedToken");
-                map.remove("token");
-                map.remove("figmaReadIds");
-                map.insert("storage".into(), json!(storage));
+            let mut public = serde_json::Map::new();
+            if let Some(fields) = a.as_object() {
+                public.extend(
+                    fields
+                        .iter()
+                        .filter(|(key, _)| {
+                            !matches!(
+                                key.as_str(),
+                                "encryptedToken" | "token" | "figmaReadIds" | "jiraStatusInbox"
+                            )
+                        })
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
             }
-            a
+            public.insert("storage".into(), json!(storage));
+            Value::Object(public)
         };
         self.data["accounts"]
             .as_array()
@@ -143,21 +151,27 @@ impl AccountStore {
             .collect()
     }
     fn credential_record(&self, id: &str) -> Result<Value, String> {
-        if let Some(account) = self.session.get(id) {
-            return Ok(account.clone());
-        }
-        let mut account = self.data["accounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["id"] == id)
-            .cloned()
-            .ok_or("계정을 찾을 수 없어요.")?;
-        account
+        let mut account = self.account(id).cloned().ok_or("계정을 찾을 수 없어요.")?;
+        let fields = account
             .as_object_mut()
-            .ok_or("계정 파일 형식을 확인해 주세요.")?
-            .remove("token");
+            .ok_or("계정 파일 형식을 확인해 주세요.")?;
+        fields.remove("jiraStatusInbox");
+        if !self.session.contains_key(id) {
+            fields.remove("token");
+        }
         Ok(account)
+    }
+    fn account(&self, id: &str) -> Option<&Value> {
+        self.session.get(id).or_else(|| {
+            self.data["accounts"]
+                .as_array()?
+                .iter()
+                .find(|account| account["id"] == id)
+        })
+    }
+    pub(crate) fn jira_status_inbox(&self, id: &str) -> Option<crate::jira_status::StatusInbox> {
+        let value = self.account(id)?.get("jiraStatusInbox")?;
+        serde_json::from_value(value.clone()).ok()
     }
     fn add_encrypted(
         &mut self,
@@ -252,14 +266,7 @@ impl AccountStore {
         Ok(())
     }
     fn figma_account(&self, id: &str) -> Option<&Value> {
-        self.session
-            .get(id)
-            .or_else(|| {
-                self.data["accounts"]
-                    .as_array()?
-                    .iter()
-                    .find(|account| account["id"] == id)
-            })
+        self.account(id)
             .filter(|account| account["provider"] == "figma")
     }
     pub(crate) fn update_token(&mut self, id: &str, patch: &Value) -> Result<(), String> {
@@ -356,6 +363,41 @@ impl AccountStore {
             .get("readOutbox")
             .cloned()
             .unwrap_or_else(|| json!([]))
+    }
+    pub(crate) fn save_notification_reads(
+        &mut self,
+        id: &str,
+        local_ids: &[Value],
+        read: bool,
+        outbox: Option<Value>,
+    ) -> Result<(), String> {
+        if local_ids.is_empty() {
+            return outbox.map_or(Ok(()), |value| self.save_read_outbox(value));
+        }
+        let mut inbox = self
+            .jira_status_inbox(id)
+            .ok_or("Jira 상태 알림을 찾을 수 없어요.")?;
+        inbox.mark(local_ids, read)?;
+        let patch = json!({"jiraStatusInbox":inbox});
+        if self.session.contains_key(id) {
+            if let Some(outbox) = outbox {
+                self.save_read_outbox(outbox)?;
+            }
+            return self.update_profile(id, &patch);
+        }
+        let previous = self.data.get("readOutbox").cloned();
+        if let Some(outbox) = outbox {
+            self.data["readOutbox"] = outbox;
+        }
+        if let Err(error) = self.update_profile(id, &patch) {
+            if let Some(previous) = previous {
+                self.data["readOutbox"] = previous;
+            } else {
+                self.data.as_object_mut().unwrap().remove("readOutbox");
+            }
+            return Err(error);
+        }
+        Ok(())
     }
     pub(crate) fn save_read_outbox(&mut self, value: Value) -> Result<(), String> {
         let previous = self.data.get("readOutbox").cloned();

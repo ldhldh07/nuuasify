@@ -362,7 +362,7 @@ pub(crate) fn document_text(body: &Value, maximum: usize) -> Value {
     json!({"text":limit(&output,maximum).trim(),"truncated":units>maximum || !stack.is_empty()})
 }
 
-fn browse_url(item: &Value, hostname: &str) -> Option<(Url, String)> {
+pub(crate) fn browse_url(item: &Value, hostname: &str) -> Option<(Url, String)> {
     let url = Url::parse(item["url"].as_str()?).ok()?;
     if url.scheme() != "https"
         || !url.username().is_empty()
