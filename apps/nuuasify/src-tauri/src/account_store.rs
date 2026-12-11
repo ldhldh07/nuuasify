@@ -16,7 +16,7 @@ pub struct AccountStore {
     cipher: std::sync::Arc<std::sync::Mutex<Cipher>>,
 }
 pub fn default_settings() -> Value {
-    json!({"keepWindowOnBlur":false,"markAsReadOnOpen":true,"showUnreadCount":true,"desktopNotifications":false,"unreadOnly":true,"hideOwnActivity":true,"notificationRules":rules::default_rules()})
+    json!({"keepWindowOnBlur":false,"markAsReadOnOpen":true,"showUnreadCount":true,"desktopNotifications":false,"unreadOnly":true,"hideOwnActivity":true,"figmaAllComments":false,"notificationRules":rules::default_rules()})
 }
 fn private_directory(path: &Path) -> Result<(), String> {
     if !path.exists() {
@@ -322,6 +322,7 @@ impl AccountStore {
             "desktopNotifications",
             "unreadOnly",
             "hideOwnActivity",
+            "figmaAllComments",
         ] {
             if patch[key].is_boolean() {
                 settings[key] = patch[key].clone();

@@ -362,6 +362,7 @@ impl NativeService {
                     .unwrap()
                     .overlay_figma_reads(id, &mut displayed_items);
             }
+            displayed_items.retain(|item| figma_comment_enabled(item, &settings));
             for item in &displayed_items {
                 if item["read"] == true || is_hidden_own_activity(item, account, &settings) {
                     continue;
@@ -943,7 +944,7 @@ impl NativeService {
         let settings = self.store_settings();
         let include_comments = comment_rules_enabled(&settings);
         let enrich = account["provider"] == "atlassian" && include_comments;
-        let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich}))?;
+        let result = self.providers.notifications(account, &json!({"continuation":continuation,"includeCommentDetails":include_comments && !enrich,"figmaAllComments":settings["figmaAllComments"]}))?;
         let mut result: NotificationFeed = serde_json::from_value(result)
             .map_err(|_| ProviderError::new("알림 응답 형식이 예상과 달라요."))?;
         // Preserve an actual server receipt before cached/retained rows are merged.
@@ -1105,6 +1106,16 @@ impl NativeService {
                 let identity = json!([item["id"], reference]).to_string();
                 let deferred =
                     current.is_some_and(|entry| entry.pending_arrivals.contains(&identity));
+                // Expanding Figma coverage can reveal older comments in one poll.
+                // Keep those in the inbox without treating them as new banner arrivals.
+                if is_figma_additional_comment(item)
+                    && crate::notification_model::timestamp(&item["timestamp"])
+                        .and_then(|at| u64::try_from(at).ok())
+                        .zip(previous.as_ref().and_then(|entry| entry.last_sync_at))
+                        .is_some_and(|(at, last_sync)| at <= last_sync)
+                {
+                    continue;
+                }
                 if !initialized || (seen.contains(&ValueKey(item["id"].to_string())) && !deferred) {
                     continue;
                 }
@@ -1970,6 +1981,7 @@ fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -
     let include_comments = comment_rules_enabled(settings);
     items
         .into_iter()
+        .filter(|item| figma_comment_enabled(item, settings))
         .filter(|item| {
             let Some(account) = accounts.iter().find(|a| a["id"] == item["accountId"]) else {
                 return true;
@@ -1982,6 +1994,14 @@ fn visible_activities(items: Vec<Value>, accounts: &[Value], settings: &Value) -
             !is_hidden_own_activity(item, account, settings)
         })
         .collect()
+}
+
+fn is_figma_additional_comment(item: &Value) -> bool {
+    item["product"] == "figma" && item["eventType"] == "comment"
+}
+
+fn figma_comment_enabled(item: &Value, settings: &Value) -> bool {
+    settings["figmaAllComments"] == true || !is_figma_additional_comment(item)
 }
 
 fn is_hidden_own_activity(item: &Value, account: &Value, settings: &Value) -> bool {
@@ -3066,6 +3086,53 @@ mod tests {
             .unwrap();
         assert_eq!(updated["accounts"][0]["figmaFileIssues"], json!({}));
         assert_eq!(updated["notifications"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn figma_all_comments_is_opt_in_and_hides_cached_comments_when_disabled() {
+        let f = Fixture::new(|request| match text(&request, "method") {
+            "profile" => ok(json!({"userId":"self","name":"합성"})),
+            "notifications" => {
+                let item = |id, event, timestamp| {
+                    json!({
+                        "id":id,"product":"figma","eventType":event,
+                        "read":false,"timestamp":timestamp,"accountId":request["account"]["id"]
+                    })
+                };
+                let mut items = vec![item("reply", "reply", "1970-01-01T00:00:01Z")];
+                if request["options"]["figmaAllComments"] == true {
+                    items.push(item("older-comment", "comment", "1970-01-01T00:00:01Z"));
+                    items.push(item("new-comment", "comment", "1970-01-01T00:00:02Z"));
+                }
+                ok(json!({"items":items}))
+            }
+            _ => panic!("unexpected provider operation"),
+        });
+        let connected = f
+            .service
+            .add_account(&json!({
+                "provider":"figma","storage":"session","token":"test-only",
+                "figmaFiles":["https://figma.com/design/sample"]
+            }))
+            .unwrap();
+        assert_eq!(connected["settings"]["figmaAllComments"], false);
+        assert_eq!(array(&connected["notifications"]).len(), 1);
+
+        f.service
+            .dispatch("settings", json!({"figmaAllComments":true}))
+            .unwrap();
+        f.service.refresh(0);
+        assert_eq!(array(&f.service.snapshot()["notifications"]).len(), 3);
+        let new_items = arrivals(&f);
+        assert_eq!(new_items.len(), 1);
+        assert_eq!(new_items[0]["id"], "new-comment");
+
+        let disabled = f
+            .service
+            .dispatch("settings", json!({"figmaAllComments":false}))
+            .unwrap();
+        assert_eq!(array(&disabled["notifications"]).len(), 1);
+        assert_eq!(disabled["notifications"][0]["id"], "reply");
     }
 
     #[test]
