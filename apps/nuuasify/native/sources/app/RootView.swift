@@ -198,14 +198,14 @@ public struct RootView: View {
         Button { showingReadSyncDetails.toggle() } label: {
           Label("읽음 동기화", systemImage: "arrow.clockwise")
             .labelStyle(.titleAndIcon).lineLimit(1)
-            .foregroundColor(AppTheme.warningLabel)
+            .foregroundColor(AppTheme.brand)
             .padding(.horizontal, 6)
             .frame(height: 24)
-            .background(AppTheme.warningSoft, in: RoundedRectangle(cornerRadius: 4))
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 4))
             .overlay {
               if showingReadSyncDetails {
                 RoundedRectangle(cornerRadius: 4)
-                  .strokeBorder(AppTheme.warningLabel.opacity(0.28))
+                  .strokeBorder(AppTheme.lineStrong)
                   .allowsHitTesting(false)
               }
             }
