@@ -3,12 +3,27 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'apps/nuuasify/**'
+      - '!apps/nuuasify/README.md'
+      - '!apps/nuuasify/DISTRIBUTION.md'
+      - '!apps/nuuasify/docs/**'
+      - '.github/workflows/**'
   push:
     branches: [main]
+    paths:
+      - 'apps/nuuasify/**'
+      - '!apps/nuuasify/README.md'
+      - '!apps/nuuasify/DISTRIBUTION.md'
+      - '!apps/nuuasify/docs/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  npm_config_cache: ${{ runner.temp }}/nuuasify-npm-cache
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,7 +32,7 @@ concurrency:
 jobs:
   tests:
     name: Syntax and tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 10
     defaults:
       run:
@@ -40,7 +55,7 @@ jobs:
 
   macos-build:
     name: Swift macOS app build
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, home]
     timeout-minutes: 45
     defaults:
       run:
@@ -55,8 +70,16 @@ jobs:
           cache: npm
           cache-dependency-path: apps/nuuasify/package-lock.json
       - run: npm ci --ignore-scripts
-      - name: Install Rust with formatting and lint tools
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Prepare Rust in the job workspace
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/nuuasify-rustup
+          CARGO_HOME: ${{ runner.temp }}/nuuasify-cargo
+        run: |
+          rustup_bin=$(command -v rustup || printf '%s\n' "$HOME/.cargo/bin/rustup")
+          "$rustup_bin" toolchain install stable --profile minimal --component rustfmt --component clippy
+          toolchain_bin=$("$rustup_bin" which --toolchain stable cargo)
+          printf '%s\n' "${toolchain_bin%/*}" >> "$GITHUB_PATH"
+          printf 'CARGO_HOME=%s\n' "$CARGO_HOME" >> "$GITHUB_ENV"
       - name: Rust native-core format, tests and lint
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
