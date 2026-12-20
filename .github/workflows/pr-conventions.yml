@@ -3,15 +3,25 @@ name: PR conventions
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'apps/nuuasify/**'
+      - '!apps/nuuasify/README.md'
+      - '!apps/nuuasify/DISTRIBUTION.md'
+      - '!apps/nuuasify/docs/**'
+      - '.github/workflows/**'
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
+concurrency:
+  group: pr-conventions-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   naming:
     name: Branch and PR naming
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 5
     steps:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
