@@ -14,3 +14,17 @@ test("native releases require a clean HTTPS appcast URL", () => {
     "https://updates.example.test/",
   ]) assert.throws(() => parseFeedURL(url), /NUUASIFY_APPCAST_URL/);
 });
+
+test("the personal release only accepts a localhost HTTP feed with a port", () => {
+  const options = { local: true };
+  const url = "http://localhost:47631/appcast.xml";
+  assert.equal(parseFeedURL(url, options).href, url);
+  for (const value of [
+    "http://localhost/appcast.xml",
+    "http://localhost.example.test:47631/appcast.xml",
+    "https://localhost:47631/appcast.xml",
+    "http://localhost:47631/appcast.xml?query=1",
+    "http://user@localhost:47631/appcast.xml",
+  ]) assert.throws(() => parseFeedURL(value, options), /NUUASIFY_APPCAST_URL/);
+  assert.throws(() => parseFeedURL(url), /NUUASIFY_APPCAST_URL/);
+});

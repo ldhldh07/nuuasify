@@ -11,6 +11,7 @@
 | 현재 Swift 앱의 개발 검증본 | `npm run pack:native` | `native/build/nuuasify.app`, 현재 Mac 아키텍처, ad-hoc 서명 |
 | Swift 합성 GUI/CLI 검증 | `npm run smoke:native` | 격리 프로필·loopback provider, 회사 계정 미사용 |
 | Swift 서명·공증 및 업데이트 배포 준비 | `npm run release:native` | 현재 Mac 아키텍처용 DMG와 서명된 `appcast.xml` |
+| Swift 개인용 Sparkle 빌드 | `npm run release:native:local` | 현재 Mac에서 사용할 ad-hoc 서명 DMG와 서명된 `appcast.xml` |
 | Tauri 비교 검증본 | `npm run pack:local` / `npm run smoke` | `src-tauri/target/release/bundle/macos/nuuasify.app` |
 | Tauri 로컬 DMG | `npm run dmg:local` | 공증 배포본 아님 |
 | 기존 정식 릴리스 절차 | `npm run release` | 아래 Tauri arm64/x64 서명·공증 경로 |
@@ -47,6 +48,18 @@ nuuasify work --attention --refresh
 5. DMG를 피드와 같은 HTTPS 디렉터리에 먼저 업로드한 뒤 `appcast.xml`을 게시합니다. Apple Silicon과 Intel 배포본을 함께 운영하면 아키텍처마다 별도의 피드 URL을 사용합니다.
 
 GitHub에 소스를 머지하는 것과 피드에 새 버전을 게시하는 것은 별개입니다. 기존 로컬 앱은 공증 배포본을 처음 한 번 직접 설치해야 합니다.
+
+### 개인용 Sparkle 피드
+
+`npm run release:native:local`은 현재 Mac에서 설치할 DMG와 서명된 피드를 `dist/swift-VERSION-arm64-local/` 또는 `dist/swift-VERSION-x64-local/`에 만듭니다. 이 DMG는 ad-hoc 서명을 사용합니다. 피드와 업데이트 파일은 별도의 Sparkle 키로 서명하고, 이후 배포에도 같은 키체인 계정 `nuuasify-local-updates`의 키를 사용합니다.
+
+기본 주소는 `http://localhost:47631/appcast.xml`입니다. 처음에는 DMG에서 앱을 Applications로 옮기고, 이 Mac에서만 접근할 수 있게 피드 폴더를 제공하세요.
+
+```sh
+python3 -m http.server 47631 --bind 127.0.0.1 --directory dist/swift-VERSION-arm64-local
+```
+
+다음 버전을 만들 때는 앱 버전을 높이고 같은 키와 피드 주소를 사용합니다. 기존 피드 폴더에 새 DMG를 먼저 복사한 뒤 `appcast.xml`을 교체하면, 창을 열거나 설정에서 확인할 때 새 버전을 보여줍니다. 피드 주소를 변경하면 해당 주소를 포함한 앱을 처음 한 번 다시 설치해야 합니다. 사용 중인 피드 주소에 다른 사람의 자료나 키를 두지 않습니다.
 
 ## Tauri 릴리스 담당자
 
