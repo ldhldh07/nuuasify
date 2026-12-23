@@ -8,6 +8,7 @@ import SwiftUI
   private var store: AppStore?
   private var system: NativeSystem?
   private var panel: NativePanel?
+  private var updates: AppUpdateStore?
   private var statusItem: NSStatusItem?
   private let trayImages = NativeTrayImages()
   private var keepItem: NSMenuItem?
@@ -132,6 +133,7 @@ import SwiftUI
 
   private func createPanel(store: AppStore) {
     let updates = testDirectory == nil ? AppUpdateStore.configured() : nil
+    self.updates = updates
     let panel = NativePanel(rootView: RootView(store: store, updates: updates))
     panel.delegate = self
     panel.onCancel = { [weak self] in
@@ -231,6 +233,7 @@ import SwiftUI
     blurGraceUntil = Date().addingTimeInterval(0.25)
     NSApp.activate(ignoringOtherApps: true)
     panel.makeKeyAndOrderFront(nil)
+    updates?.checkIfNeeded()
     windowLifecycle.settlePosition { [weak self] in
       guard let self, !closing, requested, showRevision == revision else { return true }
       return positionPanel()

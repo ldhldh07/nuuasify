@@ -38,6 +38,8 @@ nuuasify work --attention --refresh
 
 처음에는 공증된 DMG를 열어 앱을 Applications로 옮깁니다. 그다음부터 앱 설정 상단에서 새 버전을 확인하고 **업데이트**로 설치할 수 있습니다. 확인 결과는 설정에 표시되고, 다운로드와 설치 및 재시작은 Sparkle이 처리합니다.
 
+앱 창을 열면 최대 한 시간에 한 번 새 버전을 확인합니다. 설치 가능한 버전이 있으면 알림 화면 하단에도 **업데이트** 버튼이 표시됩니다.
+
 1. 배포할 Mac에 Developer ID Application 인증서와 개인 키를 설치하고, `notarytool`에 공증용 Keychain 프로필을 등록합니다.
 2. [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0)의 `bin/generate_keys --account nuuasify-updates`로 배포용 업데이트 키를 한 번 생성합니다. 개인 키는 Keychain에 보관하고 후속 배포에서도 같은 키를 사용합니다.
 3. `CSC_NAME`에 Developer ID Application 인증서 이름, `APPLE_KEYCHAIN_PROFILE`에 공증용 프로필, `NUUASIFY_APPCAST_URL`에 실제 HTTPS 업데이트 피드 URL을 지정합니다. URL은 `/appcast.xml`로 끝나야 합니다. 다른 Sparkle Keychain 계정을 사용하면 `NUUASIFY_SPARKLE_KEY_ACCOUNT`도 지정합니다.

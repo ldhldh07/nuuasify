@@ -220,6 +220,9 @@ public struct RootView: View {
           .accessibilityValue(showingReadSyncDetails ? "펼쳐짐" : "접힘")
           .accessibilityHint("서버에 반영하지 못한 읽음 변경을 확인해요")
       }
+      if store.page == .inbox, !store.session.isDemo, let updates {
+        InboxUpdateAction(store: updates)
+      }
       if store.session.isDemo {
         Button("데모 끝내기") { store.endDemo() }.buttonStyle(.plain).foregroundColor(AppTheme.brand)
       } else {
@@ -229,5 +232,30 @@ public struct RootView: View {
       }
     }.font(.system(size: 9)).foregroundColor(AppTheme.muted).padding(.horizontal, 11)
       .frame(height: 28).overlay(AppTheme.line.frame(height: 1), alignment: .top)
+  }
+}
+
+private struct InboxUpdateAction: View {
+  @ObservedObject var store: AppUpdateStore
+
+  var body: some View {
+    switch store.state {
+    case .available(let version):
+      Button(action: store.install) {
+        Label("업데이트", systemImage: "arrow.down.circle")
+          .lineLimit(1)
+          .foregroundColor(AppTheme.brand)
+          .padding(.horizontal, 6)
+          .frame(height: 24)
+          .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 4))
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel("업데이트 버전 \(version) 설치")
+        .help("업데이트 버전 \(version) 설치")
+    case .installing:
+      ProgressView().controlSize(.small).accessibilityLabel("업데이트 진행 중")
+    default:
+      EmptyView()
+    }
   }
 }
