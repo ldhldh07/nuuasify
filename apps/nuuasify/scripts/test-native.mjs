@@ -49,6 +49,7 @@ const modelSources = [
   "native/sources/app/AppStore.swift",
 ];
 const viewSources = [
+  "native/sources/features/settings/AppUpdateStore.swift",
   "native/sources/shared/ui/Theme.swift",
   "native/sources/shared/ui/LoadingViews.swift",
   "native/sources/shared/ui/NativeScrollView.swift",

@@ -131,7 +131,8 @@ import SwiftUI
   }
 
   private func createPanel(store: AppStore) {
-    let panel = NativePanel(rootView: RootView(store: store))
+    let updates = testDirectory == nil ? AppUpdateStore.configured() : nil
+    let panel = NativePanel(rootView: RootView(store: store, updates: updates))
     panel.delegate = self
     panel.onCancel = { [weak self] in
       if self?.dialogOpen == true {

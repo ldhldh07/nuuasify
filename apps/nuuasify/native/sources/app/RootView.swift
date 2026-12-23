@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct RootView: View {
   @ObservedObject var store: AppStore
+  private let updates: AppUpdateStore?
   @State private var showingAccountDialog = false
   @State private var accountConnectionDraft = AccountConnectionDraft()
   @State private var searchOpen = false
@@ -13,7 +14,12 @@ public struct RootView: View {
   @StateObject private var settingsScroll = NativeScrollPosition()
   @FocusState private var searchFocused: Bool
   @FocusState private var navigationFocused: AppPage?
-  public init(store: AppStore) { self.store = store }
+  public init(store: AppStore) { self.init(store: store, updates: nil) }
+
+  init(store: AppStore, updates: AppUpdateStore?) {
+    self.store = store
+    self.updates = updates
+  }
   public var body: some View {
     let readSyncAccounts = store.page == .inbox ? store.session.accounts.filter(\.needsReadSyncAttention) : []
     let hasReadSyncIssues = !readSyncAccounts.isEmpty
@@ -64,7 +70,7 @@ public struct RootView: View {
             case .work: WorkView(store: store, scrollPosition: workScroll)
             case .filters: FiltersView(store: store)
             case .accounts: AccountView(store: store, scrollPosition: accountScroll, connect: { showingAccountDialog = true })
-            case .settings: SettingsView(store: store, scrollPosition: settingsScroll)
+            case .settings: SettingsView(store: store, scrollPosition: settingsScroll, updates: updates)
             }
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .bottomTrailing) {
