@@ -14,6 +14,7 @@
     "icons": "node scripts/build-icons.mjs",
     "install-cli": "node scripts/install-cli.mjs",
     "release": "node scripts/release.mjs",
+    "release:native": "node scripts/release-native.mjs",
     "release:check": "node scripts/release-check.mjs",
     "pack:local": "tauri build --bundles app",
     "pack:native": "node scripts/pack-native.mjs",

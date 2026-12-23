@@ -5,11 +5,13 @@ struct SettingsView: View {
   @ObservedObject private var rules: CommentRulesStore
   @ObservedObject private var orca: OrcaIntegrationStore
   @ObservedObject var scrollPosition: NativeScrollPosition
+  private let updates: AppUpdateStore?
   @State private var areBannerKindsExpanded = false
   @State private var areFigmaNamesExpanded = false
   @State private var figmaAliasesDraft: String?
 
-  init(store: AppStore, scrollPosition: NativeScrollPosition) {
+  init(store: AppStore, scrollPosition: NativeScrollPosition, updates: AppUpdateStore? = nil) {
+    self.updates = updates
     self.store = store.preferences
     self.rules = store.rules
     self.orca = store.orca
@@ -19,6 +21,9 @@ struct SettingsView: View {
     ScrollViewReader { reader in
       NativeScrollView(position: scrollPosition) {
       VStack(alignment: .leading, spacing: 0) {
+        if let updates {
+          AppUpdateSection(store: updates).padding(.bottom, 16)
+        }
         Text("창과 알림").font(.system(size: 11, weight: .semibold)).padding(.bottom, 9)
         setting("keepWindowOnBlur", "다른 창을 눌러도 유지", "끄면 다른 곳을 클릭할 때 인박스를 숨깁니다.")
         setting("markAsReadOnOpen", "열 때 읽음으로 표시", "알림 링크를 열면 원래 서비스에도 반영합니다.")
@@ -379,5 +384,39 @@ struct RuleTextArea: View {
       .padding(8).frame(height: height).background(AppTheme.surface).cornerRadius(8)
       .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line, lineWidth: 1))
       .accessibilityLabel(label)
+  }
+}
+
+
+private struct AppUpdateSection: View {
+  @ObservedObject var store: AppUpdateStore
+
+  var body: some View {
+    HStack(spacing: 12) {
+      VStack(alignment: .leading, spacing: 5) {
+        Text("앱 업데이트").font(.system(size: 11, weight: .semibold))
+        Text(message).font(.system(size: 10)).foregroundColor(AppTheme.muted)
+      }
+      Spacer(minLength: 4)
+      switch store.state {
+      case .checking, .installing:
+        ProgressView().controlSize(.small).accessibilityLabel(message)
+      case .available:
+        Button("업데이트") { store.install() }.buttonStyle(AppButtonStyle(.primary))
+      case .idle, .current, .unavailable:
+        Button("업데이트 확인") { store.check() }.buttonStyle(AppButtonStyle(.secondary))
+      }
+    }.onAppear { store.checkIfNeeded() }
+  }
+
+  private var message: String {
+    switch store.state {
+    case .idle: "앱의 새 버전을 확인해요."
+    case .checking: "새 버전 확인 중…"
+    case .current: "설치할 수 있는 새 버전이 없어요."
+    case .unavailable: "새 버전을 확인하지 못했어요."
+    case .available(let version): "새 버전 \(version)을 설치할 수 있어요."
+    case .installing(let version): "버전 \(version) 업데이트 진행 중…"
+    }
   }
 }

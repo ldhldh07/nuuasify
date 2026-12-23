@@ -10,11 +10,12 @@
 | --- | --- | --- |
 | 현재 Swift 앱의 개발 검증본 | `npm run pack:native` | `native/build/nuuasify.app`, 현재 Mac 아키텍처, ad-hoc 서명 |
 | Swift 합성 GUI/CLI 검증 | `npm run smoke:native` | 격리 프로필·loopback provider, 회사 계정 미사용 |
+| Swift 서명·공증 및 업데이트 배포 준비 | `npm run release:native` | 현재 Mac 아키텍처용 DMG와 서명된 `appcast.xml` |
 | Tauri 비교 검증본 | `npm run pack:local` / `npm run smoke` | `src-tauri/target/release/bundle/macos/nuuasify.app` |
 | Tauri 로컬 DMG | `npm run dmg:local` | 공증 배포본 아님 |
 | 기존 정식 릴리스 절차 | `npm run release` | 아래 Tauri arm64/x64 서명·공증 경로 |
 
-`release`는 아직 Swift 패키징을 호출하지 않습니다. Swift 앱의 Developer ID/공증·양 아키텍처 배포 경로는 별도로 구현·검증해야 합니다. 현재 `pack:native`는 버전 증가나 DMG 생성, 설치, 계정 동기화를 자동으로 수행하지 않습니다.
+`release:native`는 Swift 배포 전용입니다. 기존 `release` 명령은 Tauri 배포 절차입니다. 로컬 `pack:native`는 ad-hoc 서명 앱을 만들며 업데이트 피드를 사용하지 않습니다.
 
 ## 사용자 설치
 
@@ -32,6 +33,18 @@ nuuasify work --attention --refresh
 ```
 
 `start`는 창을 띄우지 않고 백그라운드 앱과 로컬 소켓을 준비합니다. 최초 계정 연결은 앱에서 합니다. CLI는 실행 중인 앱의 계정을 재사용하고 토큰을 반환하지 않습니다. 같은 macOS 사용자로 실행되는 로컬 도구가 소켓에 접근할 수 있으므로, 사용자가 실행하는 스크립트의 신뢰 경계는 그대로 적용됩니다. 별도 TCP 서버는 없습니다.
+
+## Swift 앱 배포와 업데이트
+
+처음에는 공증된 DMG를 열어 앱을 Applications로 옮깁니다. 그다음부터 앱 설정 상단에서 새 버전을 확인하고 **업데이트**로 설치할 수 있습니다. 확인 결과는 설정에 표시되고, 다운로드와 설치 및 재시작은 Sparkle이 처리합니다.
+
+1. 배포할 Mac에 Developer ID Application 인증서와 개인 키를 설치하고, `notarytool`에 공증용 Keychain 프로필을 등록합니다.
+2. [Sparkle 2.11.0](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0)의 `bin/generate_keys --account nuuasify-updates`로 배포용 업데이트 키를 한 번 생성합니다. 개인 키는 Keychain에 보관하고 후속 배포에서도 같은 키를 사용합니다.
+3. `CSC_NAME`에 Developer ID Application 인증서 이름, `APPLE_KEYCHAIN_PROFILE`에 공증용 프로필, `NUUASIFY_APPCAST_URL`에 실제 HTTPS 업데이트 피드 URL을 지정합니다. URL은 `/appcast.xml`로 끝나야 합니다. 다른 Sparkle Keychain 계정을 사용하면 `NUUASIFY_SPARKLE_KEY_ACCOUNT`도 지정합니다.
+4. 다음 업데이트를 만들기 전에 앱 버전을 높이고 `npm run release:native`를 실행합니다. `dist/swift-VERSION-arm64/` 또는 `dist/swift-VERSION-x64/`에 공증된 DMG와 서명된 피드가 생성됩니다.
+5. DMG를 피드와 같은 HTTPS 디렉터리에 먼저 업로드한 뒤 `appcast.xml`을 게시합니다. Apple Silicon과 Intel 배포본을 함께 운영하면 아키텍처마다 별도의 피드 URL을 사용합니다.
+
+GitHub에 소스를 머지하는 것과 피드에 새 버전을 게시하는 것은 별개입니다. 기존 로컬 앱은 공증 배포본을 처음 한 번 직접 설치해야 합니다.
 
 ## Tauri 릴리스 담당자
 
