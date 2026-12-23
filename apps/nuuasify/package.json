@@ -15,6 +15,7 @@
     "install-cli": "node scripts/install-cli.mjs",
     "release": "node scripts/release.mjs",
     "release:native": "node scripts/release-native.mjs",
+    "release:native:local": "node scripts/release-native.mjs --local",
     "release:check": "node scripts/release-check.mjs",
     "pack:local": "tauri build --bundles app",
     "pack:native": "node scripts/pack-native.mjs",

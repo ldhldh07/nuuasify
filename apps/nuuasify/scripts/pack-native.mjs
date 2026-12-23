@@ -42,6 +42,7 @@ export async function packNative({ appPath, updates } = {}) {
   const contents = path.join(app, "Contents");
   const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: "12.0" };
   const sdk = await swiftSDK();
+  const localUpdates = updates && !updates.signingIdentity;
   await run("cargo", ["build", "--locked", "--release", "--lib", "--manifest-path", "src-tauri/Cargo.toml", "--no-default-features", "--features", "native-core"], { env });
   await fs.rm(app, { recursive: true, force: true });
   await fs.mkdir(path.join(contents, "MacOS"), { recursive: true });
@@ -73,7 +74,8 @@ export async function packNative({ appPath, updates } = {}) {
       SURequireFeedBundleIdentifier: true, SUSignedFeedFailureExpirationInterval: 0,
     } : {}),
   };
-  await fs.writeFile(path.join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(properties).map(([key, value]) => `<key>${xml(key)}</key>${typeof value === "boolean" ? `<${value}/>` : typeof value === "number" ? `<integer>${value}</integer>` : `<string>${xml(value)}</string>`}`).join("\n")}</dict></plist>\n`);
+  const localNetwork = localUpdates ? "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>" : "";
+  await fs.writeFile(path.join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>${Object.entries(properties).map(([key, value]) => `<key>${xml(key)}</key>${typeof value === "boolean" ? `<${value}/>` : typeof value === "number" ? `<integer>${value}</integer>` : `<string>${xml(value)}</string>`}`).join("\n")}${localNetwork}</dict></plist>\n`);
   for (const [source, destination] of [
     ["assets/nuuasify.icns", "nuuasify.icns"], ["assets/trayTemplate.png", "trayTemplate.png"],
     ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"], ["scripts/install-cli.sh", "install-cli.sh"],
@@ -85,17 +87,20 @@ export async function packNative({ appPath, updates } = {}) {
   const boards = Object.fromEntries(["mine", "reviews", "tickets"].map(mode =>
     [mode, buildWorkboard(snapshot.work, snapshot.notifications, { mode, query: "" })]));
   await fs.writeFile(path.join(contents, "Resources/demo.json"), JSON.stringify({ createdAt, snapshot, boards }));
-  const signing = ["--force", "--sign", updates?.signingIdentity ?? "-", "--options", "runtime"];
+  const signing = ["--force", "--sign", updates?.signingIdentity ?? "-"];
+  if (!localUpdates) signing.push("--options", "runtime");
   if (updates) {
-    signing.push("--timestamp");
+    if (updates.signingIdentity) signing.push("--timestamp");
     const frameworks = path.join(contents, "Frameworks");
     const framework = path.join(frameworks, "Sparkle.framework");
     await fs.mkdir(frameworks);
     await run("/usr/bin/ditto", [path.join(updates.distribution, "Sparkle.framework"), framework]);
     await fs.copyFile(path.join(updates.distribution, "LICENSE"), path.join(contents, "Resources", "Sparkle-LICENSE.txt"));
-    const versionRoot = path.join(framework, "Versions", "Current");
-    for (const code of ["Autoupdate", "Updater.app", "XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "."]) {
-      await run("/usr/bin/codesign", [...signing, "--preserve-metadata=entitlements", path.join(versionRoot, code)]);
+    if (!localUpdates) {
+      const versionRoot = path.join(framework, "Versions", "Current");
+      for (const code of ["Autoupdate", "Updater.app", "XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "."]) {
+        await run("/usr/bin/codesign", [...signing, "--preserve-metadata=entitlements", path.join(versionRoot, code)]);
+      }
     }
   }
   await run("/usr/bin/codesign", [...signing, app]);

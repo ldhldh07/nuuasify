@@ -13,22 +13,25 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const sparkleVersion = "2.11.0";
 const sparkleDigest = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e";
 
-export function parseFeedURL(value) {
+export function parseFeedURL(value, { local = false } = {}) {
+  const expected = local ? "the HTTP localhost URL of appcast.xml, with an explicit port" : "the HTTPS URL of appcast.xml";
+  const invalid = () => new Error(`Set NUUASIFY_APPCAST_URL to ${expected} without credentials, query or fragment.`);
   let url;
-  try { url = new URL(value); } catch { throw new Error("Set NUUASIFY_APPCAST_URL to the HTTPS URL of appcast.xml."); }
-  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
-      !url.pathname.endsWith("/appcast.xml")) {
-    throw new Error("Set NUUASIFY_APPCAST_URL to the HTTPS URL of appcast.xml without credentials, query or fragment.");
-  }
+  try { url = new URL(value); } catch { throw invalid(); }
+  const validOrigin = local ? url.protocol === "http:" && url.hostname === "localhost" && url.port : url.protocol === "https:";
+  if (!validOrigin || url.username || url.password || url.search || url.hash ||
+      !url.pathname.endsWith("/appcast.xml")) throw invalid();
   return url;
 }
 
-export async function releaseNative(env = process.env) {
-  const identities = await run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"])
-    .then(result => result.stdout).catch(() => "");
-  const problems = releaseRequirements({ env, identities });
-  if (problems.length) throw new Error(problems.join("\n"));
-  const feed = parseFeedURL(env.NUUASIFY_APPCAST_URL);
+export async function releaseNative(env = process.env, { local = false } = {}) {
+  if (!local) {
+    const identities = await run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning"])
+      .then(result => result.stdout).catch(() => "");
+    const problems = releaseRequirements({ env, identities });
+    if (problems.length) throw new Error(problems.join("\n"));
+  }
+  const feed = parseFeedURL(env.NUUASIFY_APPCAST_URL ?? (local ? "http://localhost:47631/appcast.xml" : undefined), { local });
   const { version } = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
   const dist = path.join(root, "dist");
   await fs.mkdir(dist, { recursive: true });
@@ -52,8 +55,9 @@ export async function releaseNative(env = process.env) {
     await fs.mkdir(distribution);
     await run("/usr/bin/tar", ["-xf", archive, "-C", distribution]);
 
-    const account = env.NUUASIFY_SPARKLE_KEY_ACCOUNT?.trim() || "nuuasify-updates";
+    const account = env.NUUASIFY_SPARKLE_KEY_ACCOUNT?.trim() || (local ? "nuuasify-local-updates" : "nuuasify-updates");
     const tool = name => path.join(distribution, "bin", name);
+    if (local) await run(tool("generate_keys"), ["--account", account]);
     const { stdout } = await run(tool("generate_keys"), ["--account", account, "-p"]);
     const publicKey = stdout.trim();
     if (!/^[A-Za-z0-9+/]{43}=$/.test(publicKey))
@@ -64,21 +68,30 @@ export async function releaseNative(env = process.env) {
     await fs.mkdir(volume);
     await fs.mkdir(artifacts);
     const app = await packNative({ appPath: path.join(volume, "nuuasify.app"), updates: {
-      distribution, publicKey, feedURL: feed.href, signingIdentity: env.CSC_NAME,
+      distribution, publicKey, feedURL: feed.href, signingIdentity: local ? undefined : env.CSC_NAME,
     } });
-    const notarizationZip = path.join(work, "nuuasify-notarization.zip");
-    await run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, notarizationZip]);
-    await notarize(notarizationZip, app);
-    await checkRelease(app);
+    if (!local) {
+      const notarizationZip = path.join(work, "nuuasify-notarization.zip");
+      await run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", app, notarizationZip]);
+      await notarize(notarizationZip, app);
+      await checkRelease(app);
+    }
 
     await fs.symlink("/Applications", path.join(volume, "Applications"));
-    const dmg = path.join(artifacts, `nuuasify-${version}-swift-${process.arch}.dmg`);
+    const dmg = path.join(artifacts, `nuuasify-${version}-swift-${process.arch}${local ? "-local" : ""}.dmg`);
     await run("/usr/bin/hdiutil", ["create", "-volname", "nuuasify", "-srcfolder", volume, "-format", "UDZO", dmg]);
-    await run("/usr/bin/codesign", ["--force", "--sign", env.CSC_NAME, "--timestamp", dmg]);
-    await notarize(dmg);
-    await run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
+    if (!local) {
+      await run("/usr/bin/codesign", ["--force", "--sign", env.CSC_NAME, "--timestamp", dmg]);
+      await notarize(dmg);
+      await run("/usr/bin/codesign", ["--verify", "--strict", dmg]);
+    }
     await run("/usr/bin/hdiutil", ["verify", dmg]);
-    await run(tool("generate_appcast"), ["--account", account, "--maximum-deltas", "0",
+    const key = path.join(work, "local-signing-key");
+    if (local) {
+      await run(tool("generate_keys"), ["--account", account, "-x", key]);
+      await fs.chmod(key, 0o600);
+    }
+    await run(tool("generate_appcast"), [...(local ? ["--ed-key-file", key] : ["--account", account]), "--maximum-deltas", "0",
       "--download-url-prefix", new URL(".", feed).href, artifacts]);
     const appcast = await fs.readFile(path.join(artifacts, "appcast.xml"), "utf8");
     if (!appcast.includes("<!-- sparkle-signatures:") || !appcast.includes("sparkle:edSignature=") ||
@@ -87,7 +100,7 @@ export async function releaseNative(env = process.env) {
       throw new Error("The generated appcast is missing the feed signature, signed update, or bundle identifier.");
     }
 
-    const destination = path.join(dist, `swift-${version}-${process.arch}`);
+    const destination = path.join(dist, `swift-${version}-${process.arch}${local ? "-local" : ""}`);
     await fs.rename(artifacts, destination);
     return destination;
   } finally {
@@ -96,7 +109,7 @@ export async function releaseNative(env = process.env) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  await releaseNative()
+  await releaseNative(process.env, { local: process.argv.includes("--local") })
     .then(directory => console.log(`Verified Swift release files: ${directory}`))
     .catch(error => {
       console.error(error.code === undefined ? error.message : "Swift release command failed. Check the signing, Keychain, and build prerequisites.");
